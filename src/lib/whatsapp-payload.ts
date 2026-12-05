@@ -24,8 +24,12 @@ export function mensagensDoNumero(payload: unknown, phoneId: string): MensagemMe
         if (m.type !== "text") continue;
         const text = record(m.text);
         if (typeof m.id !== "string" || !m.id || m.id.length > 512 ||
-            typeof m.from !== "string" || !/^55\d{10,11}$/.test(m.from) ||
+            typeof m.from !== "string" ||
             typeof text.body !== "string" || text.body.length > 4096) throw new Error("payload_invalido");
+        // Remetente de fora do Brasil não é erro do envelope: é só uma mensagem que não
+        // atendemos. Rejeitar o lote inteiro com 400 fazia a Meta reenviar tudo, inclusive
+        // as mensagens válidas que vieram junto.
+        if (!/^55\d{10,11}$/.test(m.from)) continue;
         messages.push({ id: m.id, from: m.from, text: { body: text.body } });
       }
     }

@@ -5,6 +5,7 @@ import { UFS } from "../../../lib/data/ufs";
 import { getOficioAtivo } from "../../../oficios";
 import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, CONSENT_VERSION } from "../../../lib/public-request";
 import { criarVerificacao } from "../../../lib/verification";
+import { calcularServico, materiaisDoResultado, resumoDoResultado, valoresDoPedido } from "../../../lib/calc/servico";
 
 export async function POST(req: NextRequest) {
   try {
@@ -18,15 +19,23 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Confira o telefone e a região. Para pedir orçamento, selecione uma cidade." }, { status: 400 });
     }
     if (!await limitarPorIp(req, "lead", 20) || !await limitar(`lead:${whatsapp}`)) return NextResponse.json({ ok: false, error: "Muitas tentativas. Aguarde uma hora." }, { status: 429 });
-    const summary = String(body.resumo ?? service.nome).slice(0, 700);
-    const materials = String(body.materials ?? "").slice(0, 2300);
+    // O texto que sai pelo número oficial é montado aqui, refazendo o cálculo com as
+    // medidas recebidas. Nada do que o navegador escreve como texto livre é repetido
+    // na mensagem: quem preenche o formulário não controla o que o destinatário lê.
+    const local = city?.nome ?? uf.nome;
+    const valores = valoresDoPedido(service, body.valores);
+    const resultado = valores ? calcularServico(service, valores, uf) : null;
+    const summary = resultado ? resumoDoResultado(service, local, resultado) : `${service.nome} em ${local}`;
+    const materials = resultado ? materiaisDoResultado(resultado) : "";
+    const autoriza = body.quoteConsent === true;
     const lead = await prisma.lead.create({ data: {
       servico: service.slug, territorySlug: city?.slug ?? `uf-${uf.uf.toLowerCase()}`, whatsapp, origem: "calculadora",
-      descricao: body.quoteConsent === true ? summary : null,
-      consentAt: body.quoteConsent === true ? new Date() : null, consentVersion: CONSENT_VERSION,
+      descricao: autoriza ? summary : null,
+      consentAt: autoriza ? new Date() : null, consentVersion: CONSENT_VERSION,
       resultado: { summary, materials },
     } });
-    const verificationUrl = await criarVerificacao("LEAD", whatsapp, { leadId: lead.id, summary, materials, city: city?.nome ?? uf.nome, uf: uf.uf });
+    const verificationUrl = await criarVerificacao("LEAD", whatsapp,
+      { leadId: lead.id, summary, materials, city: local, uf: uf.uf }, { autorizaContato: autoriza });
     return NextResponse.json({ ok: true, verificationUrl, whatsappEnviado: false });
   } catch {
     return NextResponse.json({ ok: false, error: "Não foi possível preparar sua solicitação." }, { status: 400 });

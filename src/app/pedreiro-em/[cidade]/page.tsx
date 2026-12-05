@@ -126,7 +126,7 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
         <h2 className="text-2xl font-extrabold text-neutral-900">Calcule sua obra em {c.nome}</h2>
         <p className="mt-1 text-neutral-600">
           Escolha o serviço e informe as medidas. O resultado sai na hora, com a referência de {uf.nome}. Se quiser, receba uma cópia
-          no WhatsApp e autorize o contato de um {oficio.nome.toLowerCase()} de {c.nome}, quando houver um cadastrado.
+          no WhatsApp e autorize o contato do {oficio.nome.toLowerCase()} ativo em {c.nome} no PedreirosBR. Se ainda não houver um, você é avisado na hora e o pedido fica disponível por 7 dias.
         </p>
         <div className="mt-5">
           <CalculadoraCidade servicos={oficio.servicos} uf={uf} cidadesDaUF={cidadesDaUF} cidade={c.slug} />
@@ -136,7 +136,7 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
       <section id="para-profissionais" className="scroll-mt-24">
         <h2 className="text-2xl font-extrabold text-neutral-900">É {oficio.nome.toLowerCase()} em {c.nome}?</h2>
         <p className="mt-1 text-neutral-600">
-          Entre na fila da cidade aqui mesmo, de graça. Quando houver pedidos confirmados em {c.nome}, a vaga da cidade é oferecida a um profissional por vez.
+          Entre na fila da cidade aqui mesmo, de graça. Quando houver pedido confirmado aguardando em {c.nome}, a vaga da cidade é oferecida a um profissional por vez, na ordem da fila.
           Sem garantia de quantidade de pedidos. <Link href="/para-pedreiros" className="font-semibold text-orange-800 underline">Como funciona</Link>.
         </p>
         <div className="mt-5">

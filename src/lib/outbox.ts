@@ -2,6 +2,8 @@ import { prisma } from "./db";
 import type { OutboundMessage } from "@prisma/client";
 import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
 import { getCidade } from "./data/cidades";
+import { normalizarWhatsApp } from "./public-request";
+import { inicioDaJanelaDeEntrega } from "./pedidos";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -43,15 +45,36 @@ export async function processarOutbox() {
       billingCity = city ? `${city.nome}/${city.uf}` : billing.territorySlug;
     }
     if (job.kind === "LEAD") {
-      const lead = await prisma.lead.findUnique({ where: { id: payload.leadId } });
       const pro = await prisma.professional.findUnique({ where: { id: payload.professionalId } });
-      const seat = lead ? await prisma.territorySeat.findUnique({ where: { territorySlug: lead.territorySlug } }) : null;
-      if (!lead?.verifiedAt || !lead.consentAt || pro?.status !== "assinante" || !pro.verifiedAt || seat?.professionalId !== pro.id) {
+      const seat = pro ? await prisma.territorySeat.findUnique({ where: { territorySlug: pro.territorySlug } }) : null;
+      // O pedido pode vencer ou ter o consentimento revogado enquanto espera na fila.
+      const lead = payload.leadId && await prisma.lead.findUnique({
+        where: {
+          id: payload.leadId, territorySlug: pro?.territorySlug,
+          consentAt: { not: null }, verifiedAt: { not: null },
+          createdAt: { gte: inicioDaJanelaDeEntrega() }, deliveryState: "QUEUED",
+        },
+        select: { id: true },
+      });
+      if (!lead || pro?.status !== "assinante" || !pro.verifiedAt || seat?.professionalId !== pro.id) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }
     }
+    let telefoneDoPedido = "";
+    if (job.kind === "ALERT") {
+      // Aviso interno ao operador sobre pedido autorizado. O telefone do cliente é lido
+      // na hora do envio e só segue para o número configurado como operador.
+      const lead = await prisma.lead.findUnique({ where: { id: payload.leadId } });
+      const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+      if (!lead?.verifiedAt || !lead.consentAt || !operador || operador !== normalizarWhatsApp(job.recipient)) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+      telefoneDoPedido = lead.whatsapp;
+    }
     const result = job.kind === "BILLING" ? await enviarAvisoFinanceiro(job.recipient, payload.action, billingCity)
+      : job.kind === "ALERT" ? await enviarNovoLead(job.recipient, payload.city, `[aviso ao operador] ${payload.summary}`, telefoneDoPedido)
       : job.kind === "TEXT" ? await enviarMensagemTexto(job.recipient, payload.text)
       : job.kind === "LEAD" ? await enviarNovoLead(job.recipient, payload.city, payload.summary, payload.phone)
       : job.kind === "INVITE" ? await enviarConviteTerritorio(job.recipient, payload.name, payload.city, 1)

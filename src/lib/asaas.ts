@@ -9,9 +9,30 @@ export function cobrancaAutomaticaHabilitada(): boolean {
   return process.env.ASAAS_BILLING_ENABLED === "true" && asaasConfigurado();
 }
 
+/**
+ * Avisos do próprio Asaas ao pagador (fatura criada, vencimento, atraso).
+ * O PedreirosBR só envia o link da primeira mensalidade; sem estes avisos o
+ * assinante não é lembrado das seguintes. O Asaas pode cobrar por alguns canais
+ * de aviso: confirme na conta antes de ligar.
+ */
+export function notificacoesAsaasHabilitadas(): boolean {
+  return process.env.ASAAS_NOTIFICACOES_CLIENTE === "true";
+}
+
 export function valorAssinatura(): number {
   const v = Number(process.env.ASAAS_VALOR_ASSINATURA ?? "97");
   return Number.isFinite(v) && v > 0 ? v : 97;
+}
+
+/**
+ * Dias, depois do primeiro aviso de atraso, em que uma vaga reservada por quem
+ * NUNCA pagou a primeira mensalidade continua presa. Quem já foi assinante segue
+ * a regra de 7 dias. Sem isso, um "QUERO" sem pagamento segurava a cidade por
+ * mais de uma semana enquanto havia pedido esperando.
+ */
+export function diasReservaSemPagamento(): number {
+  const d = Number(process.env.ASAAS_RESERVA_DIAS_SEM_PAGAMENTO ?? "2");
+  return Number.isFinite(d) && d >= 1 && d <= 7 ? d : 2;
 }
 
 async function asaasFetch<T>(path: string, init: RequestInit): Promise<T> {
@@ -31,17 +52,25 @@ export async function processarInadimplencia() {
   if (!asaasConfigurado() || process.env.ASAAS_OVERDUE_POLICY !== "pause_cancel_after_7_days" ||
       process.env.ASAAS_OVERDUE_AUTOCANCEL_ENABLED !== "true") return { evaluated: 0 };
   const cutoff = new Date(Date.now() - 7 * 86400000).toISOString();
+  const cutoffReserva = new Date(Date.now() - diasReservaSemPagamento() * 86400000).toISOString();
   const candidates = await prisma.billingSubscription.findMany({ where: {
-    state: "READY", environment: process.env.ASAAS_ENV, overdueSince: { lte: cutoff },
+    state: "READY", environment: process.env.ASAAS_ENV,
     cancellationState: null, professional: { status: "inadimplente" },
+    OR: [
+      { overdueSince: { lte: cutoff } },
+      // Reserva que nunca teve mensalidade paga: prazo curto.
+      { overdueSince: { lte: cutoffReserva }, payments: { none: { state: "PAID" } } },
+    ],
   }, orderBy: { overdueSince: "asc" }, take: 1 }); // Até três chamadas de 10s; respeitar timeout do worker.
   let evaluated = 0;
   for (const candidate of candidates) {
     const billing = await prisma.$transaction(async tx => {
       await tx.$queryRaw`SELECT "professionalId" FROM "BillingSubscription" WHERE "professionalId" = ${candidate.professionalId} FOR UPDATE`;
       const b = await tx.billingSubscription.findUnique({ where: { professionalId: candidate.professionalId }, include: { professional: true } });
+      const jaPagou = !!b && await tx.billingPayment.count({ where: { professionalId: b.professionalId, state: "PAID" } }) > 0;
+      const limite = jaPagou ? cutoff : cutoffReserva;
       if (!b || b.state !== "READY" || b.environment !== process.env.ASAAS_ENV || b.cancellationState ||
-          !b.overdueSince || b.overdueSince > cutoff || b.activePaymentId || !b.latestPaymentId ||
+          !b.overdueSince || b.overdueSince > limite || b.activePaymentId || !b.latestPaymentId ||
           !b.subscriptionId || !b.customerId || !b.professional.verifiedAt ||
           b.professional.status !== "inadimplente" || b.professional.territorySlug !== b.territorySlug) return null;
       await tx.billingSubscription.update({ where: { professionalId: b.professionalId }, data: {
@@ -145,10 +174,27 @@ export async function gerarCobrancaTerritorio(opts: {
     if (!Array.isArray(existing.data) || existing.data.length > 1 || existing.hasMore) throw new Error("cliente_ambiguo");
     let customerId = existing.data[0]?.id;
     if (!customerId) {
-      const customer = await asaasFetch<{ id?: string }>("/customers", { method: "POST", body: JSON.stringify({
-        name: opts.nome, mobilePhone: opts.whatsapp, cpfCnpj: opts.cpf,
-        externalReference: opts.professionalId, notificationDisabled: true,
-      }) });
+      let customer: { id?: string };
+      try {
+        customer = await asaasFetch<{ id?: string }>("/customers", { method: "POST", body: JSON.stringify({
+          name: opts.nome, mobilePhone: opts.whatsapp, cpfCnpj: opts.cpf,
+          externalReference: opts.professionalId, notificationDisabled: !notificacoesAsaasHabilitadas(),
+        }) });
+      } catch (error) {
+        // 400 na criação do cliente é recusa determinística dos dados (CPF/CNPJ ou telefone):
+        // nada foi criado no provedor e nenhuma assinatura foi emitida. Desfazer a reserva
+        // local para a pessoa poder corrigir o dado, em vez de travar a cidade em REVIEW.
+        if (error instanceof Error && error.message === "asaas_http_400") {
+          await prisma.$transaction(async tx => {
+            const removed = await tx.billingSubscription.deleteMany({ where: { ...where, state: "CREATING", customerId: null, subscriptionId: null } });
+            if (!removed.count) throw new Error("reserva_alterada");
+            await tx.territorySeat.deleteMany({ where: { professionalId: opts.professionalId, territorySlug: professional.territorySlug } });
+            await tx.professional.update({ where: { id: opts.professionalId }, data: { cpf: null } });
+          });
+          return { ok: false, motivo: "dados_recusados" };
+        }
+        throw error;
+      }
       if (!customer.id) throw new Error("cliente_sem_id");
       customerId = customer.id;
     }

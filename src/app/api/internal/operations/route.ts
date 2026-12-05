@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "../../../../lib/db";
 import { segredoIgual } from "../../../../lib/webhook-security";
+import { inicioDaJanelaDeEntrega } from "../../../../lib/pedidos";
 
 /** Diagnóstico somente leitura. Nunca retorna CPF, telefone, conteúdo ou segredos. */
 export async function GET(req: NextRequest) {
@@ -23,12 +24,28 @@ export async function GET(req: NextRequest) {
       prisma.webhookReceipt.findMany({ where: { OR: [{ state: "FAILED" }, { state: "PROCESSING", updatedAt: { lt: stale } }] },
         select: { provider: true, eventId: true, state: true, updatedAt: true }, take: 50, orderBy: { updatedAt: "asc" } }),
     ]);
+    // Pedidos autorizados esperando profissional, por cidade, e o tamanho da fila de cada uma.
+    // Só contagens: nenhum telefone, nome ou conteúdo.
+    const aguardando = await prisma.lead.groupBy({ by: ["territorySlug"], _count: { _all: true }, where: {
+      verifiedAt: { not: null }, consentAt: { not: null }, deliveryState: "WAITING_PROFESSIONAL", createdAt: { gte: inicioDaJanelaDeEntrega() },
+    } });
+    const pedidosAguardando = await Promise.all(aguardando.map(async g => ({
+      cidade: g.territorySlug, pedidos: g._count._all,
+      naFila: await prisma.professional.count({ where: { territorySlug: g.territorySlug, verifiedAt: { not: null }, status: "capturado" } }),
+      convidados: await prisma.professional.count({ where: { territorySlug: g.territorySlug, status: { in: ["contatado", "interessado"] } } }),
+      assinante: await prisma.professional.count({ where: { territorySlug: g.territorySlug, status: "assinante" } }) > 0,
+    })));
+    const ultima = await prisma.systemState.findUnique({ where: { key: "jobs:lastRunAt" } });
     return NextResponse.json({ ok: true, attentionRequired: !!(outbox.length || billing.length || receipts.length),
+      pedidosAguardando, pedidosSemFila: pedidosAguardando.filter(p => !p.assinante && !p.naFila && !p.convidados).length,
+      worker: { ultimaExecucao: ultima?.value ?? null },
       limitPerSection: 50, mayHaveMore: [outbox, billing, receipts].some(rows => rows.length === 50), outbox, billing, receipts,
       safeguards: { billingEnabled: process.env.ASAAS_BILLING_ENABLED === "true",
         financialMessagesEnabled: process.env.WHATSAPP_BILLING_TEMPLATES_ENABLED === "true",
         overduePolicyConfigured: process.env.ASAAS_OVERDUE_POLICY === "pause_cancel_after_7_days",
-        overdueAutoCancelEnabled: process.env.ASAAS_OVERDUE_AUTOCANCEL_ENABLED === "true" },
+        overdueAutoCancelEnabled: process.env.ASAAS_OVERDUE_AUTOCANCEL_ENABLED === "true",
+        payerNoticesEnabled: process.env.ASAAS_NOTIFICACOES_CLIENTE === "true",
+        ownerAlertConfigured: !!process.env.OWNER_ALERT_WHATSAPP },
     }, { headers });
   } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
 }

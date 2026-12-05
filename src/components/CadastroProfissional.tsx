@@ -86,8 +86,8 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial }:
     <div className="rounded-2xl bg-ink p-6 text-paper sm:p-8">
       <p className="font-display text-xl font-bold">Entre na fila da sua cidade — grátis</p>
       <p className="mt-2 text-sm text-paper/80">
-        Cadastre seus dados e confirme seu número no WhatsApp. A oferta de R$ 97/mês depende
-        da demanda confirmada e da disponibilidade da vaga. Entrar na fila não inicia cobrança.
+        Cadastre seus dados e confirme seu número no WhatsApp. A oferta de R$ 97/mês chega quando houver
+        pedido confirmado aguardando na cidade e a vaga estiver disponível. Entrar na fila não inicia cobrança.
       </p>
       <p className="mt-3 text-sm text-paper/80">1. Cadastro gratuito · 2. Confirmação do número · 3. Oferta da vaga, quando disponível</p>
       <div className="mt-5 grid gap-3 sm:grid-cols-2">

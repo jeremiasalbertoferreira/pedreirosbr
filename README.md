@@ -35,7 +35,7 @@ prisma/schema.prisma  Territory, TerritoryEvent, Lead, Professional (DNA fase 2)
 | Evento | Alimenta | Limiar | Efeito |
 |---|---|---|---|
 | cálculo, busca, lead, orçamento PDF | contadores por território | 10 eventos | página de bairro nasce (entra no sitemap) |
-| leads por território | prova de demanda | 20 leads | fase 2 desperta: oferta de assinatura a profissionais da região |
+| leads por território | prova de demanda | 1 pedido confirmado e autorizado | a cidade abre: convite de assinatura ao primeiro da fila enquanto houver pedido aguardando |
 
 ## Rodar local
 

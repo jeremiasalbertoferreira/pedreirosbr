@@ -2,21 +2,24 @@
 
 import { useState } from "react";
 import type { ServicoCalc } from "../oficios/types";
+import type { ValoresCalc } from "../lib/calc/servico";
 
 interface Props {
   servico: ServicoCalc;
   territorio: { slug: string; nome: string; uf: string };
   /** cidades do estado escolhido, para quem calculou só com a referência estadual */
   cidadesDaUF?: { slug: string; nome: string }[];
+  /** texto mostrado na tela; a mensagem do WhatsApp é montada pelo servidor a partir de `valores` */
   resumo: string;
-  resultadoSnapshot: Record<string, unknown>;
+  /** medidas e opções do cálculo, para o servidor refazer a conta */
+  valores: ValoresCalc;
 }
 
 /**
  * Captura do lead: 1 campo (WhatsApp) + opcional "quero orçamentos reais".
  * Sem cadastro, sem senha — a conversão mora no WhatsApp.
  */
-export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cidadesDaUF = [], resumo: resumoDoCalculo, resultadoSnapshot }: Props) {
+export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cidadesDaUF = [], resumo: resumoDoCalculo, valores }: Props) {
   // Quem calculou sem cidade pode informá-la aqui: sem ela o pedido não tem a quem ser encaminhado.
   const semCidade = territorioDoCalculo.slug.startsWith("uf-");
   const [cidadeAqui, setCidadeAqui] = useState("");
@@ -41,15 +44,10 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           servico: servico.slug,
-          descricao: querOrcamentos ? "Solicita contato do profissional da cidade, quando disponível" : undefined,
           territorySlug: territorio.slug,
-          nomeTerritorio: territorio.nome,
           uf: territorio.uf,
           whatsapp: digitos,
-          origem: "calculadora",
-          resultado: resultadoSnapshot,
-          resumo,
-          materials: String(resultadoSnapshot.materials ?? ""),
+          valores,
           quoteConsent: querOrcamentos,
           consentVersion: "2026-09-08",
         }),
@@ -70,7 +68,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
       <div className="mt-5 rounded-xl border-2 border-green-600/30 bg-green-50 p-5">
         <p className="font-display text-lg font-bold text-green-800">Confirme para receber o resultado</p>
         <p className="mt-1 text-sm text-green-800/80">
-          Abra o WhatsApp e envie a mensagem de confirmação. Só depois enviaremos sua simulação e, se autorizado, poderemos encaminhar o pedido ao profissional da cidade, quando disponível. O link vale por 30 minutos.
+          Abra o WhatsApp e envie a mensagem de confirmação, sem alterar o texto. Você recebe a simulação na hora{querOrcamentos ? " e a mensagem já leva a sua autorização de contato (\"AUTORIZO CONTATO\"): respondemos dizendo se há profissional ativo na sua cidade" : ""}. O link vale por 30 minutos.
         </p>
         <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-green-700 px-4 py-3 font-bold text-white">Confirmar e receber no WhatsApp</a>
       </div>

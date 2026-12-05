@@ -1,6 +1,7 @@
 import { prisma } from "./db";
 import { getCidade } from "./data/cidades";
 import { cobrancaAutomaticaHabilitada } from "./asaas";
+import { contarPedidosAguardando } from "./pedidos";
 
 /** Horas que um convite fica aguardando resposta antes de a vez passar ao próximo da fila. */
 export function prazoConviteHoras() {
@@ -22,6 +23,11 @@ export async function expirarConvites() {
   return expirados.count;
 }
 
+/**
+ * Convida o primeiro da fila, um por vez, somente quando existe pedido
+ * confirmado e autorizado esperando na cidade. O convite afirma que há procura:
+ * sem pedido para entregar agora, ninguém é chamado.
+ */
 export async function notificarFilaCidade(territorySlug: string) {
   if (!cobrancaAutomaticaHabilitada()) return;
   await prisma.$transaction(async tx => {
@@ -29,6 +35,7 @@ export async function notificarFilaCidade(territorySlug: string) {
     await tx.$queryRaw`SELECT slug FROM "Territory" WHERE slug = ${territorySlug} FOR UPDATE`;
     const city = await tx.territory.findUnique({ where: { slug: territorySlug } });
     if (!city?.assinaturaAtiva || await tx.territorySeat.findUnique({ where: { territorySlug } })) return;
+    if (!await contarPedidosAguardando(tx, territorySlug)) return;
     const professional = await tx.professional.findFirst({ where: { territorySlug, verifiedAt: { not: null }, status: "capturado" }, orderBy: { createdAt: "asc" } });
     if (!professional) return;
     const busy = await tx.professional.count({ where: { territorySlug, status: { in: ["contatado", "interessado"] } } });

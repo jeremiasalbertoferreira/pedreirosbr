@@ -13,7 +13,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${SITE_URL}/orcamento`, priority: 0.9 },
     { url: `${SITE_URL}/quanto-cobrar`, priority: 0.8 },
     { url: `${SITE_URL}/para-pedreiros`, priority: 0.8 },
-    { url: `${SITE_URL}/metodologia`, lastModified: "2026-09-09", priority: 0.7 },
+    { url: `${SITE_URL}/metodologia`, lastModified: "2026-12-05", priority: 0.7 },
     { url: `${SITE_URL}/contato`, priority: 0.5 },
     { url: `${SITE_URL}/termos`, priority: 0.3 },
     { url: `${SITE_URL}/politica-de-privacidade`, priority: 0.3 },

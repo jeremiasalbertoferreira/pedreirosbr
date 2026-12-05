@@ -68,7 +68,7 @@ export interface Oficio {
   limiares: {
     /** eventos mínimos para a página de bairro nascer */
     paginaBairro: number;
-    /** eventos/mês mínimos para oferecer assinatura de leads */
+    /** pedidos confirmados e autorizados (telefones distintos, 30 dias) para abrir a cidade à assinatura */
     assinaturaPorTerritorio: number;
   };
 }

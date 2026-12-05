@@ -5,12 +5,13 @@ import { processarOutbox } from "../../../../lib/outbox";
 import { distribuirLead } from "../../../../lib/distribuicao";
 import { expirarConvites, notificarFilaCidade } from "../../../../lib/fila";
 import { processarInadimplencia } from "../../../../lib/asaas";
+import { inicioDaJanelaDeEntrega } from "../../../../lib/pedidos";
 
 export async function POST(req: NextRequest) {
   if (!segredoIgual(req.headers.get("authorization"), process.env.INTERNAL_JOB_TOKEN ? `Bearer ${process.env.INTERNAL_JOB_TOKEN}` : undefined)) return NextResponse.json({ ok: false }, { status: 403 });
   try {
     await processarInadimplencia();
-    const leads = await prisma.lead.findMany({ where: { verifiedAt: { not: null }, consentAt: { not: null }, deliveryState: "WAITING_PROFESSIONAL", createdAt: { gte: new Date(Date.now() - 7 * 86400000) } }, take: 50 });
+    const leads = await prisma.lead.findMany({ where: { verifiedAt: { not: null }, consentAt: { not: null }, deliveryState: "WAITING_PROFESSIONAL", createdAt: { gte: inicioDaJanelaDeEntrega() } }, orderBy: { createdAt: "asc" }, take: 50 });
     for (const lead of leads) await distribuirLead({ leadId: lead.id });
     await expirarConvites();
     const cities = await prisma.territory.findMany({ where: { assinaturaAtiva: true }, take: 100 });
@@ -21,6 +22,9 @@ export async function POST(req: NextRequest) {
     await prisma.messageDelivery.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 30 * 86400000) } } });
     // Pedido que nunca foi confirmado pelo WhatsApp não tem finalidade: o telefone é apagado em 7 dias.
     await prisma.lead.deleteMany({ where: { verifiedAt: null, createdAt: { lt: new Date(Date.now() - 7 * 86400000) } } });
+    // Sinal de vida: /api/health e o diagnóstico mostram quando o worker rodou pela última vez.
+    const agora = new Date().toISOString();
+    await prisma.systemState.upsert({ where: { key: "jobs:lastRunAt" }, create: { key: "jobs:lastRunAt", value: agora }, update: { value: agora } });
     return NextResponse.json({ ok: true, ...result });
   } catch { return NextResponse.json({ ok: false }, { status: 503 }); }
 }
