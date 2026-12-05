@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "../../../../lib/db";
 import { enviarMensagemTexto as enviarTexto } from "../../../../lib/whatsapp";
-import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada, cancelarAssinatura } from "../../../../lib/asaas";
+import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada, cancelarAssinatura, diasReservaSemPagamento } from "../../../../lib/asaas";
+import { cpfCnpjValido } from "../../../../lib/documento";
+import { JANELA_ENTREGA_DIAS, contarPedidosAguardando } from "../../../../lib/pedidos";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
@@ -78,6 +80,41 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({ ok: true });
 }
 
+const RECUSA = /^(sair|parar|n[aã]o|n[aã]o quero)[\s!.]*$/;
+
+/** No máximo uma orientação automática por remetente e por assunto a cada hora, mesmo com reenvios concorrentes. */
+async function orientarUmaVezPorHora(de: string, assunto: string, texto: string) {
+  const chave = createHash("sha256").update(`${de}:${Math.floor(Date.now() / 3600000)}`).digest("hex");
+  await prisma.outboundMessage.createMany({ skipDuplicates: true, data: [{
+    key: `${assunto}:${chave}`, recipient: de, kind: "TEXT", payload: { text: texto },
+  }] });
+}
+
+/**
+ * Quem escreve e não é profissional cadastrado é, em regra, um cliente que confirmou
+ * um pedido. A mensagem não fica sem resposta: SAIR retira a autorização de repasse
+ * dos pedidos que ainda aguardam; qualquer outro texto recebe o canal de atendimento.
+ * O conteúdo recebido não é registrado.
+ */
+async function responderCliente(de: string, zap: string, normalizado: string) {
+  if (/^(sair|parar)[\s!.]*$/.test(normalizado)) {
+    const retirados = await prisma.lead.updateMany({
+      where: {
+        whatsapp: zap, consentAt: { not: null }, distribuido: false,
+        deliveryState: { in: ["WAITING_PROFESSIONAL", "QUEUED"] },
+      },
+      data: { consentAt: null, descricao: null, deliveryState: "REVOKED" },
+    });
+    await orientarUmaVezPorHora(de, "client-optout", retirados.count
+      ? "Pronto: retiramos a autorização. Vamos bloquear os envios que ainda não começaram. Para excluir seus dados, escreva para contato@jeafex.com.br."
+      : "Não há pedido seu aguardando repasse a profissionais, e este número não envia mensagens promocionais. Para excluir seus dados, escreva para contato@jeafex.com.br.");
+    return;
+  }
+  await orientarUmaVezPorHora(de, "client-help",
+    "Este número do PedreirosBR envia confirmações automáticas e não é acompanhado por atendentes. Atendimento: contato@jeafex.com.br. " +
+    "Se você autorizou o contato de um profissional e quer cancelar, responda SAIR. Calculadoras: https://pedreirosbr.com.br");
+}
+
 async function processarResposta(de: string, texto: string) {
   const normalizado = texto.trim().toLowerCase();
   const comandoCancelamento = ["cancelar assinatura", "confirmar cancelamento"].includes(normalizado);
@@ -86,16 +123,29 @@ async function processarResposta(de: string, texto: string) {
   // A Meta pode identificar o mesmo celular sem o nono dígito; o cadastro guarda a forma canônica.
   const zap = canonicoWhatsApp(nacional);
 
-  // Contatados (convite) e interessados (aguardando CPF/pagamento) nos interessam
   const profissionais = await prisma.professional.findMany({
     where: { whatsapp: { in: [...new Set([zap, nacional, de])] } }, take: 2,
   });
   if (profissionais.length > 1) throw new Error("remetente_ambiguo");
   const profissional = profissionais[0];
-  if (!profissional) return;
+  if (!profissional) { await responderCliente(de, zap, normalizado); return; }
   // Comandos exatos e titular autenticado; NÃO/SAIR não cancelam uma assinatura.
   if (comandoCancelamento) {
     await enviarMensagemTexto(de, await cancelarAssinatura(profissional.id, normalizado === "confirmar cancelamento"));
+    return;
+  }
+  const recusa = RECUSA.test(normalizado);
+  // Quem está só na fila também pode sair dela a qualquer momento.
+  if (profissional.status === "capturado") {
+    if (recusa) {
+      await prisma.professional.updateMany({ where: { id: profissional.id, status: "capturado" }, data: { status: "recusado" } });
+      await enviarMensagemTexto(de, "Pronto: tiramos você da fila dessa cidade e não enviaremos convites. Se mudar de ideia, é só se cadastrar de novo em pedreirosbr.com.br/para-pedreiros");
+    }
+    return;
+  }
+  if (["assinante", "inadimplente"].includes(profissional.status)) {
+    // Recusa genérica não encerra contrato; o titular recebe o comando certo.
+    if (recusa) await orientarUmaVezPorHora(de, "subscriber-help", "Para encerrar sua assinatura, envie CANCELAR ASSINATURA. Nenhuma alteração foi feita agora.");
     return;
   }
   if (!["contatado", "interessado"].includes(profissional.status)) return;
@@ -103,6 +153,8 @@ async function processarResposta(de: string, texto: string) {
   const cidade = getCidade(profissional.territorySlug);
   const cidadeLabel = cidade ? `${cidade.nome}/${cidade.uf}` : profissional.territorySlug;
   const primeiroNome = profissional.nome.split(" ")[0];
+  const valor = valorAssinatura().toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  const reserva = await prisma.billingSubscription.findUnique({ where: { professionalId: profissional.id } });
 
   /** Gera a cobrança no Asaas e manda o link (ou cai no texto manual). */
   async function cobrarComLink(cpf = profissional!.cpf ?? undefined) {
@@ -115,13 +167,13 @@ async function processarResposta(de: string, texto: string) {
     });
 
     if (cobranca.ok && cobranca.link) {
-      const valor = valorAssinatura().toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
       await enviarMensagemTexto(
         de,
         `Fechado, ${primeiroNome}! ✅ Para ativar o território de ${cidadeLabel} é ` +
           `${valor}/mês. Não há garantia de quantidade de pedidos ou contratação.\n\n` +
           `Ative aqui (Pix, boleto ou cartão): ${cobranca.link}\n\n` +
-          `Após a confirmação do pagamento, a vaga exclusiva fica ativa para receber os pedidos autorizados disponíveis na cidade. 🧱`
+          `Após a confirmação do pagamento, a vaga exclusiva fica ativa e você recebe os pedidos autorizados disponíveis na cidade. ` +
+          `A vaga fica reservada para você até ${diasReservaSemPagamento()} dias depois do vencimento; sem pagamento, a cobrança é cancelada e a vez passa ao próximo da fila. 🧱`
       );
       await prisma.territoryEvent.create({
         data: {
@@ -130,6 +182,12 @@ async function processarResposta(de: string, texto: string) {
           meta: { acao: "link_pagamento_enviado", cidade: cidadeLabel, subscriptionId: cobranca.subscriptionId },
         },
       });
+    } else if (cobranca.motivo === "dados_recusados") {
+      await enviarMensagemTexto(
+        de,
+        `${primeiroNome}, o processador de pagamentos não aceitou os dados enviados (CPF/CNPJ ou telefone). ` +
+          `Nada foi cobrado e a vaga não ficou reservada. Confira o número e envie de novo o CPF ou CNPJ, só os dígitos.`
+      );
     } else {
       await enviarMensagemTexto(
         de,
@@ -142,14 +200,20 @@ async function processarResposta(de: string, texto: string) {
     }
   }
 
-  // Pedido de CPF pendente: pedreiro interessado mandou só números (CPF/CNPJ)
+  // Pedido de CPF pendente: pedreiro interessado mandou só números (CPF/CNPJ).
+  // Antes de existir cobrança, um novo número substitui o anterior (correção de digitação).
   const soNumeros = texto.replace(/\D/g, "");
   if (
     cobrancaAutomaticaHabilitada() && profissional.verifiedAt && profissional.status === "interessado" &&
-    (!profissional.cpf || profissional.cpf === soNumeros) &&
+    (!profissional.cpf || profissional.cpf === soNumeros || !reserva) &&
     (soNumeros.length === 11 || soNumeros.length === 14) &&
     texto.replace(/[\d\s.\-/]/g, "") === ""
   ) {
+    // Documento que não confere nunca chega ao processador nem reserva a vaga.
+    if (!cpfCnpjValido(soNumeros)) {
+      await enviarMensagemTexto(de, "Esse número não confere como CPF ou CNPJ. Confira e envie de novo, só os dígitos. Nada foi cobrado.");
+      return;
+    }
     await prisma.professional.update({
       where: { id: profissional.id },
       data: { cpf: soNumeros },
@@ -189,12 +253,22 @@ async function processarResposta(de: string, texto: string) {
       });
     }
 
-    // Sem CPF não dá para emitir cobrança no Asaas — pede antes
+    // Sem CPF não dá para emitir cobrança no Asaas. Antes de pedir o documento,
+    // a pessoa lê o preço e quantos pedidos existem de fato para entregar.
     if (!profissional.cpf) {
+      const aguardando = await contarPedidosAguardando(prisma, profissional.territorySlug);
+      const procura = aguardando === 0
+        ? `No momento não há pedido aguardando em ${cidadeLabel}; a vaga da cidade continua disponível.`
+        : aguardando === 1
+          ? `Há 1 pedido confirmado aguardando um profissional em ${cidadeLabel} agora.`
+          : `Há ${aguardando} pedidos confirmados aguardando um profissional em ${cidadeLabel} agora.`;
       await enviarMensagemTexto(
         de,
-        `Fechado, ${primeiroNome}! ✅ Só falta um passo: me manda seu CPF (só os números) ` +
-          `para eu emitir a ativação do território de ${cidadeLabel} — Pix, boleto ou cartão. 🧱`
+        `Olá, ${primeiroNome}! ${procura}\n\n` +
+          `A assinatura é de ${valor}/mês, com vaga exclusiva no PedreirosBR para a cidade. Ao pagar, você recebe no WhatsApp ` +
+          `os pedidos autorizados dos últimos ${JANELA_ENTREGA_DIAS} dias e os novos, com serviço e telefone do cliente. ` +
+          `Não há garantia de quantidade de pedidos nem de contratação. Para encerrar, envie CANCELAR ASSINATURA quando quiser.\n\n` +
+          `Para emitir a cobrança (Pix, boleto ou cartão), envie seu CPF ou CNPJ, só os números. Se não quiser, responda SAIR. 🧱`
       );
       await prisma.territoryEvent.create({
         data: {
@@ -207,7 +281,13 @@ async function processarResposta(de: string, texto: string) {
     }
 
     await cobrarComLink();
-  } else if (/^(sair|parar|n[aã]o|n[aã]o quero)[\s!.]*$/.test(normalizado)) {
+  } else if (recusa) {
+    // Com cobrança emitida, a desistência precisa cancelar a recorrência no processador;
+    // marcar "recusado" aqui deixaria a vaga presa. O titular recebe o comando certo.
+    if (reserva && reserva.state !== "CANCELLED") {
+      await enviarMensagemTexto(de, "Sua vaga está reservada e há uma cobrança emitida. Para desistir e liberar a vaga, envie CANCELAR ASSINATURA. Nenhuma alteração foi feita agora.");
+      return;
+    }
     // Só a recusa isolada tira da fila. "Não entendi, como funciona?" é dúvida, não recusa.
     await prisma.professional.update({
       where: { id: profissional.id },
@@ -220,14 +300,9 @@ async function processarResposta(de: string, texto: string) {
   } else if (cobrancaAutomaticaHabilitada()) {
     // Dúvida ou texto livre: orienta sem alterar o cadastro e sem registrar o conteúdo.
     // Com a ativação comercial desligada não há o que orientar; a mensagem é ignorada.
-    // No máximo uma orientação por remetente a cada hora, mesmo com reenvios concorrentes.
-    const chave = createHash("sha256").update(`${de}:${Math.floor(Date.now() / 3600000)}`).digest("hex");
-    const texto = profissional.status === "interessado" && !profissional.cpf
-      ? "Para continuar a ativação, envie apenas o seu CPF (só os números). Se não quiser mais, responda SAIR. Outras dúvidas: pedreirosbr.com.br/para-pedreiros"
-      : "Para aceitar a vaga da sua cidade, responda apenas QUERO. Se não tiver interesse, responda SAIR. Como funciona: pedreirosbr.com.br/para-pedreiros";
-    await prisma.outboundMessage.createMany({ skipDuplicates: true, data: [{
-      key: `invite-help:${chave}`, recipient: de, kind: "TEXT", payload: { text: texto },
-    }] });
+    await orientarUmaVezPorHora(de, "invite-help", profissional.status === "interessado" && !profissional.cpf
+      ? `Para continuar a ativação (${valor}/mês), envie apenas o seu CPF ou CNPJ, só os números. Se não quiser mais, responda SAIR. Outras dúvidas: pedreirosbr.com.br/para-pedreiros`
+      : `Para aceitar a vaga da sua cidade (${valor}/mês, sem garantia de quantidade de pedidos), responda apenas QUERO. Se não tiver interesse, responda SAIR. Como funciona: pedreirosbr.com.br/para-pedreiros`);
   }
   // Demais mensagens são ignoradas, sem registrar seu conteúdo.
 }

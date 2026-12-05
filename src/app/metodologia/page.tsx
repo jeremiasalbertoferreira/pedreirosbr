@@ -12,7 +12,7 @@ export const metadata: Metadata = {
 export default function Metodologia() {
   return <article className="mx-auto max-w-3xl space-y-6 py-8 leading-relaxed text-ink-soft sm:py-12">
     <h1 className="font-display text-3xl font-black leading-tight text-ink">Como calculamos as estimativas</h1>
-    <p>Documentação atualizada em <time dateTime="2026-09-09">9 de setembro de 2026</time>. Responsável pela plataforma: <strong>JEAFEX Tecnologia Ltda.</strong>, CNPJ 64.368.760/0001-39. Esta data indica a revisão da documentação, não uma pesquisa de preços.</p>
+    <p>Documentação atualizada em <time dateTime="2026-12-05">5 de dezembro de 2026</time>. Responsável pela plataforma: <strong>JEAFEX Tecnologia Ltda.</strong>, CNPJ 64.368.760/0001-39. Esta data indica a revisão da documentação, não uma pesquisa de preços.</p>
     <section className="rounded-xl border border-accent/20 bg-accent-soft p-5 text-ink">
       <h2 className="text-xl font-bold">O que o resultado significa</h2>
       <p className="mt-2">É uma simulação preliminar para planejamento. Não é uma cotação de fornecedores, proposta de um pedreiro, projeto técnico ou preço garantido. Não há levantamento comprovado de preços municipais, consulta em tempo real nem uso de orçamentos reais para atualizar automaticamente os cálculos.</p>
@@ -27,6 +27,7 @@ export default function Metodologia() {
       <ul className="mt-3 list-disc space-y-2 pl-5">
         <li><strong>Materiais:</strong> soma de quantidade estimada × preço unitário interno. A maioria dos preços recebe o fator 1 + ((parâmetro estadual − 1.840) ÷ 1.840) × 0,5. Há itens de apoio com preço fixo ou proporcional à área.</li>
         <li><strong>Mão de obra:</strong> base do serviço × fator da opção escolhida × multiplicador estadual × área efetiva. A base do reboco é R$ 32/m², a do muro R$ 55/m² e a do banheiro R$ 850/m². Pintura usa R$ 18 por m² por demão e fator do tipo; telhado usa R$ 45/m² e fator da telha.</li>
+        <li><strong>Consumo de materiais:</strong> revisado em 5 de dezembro de 2026 a partir da geometria das peças e de rendimentos usuais: tinta a 10 m² por litro em cada demão, areia de reboco a 0,03 m³ por m², tijolo 14x19x29 a 16,7 por m², 3,5 m de vergalhão por m² de muro, e 2 m de caibro mais 3 m de ripa por m² de telhado. Preços unitários continuam sendo referências internas, sem pesquisa de mercado datada.</li>
         <li><strong>Faixa exibida:</strong> a soma de materiais e mão de obra é multiplicada por 0,90 e 1,15. Essa faixa interna não é intervalo estatístico, margem recomendada de lucro nem garantia de que o orçamento real ficará dentro dela.</li>
         <li><strong>Diária nas páginas de cidade:</strong> R$ 180 e R$ 280 multiplicados pelo fator de mão de obra da UF, arredondados para reais inteiros. Não representam média pesquisada de diárias locais.</li>
       </ul>

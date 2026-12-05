@@ -52,12 +52,13 @@ function finalize(materiais: ItemMaterial[], maoDeObraM2: number, areaEfetiva: n
   };
 }
 
-/** Reboco: ~10 kg cimento + 0,06 m³ areia por m² (traço 1:4, esp. 2cm). M.O. base R$ 32/m². */
+/** Reboco: ~10 kg cimento + 0,03 m³ areia por m² (camada de ~2 cm já com perdas). M.O. base R$ 32/m². */
 export function calcReboco(area: number, fatorAcabamento: number, uf: UFData): ResultadoCalc {
   const fatorMaterial = 1 + (uf.cub - 1840) / 1840 * 0.5; // material segue CUB com elasticidade 0.5
   const materiais = [
     item("Cimento CP-II (sacos 50kg)", (area * 10) / 50, "sacos", 34 * fatorMaterial),
-    item("Areia média lavada", area * 0.06, "m³", 145 * fatorMaterial),
+    // 2 cm de camada = 0,02 m³ de argamassa por m²; com perdas, cerca de 0,03 m³ de areia.
+    item("Areia média lavada", area * 0.03, "m³", 145 * fatorMaterial),
     item("Cal hidratada (sacos 20kg)", (area * 2) / 20, "sacos", 24 * fatorMaterial),
     item("Aditivo/impermeabilizante", area * 0.05, "L", 18 * fatorMaterial),
   ];
@@ -67,17 +68,20 @@ export function calcReboco(area: number, fatorAcabamento: number, uf: UFData): R
   ]);
 }
 
-/** Muro de bloco: ~13 blocos + 0,55 saco cimento + 0,08 m³ areia por m². M.O. base R$ 55/m². */
+/** Muro: ~13 blocos 14x19x39 ou ~16,7 tijolos 14x19x29 + 0,55 saco cimento + 0,08 m³ areia por m². M.O. base R$ 55/m². */
 export function calcMuro(comprimento: number, altura: number, fatorMaterial2: number, uf: UFData): ResultadoCalc {
   const area = comprimento * altura;
   const fm = 1 + (uf.cub - 1840) / 1840 * 0.5;
   const bloco = fatorMaterial2 > 1 ? "Tijolo cerâmico 14x19x29" : "Bloco de concreto 14x19x39";
-  const qtdBloco = fatorMaterial2 > 1 ? area * 24 : area * 13;
+  // Tijolo 14x19x29 assentado com junta de 1 cm ocupa 0,30 m × 0,20 m: 16,7 por m²
+  // (mesmo valor da calculadora de tijolos e blocos).
+  const qtdBloco = fatorMaterial2 > 1 ? area * 16.7 : area * 13;
   const materiais = [
     item(bloco, qtdBloco, "unidades", (fatorMaterial2 > 1 ? 1.1 : 3.2) * fm),
     item("Cimento CP-II (sacos 50kg)", (area * 0.55), "sacos", 34 * fm),
     item("Areia média lavada", area * 0.08, "m³", 145 * fm),
-    item("Vergalhão 8mm (barras 12m)", (area * 0.25) / 12, "barras", 42 * fm),
+    // Cinta com 4 barras e pilaretes com 4 barras a cada ~2,5 m: cerca de 3,5 m de aço por m² de muro de 2 m.
+    item("Vergalhão 8mm (barras 12m)", (area * 3.5) / 12, "barras", 42 * fm),
     item("Concreto para cinta/colunas", area * 0.015, "m³", 480 * fm),
   ];
   return finalize(materiais, 55 * fatorMaterial2, area, uf, [
@@ -87,10 +91,10 @@ export function calcMuro(comprimento: number, altura: number, fatorMaterial2: nu
   ]);
 }
 
-/** Pintura: 1L rende ~5 m²/demão (com selador). M.O. base R$ 18/m² por demão. */
+/** Pintura: 1 L rende ~10 m² por demão (faixa usual de tinta acrílica: 10 a 12). M.O. base R$ 18/m² por demão. */
 export function calcPintura(area: number, demaos: number, fatorTipo: number, uf: UFData): ResultadoCalc {
   const fm = 1 + (uf.cub - 1840) / 1840 * 0.5;
-  const litrosTinta = (area * demaos) / 5;
+  const litrosTinta = (area * demaos) / 10;
   const latas = Math.ceil(litrosTinta / 18);
   const materiais = [
     item("Tinta (latas 18L)", latas, "latas", 480 * fatorTipo * fm),
@@ -100,7 +104,7 @@ export function calcPintura(area: number, demaos: number, fatorTipo: number, uf:
   ];
   const mo = 18 * demaos * (0.8 + fatorTipo * 0.2);
   return finalize(materiais, mo, area, uf, [
-    "Rendimento médio: 5 m²/L por demão já com diluição.",
+    "Rendimento considerado: 10 m² por litro em cada demão; confira o rendimento na embalagem da tinta escolhida.",
     "Parede nova ou com muitas correções pode exigir +1 demão.",
   ]);
 }
@@ -113,14 +117,16 @@ export function calcTelhado(areaPlanta: number, fatorTelha: number, uf: UFData):
   const qtdTelha = fatorTelha < 0.9 ? area / 1.68 : fatorTelha > 1.1 ? area / 0.95 : area * 16;
   const materiais = [
     item(telha, qtdTelha, fatorTelha < 0.9 ? "chapas" : fatorTelha > 1.1 ? "m²" : "unidades", (fatorTelha < 0.9 ? 55 : fatorTelha > 1.1 ? 75 : 2.2) * fm),
-    item("Madeiramento (caibros/ripas)", area * 0.9, "m", 14 * fm),
+    // Caibros a cada 50 cm = 2 m por m²; ripas a cada ~33 cm = 3 m por m². Terças e tesouras não entram.
+    item("Caibros", area * 2, "m", 14 * fm),
+    item("Ripas", area * 3, "m", 5 * fm),
     item("Manta subcobertura", area, "m²", 9 * fm),
     item("Parafusos, pregos e fixadores", 1, "kit", area * 3.5),
   ];
   return finalize(materiais, 45 * (0.85 + fatorTelha * 0.15), area, uf, [
     `Área de telhado com inclinação média (35%): ${area.toFixed(0)} m².`,
     "A área informada é a projeção horizontal; beirais e perdas devem ser medidos à parte.",
-    "Estrutura considerada em madeira; estrutura metálica altera o custo.",
+    "Madeiramento considera caibros e ripas; terças, tesouras e estrutura metálica alteram o custo.",
   ]);
 }
 

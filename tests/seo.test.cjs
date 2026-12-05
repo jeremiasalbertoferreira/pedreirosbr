@@ -27,7 +27,7 @@ test('all existing city URLs stay in the sitemap; dates are not fabricated at bu
     assert.ok(sitemap.some(x => x.url === `${SITE_URL}/${path}`));
   }
   assert.equal(sitemap.filter(x => x.lastModified).length, 1);
-  assert.equal(sitemap.find(x => x.lastModified).lastModified, '2026-09-09');
+  assert.equal(sitemap.find(x => x.lastModified).lastModified, '2026-12-05');
 });
 
 test('public static pages have their own canonical, not an inherited home canonical', () => {

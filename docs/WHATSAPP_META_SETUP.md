@@ -118,9 +118,9 @@ Aprovação costuma sair em minutos (templates de utilidade sem marketing).
 
 ### Template 2: `convite_territorio` (fase 2 — chamar a fila de pedreiros)
 
-Disparado automaticamente pelo organismo quando uma cidade cruza 20 leads:
-os primeiros da fila (`/para-pedreiros`) recebem o convite para assumir
-o território. Crie junto com o primeiro, aproveitando a mesma sessão:
+Disparado automaticamente quando há pedido confirmado e autorizado aguardando na
+cidade: o primeiro da fila (`/para-pedreiros`) recebe o convite, um profissional por vez
+(regra atual em `docs/ATIVACAO_COBRANCA.md`). Crie junto com o primeiro, aproveitando a mesma sessão:
 
 - **Nome:** `convite_territorio`
 - **Categoria:** Utilidade (Utility)
@@ -154,10 +154,10 @@ Amostras das variáveis:
 
 Env var opcional: `WHATSAPP_TEMPLATE_CONVITE` (default `convite_territorio`).
 
-O envio acontece sozinho: `POST /api/lead` → organismo cruza 20 leads na
-cidade → `src/lib/fila.ts::notificarFilaCidade` chama os 3 primeiros com
-status "capturado" e marca quem recebeu como "contatado" (ninguém é
-convidado duas vezes).
+O envio acontece sozinho: pedido confirmado e autorizado aguardando na cidade →
+o worker chama `src/lib/fila.ts::notificarFilaCidade`, que convida o primeiro com
+status "capturado" e o marca como "contatado". Sem resposta em 48 h, a vez passa
+ao próximo.
 
 ### Template 3: `novo_lead` (distribuição — entrega do produto ao assinante)
 
@@ -244,7 +244,7 @@ pagamento confirma, o webhook do Asaas o torna **assinante** automaticamente.
 ### Fluxo automático resultante
 
 ```
-lead #20 na cidade → convite_territorio aos 3 primeiros da fila
+pedido confirmado aguardando na cidade → convite_territorio ao primeiro da fila
 → pedreiro responde "QUERO" → assinatura Asaas criada + link no WhatsApp
 → ele paga (Pix confirma em segundos) → webhook Asaas → status "assinante"
 → mensagem de boas-vindas → leads da cidade passam a ir para ele*

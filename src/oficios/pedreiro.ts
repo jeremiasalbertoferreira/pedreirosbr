@@ -126,6 +126,8 @@ export const pedreiro: Oficio = {
   ],
   limiares: {
     paginaBairro: 10,          // 10 eventos no território → página de bairro nasce
-    assinaturaPorTerritorio: 20, // 20 eventos/mês → organismo oferece assinatura a profissionais da região
+    // Pedidos confirmados e autorizados (telefones distintos, 30 dias) para abrir a cidade.
+    // Com 1, a vaga é oferecida assim que existe um pedido real para entregar.
+    assinaturaPorTerritorio: 1,
   },
 };

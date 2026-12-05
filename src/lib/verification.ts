@@ -1,23 +1,33 @@
 import { randomBytes, createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
-import { CONSENT_VERSION, canonicoWhatsApp } from "./public-request";
+import { CONSENT_VERSION, canonicoWhatsApp, normalizarWhatsApp } from "./public-request";
 import { valorAssinatura } from "./asaas";
 import { getOficioAtivo } from "../oficios";
+import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo } from "./pedidos";
 
-export async function criarVerificacao(kind: string, whatsapp: string, data: Prisma.InputJsonValue) {
+/**
+ * A autorização de repasse viaja na própria mensagem que a pessoa envia.
+ * Marcar a caixa no site não basta: quem preenche o formulário pode não ser o
+ * dono do telefone. O dono lê "AUTORIZO CONTATO" no texto antes de enviar.
+ */
+export const SUFIXO_AUTORIZACAO = "AUTORIZO CONTATO";
+
+export async function criarVerificacao(kind: string, whatsapp: string, data: Prisma.InputJsonValue, opts: { autorizaContato?: boolean } = {}) {
   const token = randomBytes(24).toString("hex");
   await prisma.verificationRequest.create({ data: {
     tokenHash: createHash("sha256").update(token).digest("hex"), kind, whatsapp, data,
     expiresAt: new Date(Date.now() + 30 * 60000),
   } });
   const number = process.env.WHATSAPP_PUBLIC_NUMBER ?? "5511952133575";
-  return `https://wa.me/${number}?text=${encodeURIComponent(`CONFIRMAR ${token}`)}`;
+  const comando = `CONFIRMAR ${token}${opts.autorizaContato ? ` ${SUFIXO_AUTORIZACAO}` : ""}`;
+  return `https://wa.me/${number}?text=${encodeURIComponent(comando)}`;
 }
 
 export async function confirmarWhatsApp(sender: string, text: string): Promise<boolean> {
   if (!/^confirmar\b/i.test(text.trim())) return false;
-  const match = /^confirmar ([a-f0-9]{48})$/i.exec(text.trim());
+  const match = /^confirmar ([a-f0-9]{48})( autorizo contato)?$/i.exec(text.trim().replace(/\s+/g, " "));
+  const autorizouNaMensagem = !!match?.[2];
   const tokenHash = match ? createHash("sha256").update(match[1]).digest("hex") : null;
   // A Meta pode entregar o remetente sem o nono dígito; o cadastro guarda a forma canônica.
   const whatsapp = canonicoWhatsApp(sender.slice(2));
@@ -57,18 +67,38 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           ...(existing && existing.territorySlug !== data.territorySlug ? { createdAt: new Date(), status: "capturado" } : {}),
         } });
         const valor = valorAssinatura().toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: Number.isInteger(valorAssinatura()) ? 0 : 2 });
-        response = `Cadastro confirmado no PedreirosBR! A entrada na fila é gratuita. A assinatura custa ${valor}/mês e só será oferecida quando houver demanda na cidade e a vaga exclusiva estiver disponível. Não há garantia de quantidade de pedidos ou de contratação.`;
+        response = `Cadastro confirmado no PedreirosBR! A entrada na fila é gratuita. A assinatura custa ${valor}/mês e só é oferecida quando houver pedido confirmado aguardando na cidade e a vaga exclusiva estiver disponível, um profissional por vez, na ordem da fila. Não há garantia de quantidade de pedidos ou de contratação. Para sair da fila, responda SAIR.`;
       }
     } else {
       const lead = await tx.lead.findUniqueOrThrow({ where: { id: data.leadId } });
-      await tx.lead.update({ where: { id: lead.id }, data: { verifiedAt: new Date(), deliveryState: lead.consentAt ? "WAITING_PROFESSIONAL" : "NOT_REQUESTED" } });
-      response = `${data.summary}\n\n${data.materials || ""}\n\nEstimativa orientativa do PedreirosBR, não orçamento técnico. Confirme quantidades e preços com um profissional. ${lead.consentAt ? "Você autorizou compartilhar este pedido e seu WhatsApp com o profissional responsável pela cidade, quando disponível." : "Seu telefone não será distribuído a profissionais."}`;
-      if (lead.consentAt) {
+      // Vale a autorização que o próprio dono do número enviou, não a caixa marcada no formulário.
+      const autorizado = !!lead.consentAt && autorizouNaMensagem;
+      await tx.lead.update({ where: { id: lead.id }, data: {
+        verifiedAt: new Date(), deliveryState: autorizado ? "WAITING_PROFESSIONAL" : "NOT_REQUESTED",
+        ...(lead.consentAt && !autorizado ? { consentAt: null, descricao: null } : {}),
+      } });
+      // O cliente recebe a situação real da cidade, não uma promessa em aberto.
+      const situacao = !autorizado
+        ? "Seu telefone não será compartilhado com profissionais."
+        : await cidadeTemAssinanteAtivo(tx, lead.territorySlug)
+          ? `Você autorizou compartilhar este pedido e seu WhatsApp com o profissional do PedreirosBR em ${data.city}. Ele recebe seu contato e pode chamar você por aqui. Não há garantia de atendimento ou contratação. Para cancelar a autorização, responda SAIR.`
+          : `Você autorizou compartilhar este pedido e seu WhatsApp com um profissional de ${data.city}. Hoje ainda não há profissional ativo no PedreirosBR nessa cidade. Seu pedido fica disponível por ${JANELA_ENTREGA_DIAS} dias: se um profissional assumir a cidade nesse prazo, ele recebe seu contato; depois disso, o pedido não é mais repassado. Para cancelar a autorização, responda SAIR.`;
+      response = `${data.summary}\n\n${data.materials || ""}\n\nEstimativa orientativa do PedreirosBR, não orçamento técnico. Confirme quantidades e preços com um profissional. ${situacao}`;
+      if (autorizado) {
         const demand = await tx.lead.findMany({ where: { territorySlug: lead.territorySlug, verifiedAt: { not: null }, consentAt: { not: null }, createdAt: { gte: new Date(Date.now() - 30 * 86400000) } }, distinct: ["whatsapp"], select: { id: true } });
+        const aberta = demand.length >= getOficioAtivo().limiares.assinaturaPorTerritorio;
+        // Uma cidade aberta não volta a fechar: os convites dependem de haver pedido aguardando (fila.ts).
         await tx.territory.upsert({ where: { slug: lead.territorySlug }, create: {
-          slug: lead.territorySlug, nome: data.city, uf: data.uf, tipo: "cidade", leads: demand.length,
-          assinaturaAtiva: demand.length >= getOficioAtivo().limiares.assinaturaPorTerritorio,
-        }, update: { leads: demand.length, assinaturaAtiva: demand.length >= getOficioAtivo().limiares.assinaturaPorTerritorio } });
+          slug: lead.territorySlug, nome: data.city, uf: data.uf, tipo: "cidade", leads: demand.length, assinaturaAtiva: aberta,
+        }, update: { leads: demand.length, ...(aberta ? { assinaturaAtiva: true } : {}) } });
+        // Aviso ao operador: nenhum pedido autorizado fica sem que alguém saiba dele.
+        const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+        if (operador) {
+          await tx.outboundMessage.createMany({ skipDuplicates: true, data: [{
+            key: `alert:lead:${lead.id}`, recipient: operador, kind: "ALERT",
+            payload: { leadId: lead.id, city: `${data.city}/${data.uf}`, summary: String(data.summary).slice(0, 400) },
+          }] });
+        }
       }
     }
     await tx.outboundMessage.create({ data: { key: `verification:${tokenHash}`, recipient: sender, kind: "TEXT", payload: { text: response.slice(0, 3900) } } });

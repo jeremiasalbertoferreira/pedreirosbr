@@ -6,9 +6,7 @@ import type { ServicoCalc } from "../oficios/types";
 import type { UFData } from "../lib/data/ufs";
 import type { CidadeData } from "../lib/data/cidades";
 import type { ResultadoCalc } from "../lib/calc/engines";
-import {
-  calcReboco, calcMuro, calcPintura, calcTelhado, calcBanheiro,
-} from "../lib/calc/engines";
+import { calcularServico, erroDeMedidas, resumoDoResultado, type ValoresCalc } from "../lib/calc/servico";
 import { WhatsappCapture } from "./WhatsappCapture";
 import { brlFmt } from "../lib/format";
 
@@ -44,29 +42,12 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial }:
     : { slug: `uf-${ufSel.toLowerCase()}`, nome: ufData.nome, uf: ufSel };
 
   function calcular() {
-    for (const campo of servico.campos.filter(c => c.tipo === "numero")) {
-      const value = Number(valores[campo.id]);
-      if (!Number.isFinite(value) || value < (campo.min ?? 0.01) || value > (campo.max ?? 1000000)) {
-        setErro(`Confira ${campo.label.toLowerCase()}: informe um valor entre ${campo.min ?? 0.01} e ${campo.max ?? 1000000}.`);
-        setResultado(null); return;
-      }
-    }
+    const erroMedidas = erroDeMedidas(servico, valores as ValoresCalc);
+    if (erroMedidas) { setErro(erroMedidas); setResultado(null); return; }
     setErro("");
     setCalculando(true);
-    const num = (id: string) => Number(valores[id]) || 0;
-    const fator = (id: string) => {
-      const campo = servico.campos.find((c) => c.id === id);
-      const op = campo?.opcoes?.find((o) => o.valor === valores[id]);
-      return op?.fator ?? 1;
-    };
-    let r: ResultadoCalc;
-    switch (servico.engine) {
-      case "reboco": r = calcReboco(num("area"), fator("acabamento"), ufData); break;
-      case "muro": r = calcMuro(num("comprimento"), num("altura"), fator("material"), ufData); break;
-      case "pintura": r = calcPintura(num("area"), num("demaos") || 2, fator("tipo"), ufData); break;
-      case "telhado": r = calcTelhado(num("area"), fator("telha"), ufData); break;
-      case "banheiro": r = calcBanheiro(num("area"), fator("padrao"), ufData); break;
-    }
+    // Mesmo cálculo que o servidor refaz ao preparar a mensagem do WhatsApp.
+    const r: ResultadoCalc = calcularServico(servico, valores as ValoresCalc, ufData);
     setResultado(r);
     setCalculando(false);
     fetch("/api/evento", {
@@ -103,10 +84,11 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial }:
               <span className={labelCls}>{c.label}{c.unidade ? <span className="font-normal text-ink-soft"> ({c.unidade})</span> : null}</span>
               {c.tipo === "numero" ? (
                 <input
-                  type="number" min={c.min} max={c.max} step={c.passo ?? 1}
+                  type="number" inputMode="decimal" min={c.min} max={c.max} step={c.passo ?? 1}
                   className={inputCls}
-                  value={Number(valores[c.id])}
-                  onChange={(e) => { setValores((v) => ({ ...v, [c.id]: Number(e.target.value) })); setResultado(null); }}
+                  value={valores[c.id]}
+                  // Campo vazio continua vazio enquanto a pessoa digita; a validação acontece ao calcular.
+                  onChange={(e) => { setValores((v) => ({ ...v, [c.id]: e.target.value === "" ? "" : Number(e.target.value) })); setResultado(null); }}
                 />
               ) : (
                 <select
@@ -175,8 +157,8 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial }:
             servico={servico}
             territorio={territorio}
             cidadesDaUF={cidadesDaUF}
-            resumo={`${servico.nome} em ${territorio.nome}: ${brlFmt(resultado.totalMin)}–${brlFmt(resultado.totalMax)} (${resultado.areaEfetiva.toFixed(0)} m²)`}
-            resultadoSnapshot={{ totalMin: resultado.totalMin, totalMax: resultado.totalMax, area: resultado.areaEfetiva, materials: resultado.materiais.map(m => `${m.nome}: ${m.quantidade} ${m.unidade} — ${brlFmt(m.custoTotal)}`).join("\n") }}
+            resumo={resumoDoResultado(servico, territorio.nome, resultado)}
+            valores={valores as ValoresCalc}
           />
         </div>
       )}

@@ -174,3 +174,10 @@ model WebhookReceipt {
   @@id([provider, eventId])
   @@index([state, updatedAt])
 }
+
+/// Estado operacional simples (ex.: última execução do worker). Sem dados pessoais.
+model SystemState {
+  key String @id
+  value String
+  updatedAt DateTime @updatedAt
+}
