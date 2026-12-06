@@ -12,10 +12,6 @@ import { CalculadoraCidade } from "../../../components/CalculadoraCidade";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
 import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
 
-// Revalida 1x por dia para ler SEO_NOINDEX_CIDADES (e o banco, no modo "sem-conteudo") em runtime:
-// o build não tem banco nem as variáveis do servidor. Em "off" o HTML regenerado é idêntico.
-export const revalidate = 86400;
-
 const oficio = getOficioAtivo();
 
 export function generateStaticParams() {
@@ -48,7 +44,7 @@ export async function generateMetadata({ params }: { params: Promise<{ cidade: s
     description: `Valor da diária de pedreiro em ${c.nome}: estimativa de R$ ${r.diariaMin} a R$ ${r.diariaMax}, referência de ${c.uf}. Reboco ≈ ${brlFmt(r.reboco.maoDeObraM2)}/m², muro ≈ ${brlFmt(r.muro.maoDeObraM2)}/m². Calcule sua obra grátis.`,
     alternates: { canonical: `${SITE_URL}/pedreiro-em/${c.slug}` },
   };
-  // Noindex controlado (desligado por padrão): a página segue 200, com canonical, e os links seguem rastreados.
+  // Noindex controlado (desligado por padrão; decidido no build): a página segue 200, com canonical, e os links seguem rastreados.
   if (await deveNoindexCidade(c.slug)) meta.robots = { index: false, follow: true };
   return meta;
 }

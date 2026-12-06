@@ -263,3 +263,47 @@ test('noindex de cidades: listas normalizadas aceitam só slugs de cidade existe
   assert.deepEqual([...cfg.sempre], ['sao-paulo-sp']);
   assert.equal(noindexLib.lerConfigNoindex({}).modo, 'off');
 });
+
+test('noindex de cidades: página e sitemap seguem estáticos (sem ISR), para "off" não mudar nada em runtime', () => {
+  for (const arquivo of ['src/app/pedreiro-em/[cidade]/page.tsx', 'src/app/sitemap.ts']) {
+    const fonte = fs.readFileSync(arquivo, 'utf8');
+    assert.doesNotMatch(fonte, /export const (revalidate|dynamic)\b/, arquivo);
+  }
+  const page = require('../src/app/pedreiro-em/[cidade]/page.tsx');
+  assert.equal(page.revalidate, undefined);
+  assert.equal(require('../src/app/sitemap.ts').revalidate, undefined);
+});
+
+test('noindex de cidades: consulta lenta cai no fail-safe (index)', async () => {
+  const env = { SEO_NOINDEX_CIDADES: 'sem-conteudo' };
+  const erro = console.error; console.error = () => {};
+  try {
+    const lenta = () => new Promise(resolve => setTimeout(() => resolve(new Set()), 1000));
+    const r = await noindexLib.cidadesComNoindex(['sao-paulo-sp', 'osasco-sp'], { env, consulta: lenta, timeoutMs: 20 });
+    assert.equal(r.size, 0);
+  } finally { console.error = erro; }
+});
+
+test('noindex de cidades: banco vazio (nenhuma cidade com conteúdo) é anomalia e mantém index', async () => {
+  const env = { SEO_NOINDEX_CIDADES: 'sem-conteudo', SEO_NOINDEX_CIDADES_LISTA: 'curitiba-pr' };
+  const todos = CIDADES.map(c => c.slug);
+  const erros = []; const erro = console.error; console.error = (...a) => erros.push(a.join(' '));
+  try {
+    const vazio = await noindexLib.cidadesComNoindex(todos, { env, consulta: espia(new Set()) });
+    assert.deepEqual([...vazio], ['curitiba-pr']);
+    assert.equal(erros.length, 1);
+    assert.match(erros[0], /anomalia/);
+    // Poucas cidades consultadas sem conteúdo é um resultado legítimo, não anomalia.
+    const poucas = await noindexLib.cidadesComNoindex(['sao-paulo-sp', 'osasco-sp'], { env, consulta: espia(new Set()) });
+    assert.deepEqual([...poucas].sort(), ['osasco-sp', 'sao-paulo-sp']);
+    // Com algum conteúdo, as demais recebem noindex normalmente.
+    const algum = await noindexLib.cidadesComNoindex(todos, { env, consulta: espia(new Set(['sao-paulo-sp'])) });
+    assert.equal(algum.size, todos.length - 1);
+    assert.equal(algum.has('sao-paulo-sp'), false);
+  } finally { console.error = erro; }
+});
+
+test('noindex de cidades: slug de bairro é normalizado para a cidade', () => {
+  assert.equal(noindexLib.cidadeDoTerritorio('osasco-sp/jardim-rosa'), 'osasco-sp');
+  assert.equal(noindexLib.cidadeDoTerritorio('osasco-sp'), 'osasco-sp');
+});
