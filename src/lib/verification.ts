@@ -67,7 +67,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           ...(existing && existing.territorySlug !== data.territorySlug ? { createdAt: new Date(), status: "capturado" } : {}),
         } });
         const valor = valorAssinatura().toLocaleString("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: Number.isInteger(valorAssinatura()) ? 0 : 2 });
-        response = `Cadastro confirmado no PedreirosBR! A entrada na fila é gratuita. A assinatura custa ${valor}/mês e só é oferecida quando houver pedido confirmado aguardando na cidade e a vaga exclusiva estiver disponível, um profissional por vez, na ordem da fila. Não há garantia de quantidade de pedidos ou de contratação. Para sair da fila, responda SAIR.`;
+        response = `Cadastro confirmado no PedreirosBR! A entrada na fila é gratuita. A assinatura custa ${valor}/mês e só é oferecida quando a cidade reunir pedidos confirmados suficientes, houver pedido aguardando e a vaga exclusiva estiver disponível, um profissional por vez, na ordem da fila. Não há garantia de quantidade de pedidos ou de contratação. Para sair da fila, responda SAIR.`;
       }
     } else {
       const lead = await tx.lead.findUniqueOrThrow({ where: { id: data.leadId } });

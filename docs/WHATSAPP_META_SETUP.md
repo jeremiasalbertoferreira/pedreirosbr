@@ -118,7 +118,8 @@ Aprovação costuma sair em minutos (templates de utilidade sem marketing).
 
 ### Template 2: `convite_territorio` (fase 2 — chamar a fila de pedreiros)
 
-Disparado automaticamente quando há pedido confirmado e autorizado aguardando na
+Disparado automaticamente quando a cidade passa no portão de demanda (mínimo de pedidos
+válidos ou liberação manual) e há pedido confirmado e autorizado aguardando na
 cidade: o primeiro da fila (`/para-pedreiros`) recebe o convite, um profissional por vez
 (regra atual em `docs/ATIVACAO_COBRANCA.md`). Crie junto com o primeiro, aproveitando a mesma sessão:
 

@@ -1,7 +1,7 @@
 # Ativação da cobrança — roteiro
 
 Versão de 5 de dezembro de 2026. Vale para o modelo confirmado: R$ 97 por mês, um
-profissional por cidade, convite a partir do primeiro pedido confirmado.
+profissional por cidade, convite quando a cidade atinge a demanda mínima e há pedido aguardando.
 
 ## Como o fluxo funciona depois desta versão
 
@@ -11,9 +11,11 @@ profissional por cidade, convite a partir do primeiro pedido confirmado.
    não há e o pedido fica disponível por 7 dias.
 3. Com `OWNER_ALERT_WHATSAPP` preenchido, o operador recebe um aviso de cada pedido
    autorizado (modelo `novo_lead`, resumo iniciado por "[aviso ao operador]").
-4. Havendo pedido aguardando, cobrança ligada e alguém na fila, o primeiro da fila recebe
-   o `convite_territorio` e tem 48 horas para responder.
-5. QUERO → o profissional lê o preço e quantos pedidos aguardam → envia CPF ou CNPJ
+4. Com a cidade liberada no portão de demanda (mínimo de pedidos válidos na janela, ou
+   liberação manual), pedido aguardando, cobrança ligada e alguém na fila, o primeiro da
+   fila recebe o `convite_territorio` e tem 48 horas para responder.
+5. QUERO → (cidade fora do portão: resposta honesta, nada é cobrado, volta à fila na mesma
+   posição) → o profissional lê o preço e quantos pedidos aguardam → envia CPF ou CNPJ
    (dígitos verificadores conferidos) → recebe o link de pagamento. A vaga fica reservada.
 6. Pagamento confirmado → `assinante`. O worker entrega os pedidos autorizados dos últimos
    7 dias e os novos, até `PEDIDOS_POR_DIA_MAX` por dia.
@@ -32,6 +34,23 @@ profissional por cidade, convite a partir do primeiro pedido confirmado.
       Conferir em `/api/health`: `"worker":"ok"`.
 - [ ] Webhook do Asaas apontando para `/api/asaas/webhook`, com o token de
       `ASAAS_WEBHOOK_TOKEN`, enviando os eventos de pagamento e de assinatura.
+- [ ] Portão de demanda. Definir `COBRANCA_DEMANDA_MINIMA_PEDIDOS` (padrão 3) e
+      `COBRANCA_DEMANDA_JANELA_DIAS` (padrão 30). Pedido válido = pessoa distinta com
+      telefone confirmado, repasse autorizado e que pediu profissional, criado na janela;
+      quem só pediu cópia (`NOT_REQUESTED`), pendente, revogado (SAIR) ou repetido não conta.
+      Valor inválido cai no padrão.
+- [ ] Conferir `demandaPorCidade` em `/api/internal/operations`: pedidos válidos na
+      janela, só cópia, mínimo exigido, `liberada` e `motivo` (`demanda` ou `manual`).
+- [ ] Liberação manual, se preciso, mesmo abaixo do mínimo: `COBRANCA_CIDADES_LIBERADAS`
+      com slugs separados por vírgula, ou
+      `UPDATE "Territory" SET "cobrancaLiberadaEm" = now() WHERE slug = 'osasco-sp';`
+      (desfazer com `= NULL`). A liberação só dispensa o mínimo: o convite ainda exige
+      cidade aberta, pedido aguardando e alguém na fila.
+- [ ] Contadores. Rodar `node scripts/reconciliar-contadores.cjs` (só mostra o antes e o
+      depois de `Territory.leads` por cidade, sem dados pessoais) e, se houver diferença,
+      `node scripts/reconciliar-contadores.cjs --aplicar`. `Territory.leads` = pessoas
+      distintas com pedido válido na cidade, desde sempre; é recalculado da tabela `Lead`
+      e nunca é exibido a profissionais.
 - [ ] Uma assinatura de ponta a ponta no sandbox do Asaas (`ASAAS_ENV=sandbox`): convite,
       QUERO, CPF, link, pagamento simulado, entrega de pedido, cancelamento.
 
@@ -45,6 +64,9 @@ profissional por cidade, convite a partir do primeiro pedido confirmado.
 | `ASAAS_OVERDUE_AUTOCANCEL_ENABLED` | `true` | Cancela quem não paga e libera a cidade |
 | `WHATSAPP_BILLING_TEMPLATES_ENABLED` | `true` | Envia "pagamento confirmado" e "assinatura cancelada" |
 | `OWNER_ALERT_WHATSAPP` | seu número com DDD | Aviso de cada pedido autorizado |
+| `COBRANCA_DEMANDA_MINIMA_PEDIDOS` | `3` (padrão) | Pedidos válidos na janela para a cidade receber convite ou oferta |
+| `COBRANCA_DEMANDA_JANELA_DIAS` | `30` (padrão) | Janela da contagem, em dias (1 a 365) |
+| `COBRANCA_CIDADES_LIBERADAS` | vazio, ou slugs | Libera cidades abaixo do mínimo |
 | `ASAAS_NOTIFICACOES_CLIENTE` | `true`, se aceitar o custo | Avisos do Asaas ao assinante nas mensalidades seguintes |
 
 Valores com `$` precisam de `is_literal: true` no Coolify.
@@ -54,6 +76,9 @@ Valores com `$` precisam de `is_literal: true` no Coolify.
 - `/api/internal/operations` (com o token do worker) mostra `pedidosAguardando` por cidade,
   quantos profissionais há na fila de cada uma e `pedidosSemFila`: pedidos em cidades sem
   ninguém para convidar. Esses só são atendidos se um profissional se cadastrar em 7 dias.
+- `demandaPorCidade` mostra, por cidade com pedido ou fila, se o portão está aberto e por quê.
+- Cancelamento: `CANCELAR ASSINATURA` (ou `CANCELAR`) do WhatsApp cadastrado cancela em um
+  passo; a vaga só é liberada no webhook `SUBSCRIPTION_DELETED`.
 - `attentionRequired: true` pede conferência: mensagens em `REVIEW`, cobranças em `REVIEW`
   ou webhooks com falha.
 

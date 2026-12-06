@@ -6,7 +6,7 @@ Responsável informado: JEAFEX Tecnologia Ltda., CNPJ 64.368.760/0001-39, contat
 
 1. A consulta à calculadora e a geração de PDF não exigem telefone.
 2. Pedidos de cópia por WhatsApp geram um link de confirmação de 30 minutos. O cadastro só se confirma quando a mensagem assinada pela Meta vem do próprio número.
-3. Compartilhar telefone e pedido com um profissional exige autorização separada, enviada na própria mensagem de confirmação ("AUTORIZO CONTATO"). A demanda comercial considera telefones distintos confirmados, não simples cliques na calculadora. O convite à fila sai a partir do primeiro pedido confirmado e autorizado que esteja aguardando (roteiro em `docs/ATIVACAO_COBRANCA.md`).
+3. Compartilhar telefone e pedido com um profissional exige autorização separada, enviada na própria mensagem de confirmação ("AUTORIZO CONTATO"). A demanda comercial considera telefones distintos confirmados, não simples cliques na calculadora. O convite à fila sai quando a cidade passa no portão de demanda (mínimo de pedidos válidos ou liberação manual) e há pedido confirmado e autorizado aguardando (roteiro em `docs/ATIVACAO_COBRANCA.md`).
 4. Uma cidade pode ter apenas uma reserva de assinatura. A seleção da fila é serializada por cidade.
 5. Mensagens ficam na outbox. `SENT` significa aceitação pela API; `DELIVERED` depende de callback. Callbacks antecipados são persistidos e reconciliados.
 
