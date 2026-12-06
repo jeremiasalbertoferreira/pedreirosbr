@@ -104,3 +104,42 @@ O que mudou:
 - Bloco para o profissional da cidade entrar na fila.
 
 Como medir: comparar CTR e cliques das páginas de cidade no Search Console três a quatro semanas depois da publicação, contra a linha de base acima. Se a posição média piorar de forma clara, o título anterior está no histórico do Git.
+
+## Noindex controlado das páginas de cidade (05/12/2026)
+
+Mecanismo pronto e **desligado**. As 851 páginas `/pedreiro-em/<cidade>` são quase iguais e o Google pode tratá-las como conteúdo raso. A decisão de ligar só deve ser tomada depois de ler o Search Console.
+
+Variáveis (servidor, lidas em runtime):
+
+| Variável | Valores | Efeito |
+|---|---|---|
+| `SEO_NOINDEX_CIDADES` | `off` (padrão), `sem-conteudo`, `lista` | Ausente, vazio ou valor desconhecido = `off`: nada muda e o banco não é consultado. |
+| `SEO_NOINDEX_CIDADES_LISTA` | slugs separados por vírgula | Modo `lista`: só essas cidades recebem noindex. Modo `sem-conteudo`: noindex forçado, somado às cidades sem conteúdo. |
+| `SEO_INDEX_CIDADES_SEMPRE` | slugs separados por vírgula | Nunca recebem noindex, em qualquer modo (vence as outras duas). |
+
+Slugs são normalizados (espaços e maiúsculas) e só valem os de cidades existentes (bairros com `/` são ignorados).
+
+Ordem de decisão por cidade: `off` → index; está em `SEO_INDEX_CIDADES_SEMPRE` → index; modo `lista` → noindex só se estiver na lista; modo `sem-conteudo` → noindex se estiver na lista ou se não tiver conteúdo próprio.
+
+Regra "sem conteúdo próprio": a cidade **tem** conteúdo próprio se existir no banco qualquer um destes sinais para o slug:
+
+1. `Territory.paginaAtiva = true` (o organismo cruzou o limiar de substância);
+2. `TerritorySeat` da cidade (profissional com vaga reservada);
+3. `Professional` com `verifiedAt` preenchido (profissional confirmado pelo WhatsApp);
+4. `Lead` com `verifiedAt` preenchido (pedido confirmado).
+
+Registros não confirmados não contam, para spam não "comprar" indexação. Hoje a página não exibe esses dados: a regra usa atividade real como sinal de que a cidade merece ficar no índice.
+
+Fail-safe: qualquer erro ao consultar o banco mantém a cidade indexada. Nunca desindexar por falha.
+
+Com noindex ativo para uma cidade: a página continua respondendo 200, com o mesmo conteúdo e o mesmo canonical, ganha `<meta name="robots" content="noindex, follow">` e sai do `sitemap.xml`.
+
+Quando vale: página e sitemap são revalidados uma vez por dia (ISR, `revalidate = 86400`). Uma mudança nas variáveis leva até 24 h para aparecer, ou vale na hora com um redeploy. Em `off` o HTML e o XML regenerados são idênticos aos de hoje.
+
+Antes de ligar:
+
+- Ler o Search Console e colocar em `SEO_INDEX_CIDADES_SEMPRE` as cidades que já trazem clique. Em `sem-conteudo`, provavelmente quase todas as cidades recebem noindex no primeiro dia.
+- Preferir começar por `lista` com poucas cidades e acompanhar.
+- Com o modo ligado, `scripts/check-public-seo.cjs` (que espera 866 URLs) precisa de ajuste.
+
+Como reverter: `SEO_NOINDEX_CIDADES=off` (ou remover a variável) e aguardar a revalidação ou fazer redeploy. Sem migration, sem dados alterados.
