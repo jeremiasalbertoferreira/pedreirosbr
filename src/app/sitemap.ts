@@ -2,9 +2,10 @@ import type { MetadataRoute } from "next";
 import { getOficioAtivo, SITE_URL } from "../oficios";
 import { CIDADES } from "../lib/data/cidades";
 import { QUANTIDADES } from "../lib/quantidades";
+import { noindexTodasAsCidades } from "../lib/seo/noindex-cidades";
 
 /** URLs públicas canônicas. Sem lastModified artificial a cada build. */
-export default function sitemap(): MetadataRoute.Sitemap {
+export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const oficio = getOficioAtivo();
 
   const estaticas: MetadataRoute.Sitemap = [
@@ -17,6 +18,7 @@ export default function sitemap(): MetadataRoute.Sitemap {
     { url: `${SITE_URL}/contato`, priority: 0.5 },
     { url: `${SITE_URL}/termos`, priority: 0.3 },
     { url: `${SITE_URL}/politica-de-privacidade`, priority: 0.3 },
+    { url: `${SITE_URL}/politica-de-cookies`, priority: 0.3 },
     { url: `${SITE_URL}/exclusao-de-dados`, priority: 0.3 },
   ];
 
@@ -26,7 +28,9 @@ export default function sitemap(): MetadataRoute.Sitemap {
     priority: 0.8,
   }));
 
-  const cidades: MetadataRoute.Sitemap = CIDADES.map((c) => ({
+  // Cidades com noindex controlado saem do sitemap. Em "off" (padrão) o conjunto é vazio.
+  const noindex = await noindexTodasAsCidades();
+  const cidades: MetadataRoute.Sitemap = CIDADES.filter((c) => !noindex.has(c.slug)).map((c) => ({
     url: `${SITE_URL}/pedreiro-em/${c.slug}`,
     changeFrequency: "weekly",
     priority: 0.7,

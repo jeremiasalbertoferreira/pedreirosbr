@@ -2,6 +2,9 @@
 
 import { useMemo, useState } from "react";
 import { campoVisivel, getQuantidade, padroes, validar, type ResultadoQ, type ValoresQ } from "../lib/quantidades";
+import type { ConfigMonetizacao } from "../lib/monetizacao/config";
+import { materiaisDaQuantidade } from "../lib/monetizacao/materiais";
+import { MateriaisParaObra } from "./MateriaisParaObra";
 
 const inputCls =
   "mt-1.5 w-full rounded-xl border border-ink/15 bg-paper px-4 py-2.5 text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20";
@@ -11,7 +14,7 @@ const labelCls = "block text-sm font-semibold text-ink";
  * Calculadora de quantidade: roda inteira no navegador, sem rede e sem cadastro.
  * Recebe só o slug porque a função de cálculo não atravessa a fronteira servidor → cliente.
  */
-export function CalculadoraQuantidade({ slug, siteUrl }: { slug: string; siteUrl: string }) {
+export function CalculadoraQuantidade({ slug, siteUrl, afiliados }: { slug: string; siteUrl: string; afiliados?: ConfigMonetizacao["afiliados"] }) {
   const calc = getQuantidade(slug)!;
   const [valores, setValores] = useState<ValoresQ>(() => padroes(calc));
   const [resultado, setResultado] = useState<ResultadoQ | null>(null);
@@ -93,6 +96,7 @@ export function CalculadoraQuantidade({ slug, siteUrl }: { slug: string; siteUrl
             </a>
             <p className="mt-3 text-xs text-paper/80">Abre o seu WhatsApp para você escolher a loja ou o profissional. Não coletamos seu número nesta página.</p>
           </div>
+          {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDaQuantidade(slug, valores, resultado)} afiliados={afiliados} calculadora={slug} />}
           <p className="mt-4 text-sm leading-relaxed text-ink-soft">
             Conta de quantidade, não orçamento. Confira as medidas no local e as especificações do produto antes de comprar.
           </p>

@@ -1757,3 +1757,51 @@ test('cancelamento: profissional só na fila, sem cobrança, recebe orientação
   assert.ok(await prisma.outboundMessage.findFirst({ where: { key: { startsWith: 'cancel-help:' } } }));
   assert.equal(naoMeta().length, 0);
 });
+
+test('noindex de cidades: regra sem-conteudo contra o banco conta bairro para a cidade e ignora não confirmados', async () => {
+  const { consultaConteudoPrisma, cidadesComNoindex } = require('../src/lib/seo/noindex-cidades.ts');
+  // beforeEach: profissional confirmado em sao-paulo-sp e território sao-paulo-sp sem paginaAtiva.
+  await prisma.territory.create({ data: { slug: 'osasco-sp/jardim-rosa', nome: 'Jardim Rosa', tipo: 'bairro', uf: 'SP', paginaAtiva: true } });
+  await prisma.territory.create({ data: { slug: 'barueri-sp', nome: 'Barueri', tipo: 'cidade', uf: 'SP', paginaAtiva: false } });
+  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'curitiba-pr/centro', whatsapp: '11900000009', origem: 'calculadora', verifiedAt: new Date() } });
+  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'campinas-sp', whatsapp: '11900000008', origem: 'calculadora' } });
+  await prisma.professional.create({ data: { nome: 'Sem confirmar', whatsapp: '11900000007', territorySlug: 'santos-sp' } });
+  await prisma.territorySeat.create({ data: { territorySlug: 'guarulhos-sp', professionalId: 'vaga-pendente' } });
+
+  const slugs = ['sao-paulo-sp', 'osasco-sp', 'curitiba-pr', 'guarulhos-sp', 'barueri-sp', 'campinas-sp', 'santos-sp'];
+  const comConteudo = await consultaConteudoPrisma(slugs);
+  assert.deepEqual([...comConteudo].sort(), ['curitiba-pr', 'guarulhos-sp', 'osasco-sp', 'sao-paulo-sp']);
+  const noindex = await cidadesComNoindex(slugs, { env: { SEO_NOINDEX_CIDADES: 'sem-conteudo' } });
+  assert.deepEqual([...noindex].sort(), ['barueri-sp', 'campinas-sp', 'santos-sp']);
+});
+
+test('medição de tráfego: desligada = 204 e nada gravado; ligada grava só campos limpos, sem IP, e recusa origem estranha', async () => {
+  const rota = require('../src/app/api/monetizacao/evento/route.ts');
+  const req = (body, headers = {}) => new NextRequest('https://pedreirosbr.com.br/api/monetizacao/evento', { method: 'POST',
+    headers: { 'content-type': 'application/json', 'x-forwarded-for': '203.0.113.9', ...headers }, body: JSON.stringify(body) });
+  await prisma.eventoTrafego.deleteMany();
+  delete process.env.MEDICAO_ORIGEM_ENABLED;
+  assert.equal((await rota.POST(req({ tipo: 'visita', pagina: '/' }))).status, 204);
+  assert.equal(await prisma.eventoTrafego.count(), 0);
+  process.env.MEDICAO_ORIGEM_ENABLED = 'true';
+  try {
+    const ok = await rota.POST(req({ tipo: 'clique_afiliado', pagina: '/calculadoras/concreto?x=1', origem: 'Google', referrerHost: 'www.google.com',
+      parceiro: 'amazon', item: 'cimento cp ii 50kg', calculadora: 'concreto', ip: '203.0.113.9', whatsapp: '11999999999' }));
+    assert.equal(ok.status, 200);
+    const [linha] = await prisma.eventoTrafego.findMany();
+    assert.deepEqual(Object.keys(linha).sort(), ['calculadora', 'campanha', 'createdAt', 'id', 'item', 'meio', 'origem', 'pagina', 'parceiro', 'referrerHost', 'tipo']);
+    assert.equal(linha.pagina, '/calculadoras/concreto');
+    assert.equal(linha.origem, 'google');
+    assert.equal(JSON.stringify(linha).includes('203.0.113.9'), false);
+    assert.equal(JSON.stringify(linha).includes('11999999999'), false);
+    assert.equal((await rota.POST(req({ tipo: 'invalido', pagina: '/' }))).status, 400);
+    assert.equal((await rota.POST(req({ tipo: 'visita', pagina: '/' }, { origin: 'https://evil.example' }))).status, 400);
+    assert.equal(await prisma.eventoTrafego.count(), 1);
+    // O worker interno apaga medição com mais de 13 meses.
+    await prisma.eventoTrafego.create({ data: { tipo: 'visita', pagina: '/', createdAt: new Date(Date.now() - 400 * 86400000) } });
+    process.env.INTERNAL_JOB_TOKEN = 'test-internal';
+    const job = require('../src/app/api/internal/jobs/route.ts');
+    await job.POST(new NextRequest('https://pedreirosbr.com.br/api/internal/jobs', { method: 'POST', headers: { authorization: 'Bearer test-internal' } }));
+    assert.equal(await prisma.eventoTrafego.count(), 1);
+  } finally { delete process.env.MEDICAO_ORIGEM_ENABLED; await prisma.eventoTrafego.deleteMany(); }
+});
