@@ -25,6 +25,8 @@ COPY --from=builder /app/node_modules ./node_modules
 COPY --from=builder /app/prisma ./prisma
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/scripts/run-jobs.cjs ./scripts/run-jobs.cjs
+# Reconciliação de contadores (dry-run por padrão): node scripts/reconciliar-contadores.cjs [--aplicar]
+COPY --from=builder /app/scripts/reconciliar-contadores.cjs ./scripts/reconciliar-contadores.cjs
 
 USER nextjs
 EXPOSE 3000
