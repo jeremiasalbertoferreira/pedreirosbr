@@ -1757,3 +1757,20 @@ test('cancelamento: profissional só na fila, sem cobrança, recebe orientação
   assert.ok(await prisma.outboundMessage.findFirst({ where: { key: { startsWith: 'cancel-help:' } } }));
   assert.equal(naoMeta().length, 0);
 });
+
+test('noindex de cidades: regra sem-conteudo contra o banco conta bairro para a cidade e ignora não confirmados', async () => {
+  const { consultaConteudoPrisma, cidadesComNoindex } = require('../src/lib/seo/noindex-cidades.ts');
+  // beforeEach: profissional confirmado em sao-paulo-sp e território sao-paulo-sp sem paginaAtiva.
+  await prisma.territory.create({ data: { slug: 'osasco-sp/jardim-rosa', nome: 'Jardim Rosa', tipo: 'bairro', uf: 'SP', paginaAtiva: true } });
+  await prisma.territory.create({ data: { slug: 'barueri-sp', nome: 'Barueri', tipo: 'cidade', uf: 'SP', paginaAtiva: false } });
+  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'curitiba-pr/centro', whatsapp: '11900000009', origem: 'calculadora', verifiedAt: new Date() } });
+  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'campinas-sp', whatsapp: '11900000008', origem: 'calculadora' } });
+  await prisma.professional.create({ data: { nome: 'Sem confirmar', whatsapp: '11900000007', territorySlug: 'santos-sp' } });
+  await prisma.territorySeat.create({ data: { territorySlug: 'guarulhos-sp', professionalId: 'vaga-pendente' } });
+
+  const slugs = ['sao-paulo-sp', 'osasco-sp', 'curitiba-pr', 'guarulhos-sp', 'barueri-sp', 'campinas-sp', 'santos-sp'];
+  const comConteudo = await consultaConteudoPrisma(slugs);
+  assert.deepEqual([...comConteudo].sort(), ['curitiba-pr', 'guarulhos-sp', 'osasco-sp', 'sao-paulo-sp']);
+  const noindex = await cidadesComNoindex(slugs, { env: { SEO_NOINDEX_CIDADES: 'sem-conteudo' } });
+  assert.deepEqual([...noindex].sort(), ['barueri-sp', 'campinas-sp', 'santos-sp']);
+});

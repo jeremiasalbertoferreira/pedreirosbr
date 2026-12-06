@@ -109,7 +109,7 @@ Como medir: comparar CTR e cliques das páginas de cidade no Search Console trê
 
 Mecanismo pronto e **desligado**. As 851 páginas `/pedreiro-em/<cidade>` são quase iguais e o Google pode tratá-las como conteúdo raso. A decisão de ligar só deve ser tomada depois de ler o Search Console.
 
-Variáveis (servidor, lidas em runtime):
+Variáveis (lidas no **build**; no Coolify, marcar como variável de build):
 
 | Variável | Valores | Efeito |
 |---|---|---|
@@ -117,24 +117,42 @@ Variáveis (servidor, lidas em runtime):
 | `SEO_NOINDEX_CIDADES_LISTA` | slugs separados por vírgula | Modo `lista`: só essas cidades recebem noindex. Modo `sem-conteudo`: noindex forçado, somado às cidades sem conteúdo. |
 | `SEO_INDEX_CIDADES_SEMPRE` | slugs separados por vírgula | Nunca recebem noindex, em qualquer modo (vence as outras duas). |
 
-Slugs são normalizados (espaços e maiúsculas) e só valem os de cidades existentes (bairros com `/` são ignorados).
+Slugs das listas são normalizados (espaços e maiúsculas) e só valem os de cidades existentes (bairros com `/` são ignorados nas listas).
+
+Escopo: o mecanismo vale só para a página da cidade (`/pedreiro-em/<cidade>`) e a entrada dela no sitemap. Nenhuma outra página muda (hoje não há rota pública de bairro).
 
 Ordem de decisão por cidade: `off` → index; está em `SEO_INDEX_CIDADES_SEMPRE` → index; modo `lista` → noindex só se estiver na lista; modo `sem-conteudo` → noindex se estiver na lista ou se não tiver conteúdo próprio.
 
 Regra "sem conteúdo próprio": a cidade **tem** conteúdo próprio se existir no banco qualquer um destes sinais para o slug:
 
-1. `Territory.paginaAtiva = true` (o organismo cruzou o limiar de substância);
-2. `TerritorySeat` da cidade (profissional com vaga reservada);
+1. `Territory.paginaAtiva = true` da cidade **ou de um bairro dela** (o organismo cruzou o limiar de substância);
+2. `TerritorySeat` da cidade, enquanto a vaga existir (paga ou ainda aguardando pagamento; a vaga é apagada quando a reserva cai ou a assinatura é cancelada);
 3. `Professional` com `verifiedAt` preenchido (profissional confirmado pelo WhatsApp);
 4. `Lead` com `verifiedAt` preenchido (pedido confirmado).
 
-Registros não confirmados não contam, para spam não "comprar" indexação. Hoje a página não exibe esses dados: a regra usa atividade real como sinal de que a cidade merece ficar no índice.
+Todo `territorySlug`/`slug` lido do banco é reduzido ao slug da cidade (`osasco-sp/jardim-rosa` → `osasco-sp`), para atividade em bairro contar para a cidade. Profissional e pedido sem `verifiedAt` não contam, para spam não "comprar" indexação. Hoje a página não exibe esses dados: a regra usa atividade real como sinal de que a cidade merece ficar no índice. Consequência consciente: em `sem-conteudo`, o `<meta robots>` público revela, de forma indireta, quais cidades têm atividade (sem dado pessoal).
 
-Fail-safe: qualquer erro ao consultar o banco mantém a cidade indexada. Nunca desindexar por falha.
+Fail-safe (sempre index, com `console.error` no log do build):
+
+- qualquer erro ao consultar o banco, inclusive banco inacessível ou ausência de `DATABASE_URL` no build;
+- consulta que passa de 10 s;
+- anomalia: nenhuma de 50 ou mais cidades consultadas tem conteúdo (banco vazio ou errado, como staging ou restore).
+
+Nunca desindexar por falha. As cidades forçadas por `SEO_NOINDEX_CIDADES_LISTA` continuam noindex.
 
 Com noindex ativo para uma cidade: a página continua respondendo 200, com o mesmo conteúdo e o mesmo canonical, ganha `<meta name="robots" content="noindex, follow">` e sai do `sitemap.xml`.
 
-Quando vale: página e sitemap são revalidados uma vez por dia (ISR, `revalidate = 86400`). Uma mudança nas variáveis leva até 24 h para aparecer, ou vale na hora com um redeploy. Em `off` o HTML e o XML regenerados são idênticos aos de hoje.
+Quando vale: página e sitemap continuam **estáticos**, gerados no `next build` (sem ISR). A decisão é tomada no build e fica fixa até o próximo deploy:
+
+- As três variáveis precisam chegar ao build. O `Dockerfile` declara `ARG` para elas; no Coolify, marcar como variável de build. Só como variável de runtime elas **não têm efeito** (fica `off`).
+- Mudar uma variável só vale no próximo deploy, e vale para as 851 páginas e o sitemap ao mesmo tempo. Página e sitemap usam a mesma consulta (uma por processo de build), então não divergem.
+- Cada deploy repete a decisão com a configuração da vez; não há oscilação entre deploys.
+- Modo `sem-conteudo`: precisa de `DATABASE_URL` acessível **no build**, o que hoje contraria a regra acima de manter `DATABASE_URL` só em runtime. Na configuração atual, ligar `sem-conteudo` cai no fail-safe (tudo indexado, só a lista forçada recebe noindex, `console.error` no log do build). Usar `sem-conteudo` exige primeiro decidir, à parte, expor o banco ao build. Se isso for feito, o retrato do banco é o do momento do build: uma cidade que ganha conteúdo só volta ao índice no próximo deploy. O modo prático hoje é `lista`.
+- Em `off` (padrão), o build é o mesmo de antes: nenhuma consulta, nenhuma regeneração em runtime e o mesmo `Cache-Control`.
+
+Por que não ISR: com `revalidate`, as 851 páginas passariam a ser renderizadas no servidor com o ambiente de produção (ex.: `OFICIO_SLUG`, flags lidas por componentes), e não com o do build, o que mudaria a página mesmo em `off`.
+
+Prazo no Google: o noindex só é lido quando o Google rastreia a URL de novo, e tirar a URL do sitemap ao mesmo tempo torna esse recrawl mais lento (os links internos compensam em parte). A saída do índice pode levar semanas. Acompanhar pelo relatório "Excluída pela tag noindex" no Search Console.
 
 Antes de ligar:
 
@@ -142,4 +160,4 @@ Antes de ligar:
 - Preferir começar por `lista` com poucas cidades e acompanhar.
 - Com o modo ligado, `scripts/check-public-seo.cjs` (que espera 866 URLs) precisa de ajuste.
 
-Como reverter: `SEO_NOINDEX_CIDADES=off` (ou remover a variável) e aguardar a revalidação ou fazer redeploy. Sem migration, sem dados alterados.
+Como reverter: `SEO_NOINDEX_CIDADES=off` (ou remover a variável de build) e fazer redeploy. Sem migration, sem dados alterados.
