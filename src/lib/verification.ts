@@ -4,7 +4,7 @@ import { prisma } from "./db";
 import { CONSENT_VERSION, canonicoWhatsApp, normalizarWhatsApp } from "./public-request";
 import { valorAssinatura } from "./asaas";
 import { getOficioAtivo } from "../oficios";
-import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo } from "./pedidos";
+import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, recontarLeadsTerritorio } from "./pedidos";
 
 /**
  * A autorização de repasse viaja na própria mensagem que a pessoa envia.
@@ -83,14 +83,17 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         : await cidadeTemAssinanteAtivo(tx, lead.territorySlug)
           ? `Você autorizou compartilhar este pedido e seu WhatsApp com o profissional do PedreirosBR em ${data.city}. Ele recebe seu contato e pode chamar você por aqui. Não há garantia de atendimento ou contratação. Para cancelar a autorização, responda SAIR.`
           : `Você autorizou compartilhar este pedido e seu WhatsApp com um profissional de ${data.city}. Hoje ainda não há profissional ativo no PedreirosBR nessa cidade. Seu pedido fica disponível por ${JANELA_ENTREGA_DIAS} dias: se um profissional assumir a cidade nesse prazo, ele recebe seu contato; depois disso, o pedido não é mais repassado. Para cancelar a autorização, responda SAIR.`;
+      // Só pediu cópia: não é pedido válido; o contador da cidade é refeito a partir da tabela.
+      if (!autorizado) await recontarLeadsTerritorio(tx, lead.territorySlug);
       response = `${data.summary}\n\n${data.materials || ""}\n\nEstimativa orientativa do PedreirosBR, não orçamento técnico. Confirme quantidades e preços com um profissional. ${situacao}`;
       if (autorizado) {
-        const demand = await tx.lead.findMany({ where: { territorySlug: lead.territorySlug, verifiedAt: { not: null }, consentAt: { not: null }, createdAt: { gte: new Date(Date.now() - 30 * 86400000) } }, distinct: ["whatsapp"], select: { id: true } });
-        const aberta = demand.length >= getOficioAtivo().limiares.assinaturaPorTerritorio;
-        // Uma cidade aberta não volta a fechar: os convites dependem de haver pedido aguardando (fila.ts).
+        // Territory.leads vem sempre da tabela Lead (pedidos válidos, pessoas distintas), nunca de incremento.
+        const pessoas = await contarPedidosValidos(tx, lead.territorySlug, { dias: null });
+        const aberta = pessoas >= getOficioAtivo().limiares.assinaturaPorTerritorio;
+        // Uma cidade aberta não volta a fechar: os convites dependem do portão de demanda e de haver pedido aguardando (fila.ts).
         await tx.territory.upsert({ where: { slug: lead.territorySlug }, create: {
-          slug: lead.territorySlug, nome: data.city, uf: data.uf, tipo: "cidade", leads: demand.length, assinaturaAtiva: aberta,
-        }, update: { leads: demand.length, ...(aberta ? { assinaturaAtiva: true } : {}) } });
+          slug: lead.territorySlug, nome: data.city, uf: data.uf, tipo: "cidade", leads: pessoas, assinaturaAtiva: aberta,
+        }, update: { leads: pessoas, ...(aberta ? { assinaturaAtiva: true } : {}) } });
         // Aviso ao operador: nenhum pedido autorizado fica sem que alguém saiba dele.
         const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
         if (operador) {

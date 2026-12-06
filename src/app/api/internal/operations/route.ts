@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "../../../../lib/db";
 import { segredoIgual } from "../../../../lib/webhook-security";
-import { inicioDaJanelaDeEntrega } from "../../../../lib/pedidos";
+import { contarPedidosAguardando, inicioDaJanelaDeEntrega } from "../../../../lib/pedidos";
+import { avaliarDemandaCidade, cidadesLiberadasPorVariavel, demandaJanelaDias, demandaMinimaPedidos } from "../../../../lib/demanda";
 
 /** Diagnóstico somente leitura. Nunca retorna CPF, telefone, conteúdo ou segredos. */
 export async function GET(req: NextRequest) {
@@ -35,9 +36,25 @@ export async function GET(req: NextRequest) {
       convidados: await prisma.professional.count({ where: { territorySlug: g.territorySlug, status: { in: ["contatado", "interessado"] } } }),
       assinante: await prisma.professional.count({ where: { territorySlug: g.territorySlug, status: "assinante" } }) > 0,
     })));
+    // Portão de demanda por cidade com pedido recente ou fila. Só contagens válidas
+    // (pessoas distintas, verificadas, que pediram profissional); quem só pediu cópia vem à parte.
+    const janelaDias = demandaJanelaDias();
+    const [comPedido, comFila] = await Promise.all([
+      prisma.lead.groupBy({ by: ["territorySlug"], where: { verifiedAt: { not: null }, createdAt: { gte: new Date(Date.now() - janelaDias * 86400000) } } }),
+      prisma.professional.groupBy({ by: ["territorySlug"], where: { status: { in: ["capturado", "contatado", "interessado", "assinante", "inadimplente"] } } }),
+    ]);
+    const cidadesDemanda = [...new Set([...comPedido, ...comFila].map(g => g.territorySlug))].sort().slice(0, 100);
+    const demandaPorCidade = await Promise.all(cidadesDemanda.map(async cidade => {
+      const d = await avaliarDemandaCidade(prisma, cidade);
+      return { cidade, pedidosValidos: d.pedidosValidos, soCopia: d.soCopia, minimo: d.minimo, janelaDias: d.janelaDias,
+        liberada: d.liberada, motivo: d.motivo, origemManual: d.origemManual,
+        pedidosAguardando: await contarPedidosAguardando(prisma, cidade),
+        naFila: await prisma.professional.count({ where: { territorySlug: cidade, verifiedAt: { not: null }, status: "capturado" } }) };
+    }));
     const ultima = await prisma.systemState.findUnique({ where: { key: "jobs:lastRunAt" } });
     return NextResponse.json({ ok: true, attentionRequired: !!(outbox.length || billing.length || receipts.length),
       pedidosAguardando, pedidosSemFila: pedidosAguardando.filter(p => !p.assinante && !p.naFila && !p.convidados).length,
+      demandaPorCidade,
       worker: { ultimaExecucao: ultima?.value ?? null },
       limitPerSection: 50, mayHaveMore: [outbox, billing, receipts].some(rows => rows.length === 50), outbox, billing, receipts,
       safeguards: { billingEnabled: process.env.ASAAS_BILLING_ENABLED === "true",
@@ -45,7 +62,9 @@ export async function GET(req: NextRequest) {
         overduePolicyConfigured: process.env.ASAAS_OVERDUE_POLICY === "pause_cancel_after_7_days",
         overdueAutoCancelEnabled: process.env.ASAAS_OVERDUE_AUTOCANCEL_ENABLED === "true",
         payerNoticesEnabled: process.env.ASAAS_NOTIFICACOES_CLIENTE === "true",
-        ownerAlertConfigured: !!process.env.OWNER_ALERT_WHATSAPP },
+        ownerAlertConfigured: !!process.env.OWNER_ALERT_WHATSAPP,
+        demandaMinimaPedidos: demandaMinimaPedidos(), demandaJanelaDias: janelaDias,
+        cidadesLiberadasPorVariavel: [...cidadesLiberadasPorVariavel()] },
     }, { headers });
   } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
 }

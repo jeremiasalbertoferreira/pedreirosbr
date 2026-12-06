@@ -51,9 +51,10 @@ export async function registrarEvento(opts: {
         tipo: opts.territorySlug.includes("/") ? "bairro" : "cidade",
         nome: opts.nomeTerritorio,
         uf: opts.uf.toUpperCase(),
-        [campo]: 1,
+        ...(opts.tipo === "lead" ? {} : { [campo]: 1 }),
       },
-      update: { [campo]: { increment: 1 } },
+      // Territory.leads vem da tabela Lead (pedidos.ts::recontarLeadsTerritorio), nunca de evento.
+      update: opts.tipo === "lead" ? {} : { [campo]: { increment: 1 } },
     });
 
     const totalSubstancia = territory.calculos + territory.buscas + territory.leads + territory.orcamentos;

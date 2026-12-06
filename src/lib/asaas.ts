@@ -1,5 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
+import { avaliarDemandaCidade } from "./demanda";
+import { getCidade } from "./data/cidades";
 
 export function asaasConfigurado(): boolean {
   return !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "");
@@ -143,6 +145,11 @@ export async function gerarCobrancaTerritorio(opts: {
   if (!professional.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado" };
   const territory = await prisma.territory.findUnique({ where: { slug: professional.territorySlug } });
   if (!territory?.assinaturaAtiva) return { ok: false, motivo: "territorio_indisponivel" };
+  // Defesa em profundidade do portão de demanda. Quem já tem reserva continua recebendo o link.
+  const reservaExistente = await prisma.billingSubscription.findUnique({ where: { professionalId: opts.professionalId } });
+  if (!reservaExistente && !(await avaliarDemandaCidade(prisma, professional.territorySlug)).liberada) {
+    return { ok: false, motivo: "demanda_insuficiente" };
+  }
   const environment = process.env.ASAAS_ENV!;
   try {
     // COMMIT antes de chamadas externas. A chave única é o mutex durável.
@@ -224,8 +231,13 @@ export async function gerarCobrancaTerritorio(opts: {
   }
 }
 
-/** Chamada somente pelo remetente autenticado no webhook Meta; nunca por ID público. */
-export async function cancelarAssinatura(professionalId: string, confirmar: boolean): Promise<string> {
+/**
+ * Chamada somente pelo remetente autenticado no webhook Meta; nunca por ID público.
+ * Cancela em um passo: o comando do titular já encerra a recorrência. Idempotente:
+ * o estado é gravado (PROCESSING) antes do DELETE, sob FOR UPDATE, e um segundo
+ * pedido recebe a mensagem de conferência sem nova chamada ao processador.
+ */
+export async function cancelarAssinatura(professionalId: string): Promise<string> {
   const pending = "Seu cancelamento está em conferência. Não é necessário repetir. Avisaremos quando estiver confirmado; esta mensagem ainda não confirma o encerramento.";
   if (!asaasConfigurado()) return "Não foi possível conferir sua assinatura. Solicite o cancelamento em contato@jeafex.com.br.";
   const claimed = await prisma.$transaction(async tx => {
@@ -234,21 +246,17 @@ export async function cancelarAssinatura(professionalId: string, confirmar: bool
     if (!billing?.professional.verifiedAt || billing.environment !== process.env.ASAAS_ENV ||
         billing.territorySlug !== billing.professional.territorySlug) return { message: "Não foi possível conferir sua assinatura. Solicite atendimento em contato@jeafex.com.br." };
     if (billing.state === "CANCELLED") return { message: "Sua assinatura já está cancelada. Nenhum novo cancelamento ou estorno foi realizado." };
+    // REQUESTED é legado do antigo fluxo em dois passos: um novo comando conclui o cancelamento.
     if (billing.state !== "READY" || !billing.subscriptionId || !billing.customerId ||
         (billing.cancellationState && billing.cancellationState !== "REQUESTED")) return { message: pending };
-    if (!confirmar) {
-      await tx.billingSubscription.update({ where: { professionalId }, data: {
-        cancellationState: "REQUESTED", cancellationRequestedAt: new Date(),
-      } });
-      return { message: "Para cancelar sua assinatura e encerrar o acesso exclusivo à cidade, envie CONFIRMAR CANCELAMENTO neste mesmo WhatsApp em até 30 minutos. O cancelamento encerra a recorrência; não realiza estorno automático de pagamentos já feitos. Se não deseja cancelar, não envie a confirmação." };
-    }
-    if (billing.cancellationState !== "REQUESTED" || !billing.cancellationRequestedAt ||
-        Date.now() - billing.cancellationRequestedAt.getTime() > 30 * 60_000) {
-      return { message: "Não há solicitação de cancelamento válida. Envie CANCELAR ASSINATURA para iniciar. Nada foi cancelado nesta tentativa." };
-    }
+    const pagou = ["assinante", "inadimplente"].includes(billing.professional.status) ||
+      await tx.billingPayment.count({ where: { professionalId, state: "PAID" } }) > 0;
+    const cidade = getCidade(billing.territorySlug);
     // Persistir ANTES de DELETE. Falha ambígua/restart nunca deve repetir a operação.
-    await tx.billingSubscription.update({ where: { professionalId }, data: { cancellationState: "PROCESSING" } });
-    return { billing };
+    await tx.billingSubscription.update({ where: { professionalId }, data: {
+      cancellationState: "PROCESSING", cancellationRequestedAt: new Date(),
+    } });
+    return { billing, oQue: pagou ? "assinatura" : "reserva da vaga e a cobrança emitida", cidade: cidade ? `${cidade.nome}/${cidade.uf}` : billing.territorySlug };
   });
   if (claimed.message) return claimed.message;
   const billing = claimed.billing!;
@@ -265,7 +273,8 @@ export async function cancelarAssinatura(professionalId: string, confirmar: bool
     if (result.deleted !== true || (result.id && result.id !== billing.subscriptionId)) throw new Error("cancelamento_ambiguo");
     // O webhook pode confirmar antes do retorno do DELETE. Não regredir CONFIRMED.
     await prisma.billingSubscription.updateMany({ where: { professionalId, cancellationState: "PROCESSING", state: "READY" }, data: { cancellationState: "SUBMITTED" } });
-    return pending;
+    return `Pronto: cancelamos sua ${claimed.oQue} de ${claimed.cidade} no PedreirosBR. A recorrência foi encerrada no processador de pagamentos e não haverá novas cobranças dela. ` +
+      "A confirmação final chega por aqui em seguida. O cancelamento não realiza estorno automático de pagamentos já feitos.";
   } catch {
     await prisma.billingSubscription.updateMany({ where: { professionalId, cancellationState: "PROCESSING", state: "READY" }, data: { cancellationState: "REVIEW" } });
     console.warn("[asaas] cancelamento requer reconciliacao; repeticao bloqueada");

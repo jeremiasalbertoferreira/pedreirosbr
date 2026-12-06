@@ -1,6 +1,6 @@
 import { prisma } from "./db";
 import { getCidade } from "./data/cidades";
-import { filtroPedidosAguardando, inicioDaJanelaDeEntrega } from "./pedidos";
+import { filtroPedidosAguardando, inicioDaJanelaDeEntrega, recontarLeadsTerritorio } from "./pedidos";
 
 /** Teto de pedidos entregues a um assinante em 24 horas. O excedente espera o dia seguinte, dentro do prazo de entrega. */
 export function tetoDiarioDePedidos(): number {
@@ -22,6 +22,7 @@ export async function distribuirLead(opts: { leadId: string }) {
   }, select: { id: true } });
   if (repetido) {
     await prisma.lead.updateMany({ where: { id: lead.id, deliveryState: "WAITING_PROFESSIONAL" }, data: { deliveryState: "DUPLICATE" } });
+    await recontarLeadsTerritorio(prisma, lead.territorySlug);
     return { distribuido: false, motivo: "pedido_repetido" };
   }
   // Uma enxurrada de pedidos não chega de uma vez ao assinante; o que passa do teto fica aguardando.
