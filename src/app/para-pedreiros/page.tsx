@@ -9,7 +9,7 @@ import { CadastroProfissional } from "../../components/CadastroProfissional";
 export const metadata: Metadata = {
   title: "Para pedreiros: receba clientes de obra da sua cidade no WhatsApp",
   description:
-    "Cadastro gratuito na fila. Oferta de R$ 97/mês quando houver pedido confirmado aguardando na cidade e vaga disponível. Um profissional por cidade, sem garantia de pedidos ou contratação.",
+    "Cadastro gratuito na fila. Oferta de R$ 97/mês quando a cidade reunir pedidos confirmados suficientes, houver pedido aguardando e vaga disponível. Um profissional por cidade, sem garantia de pedidos ou contratação.",
   alternates: { canonical: `${SITE_URL}/para-pedreiros` },
 };
 
@@ -31,7 +31,7 @@ export default function ParaPedreirosPage() {
         </h1>
         <p className="mt-4 max-w-2xl text-lg text-ink-soft">
           Donos de obra podem usar nossas calculadoras e solicitar contato de um profissional.
-          Quando houver um pedido confirmado aguardando na sua cidade, a vaga exclusiva é oferecida
+          Quando sua cidade reunir pedidos confirmados suficientes e houver um aguardando, a vaga exclusiva é oferecida
           ao primeiro da fila por R$ 97/mês, e você vê quantos pedidos existem antes de pagar. Não há garantia de quantidade de pedidos ou de fechamento de serviços.
         </p>
       </section>
@@ -54,7 +54,7 @@ export default function ParaPedreirosPage() {
             {
               n: "02",
               t: "A vaga fica disponível",
-              d: "Quando há ao menos um pedido confirmado aguardando e a vaga está disponível, o primeiro profissional da fila recebe o convite no WhatsApp e tem 48 horas para responder. Não há prazo garantido para isso.",
+              d: "Quando a cidade reúne pedidos confirmados suficientes, há ao menos um aguardando e a vaga está disponível, o primeiro profissional da fila recebe o convite no WhatsApp e tem 48 horas para responder. Não há prazo garantido para isso.",
             },
             {
               n: "03",

@@ -136,7 +136,7 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
       <section id="para-profissionais" className="scroll-mt-24">
         <h2 className="text-2xl font-extrabold text-neutral-900">É {oficio.nome.toLowerCase()} em {c.nome}?</h2>
         <p className="mt-1 text-neutral-600">
-          Entre na fila da cidade aqui mesmo, de graça. Quando houver pedido confirmado aguardando em {c.nome}, a vaga da cidade é oferecida a um profissional por vez, na ordem da fila.
+          Entre na fila da cidade aqui mesmo, de graça. Quando {c.nome} reunir pedidos confirmados suficientes e houver um aguardando, a vaga da cidade é oferecida a um profissional por vez, na ordem da fila.
           Sem garantia de quantidade de pedidos. <Link href="/para-pedreiros" className="font-semibold text-orange-800 underline">Como funciona</Link>.
         </p>
         <div className="mt-5">

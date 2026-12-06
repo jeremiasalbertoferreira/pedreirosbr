@@ -3,7 +3,9 @@ import { prisma } from "../../../../lib/db";
 import { enviarMensagemTexto as enviarTexto } from "../../../../lib/whatsapp";
 import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada, cancelarAssinatura, diasReservaSemPagamento } from "../../../../lib/asaas";
 import { cpfCnpjValido } from "../../../../lib/documento";
-import { JANELA_ENTREGA_DIAS, contarPedidosAguardando } from "../../../../lib/pedidos";
+import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
+import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
+import { ehComandoCancelamento } from "../../../../lib/comandos-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
@@ -27,6 +29,10 @@ async function enviarMensagemTexto(para: string, texto: string) {
  *   cidade desperta → convite_territorio enviado → pedreiro responde "QUERO"
  *   → este webhook marca o profissional como "interessado" e confirma na hora
  *   (mensagem livre, dentro da janela de 24h aberta pela resposta dele).
+ *   Cidade abaixo da demanda mínima (lib/demanda.ts): resposta honesta, nada é cobrado.
+ *
+ * Cancelamento: CANCELAR ASSINATURA (ou CANCELAR) do WhatsApp cadastrado cancela
+ * em um passo; CONFIRMAR CANCELAMENTO segue aceito por compatibilidade.
  *
  * Setup na Meta: docs/WHATSAPP_META_SETUP.md §9 (Webhook)
  *   Callback URL: https://pedreirosbr.com.br/api/whatsapp/webhook
@@ -98,13 +104,17 @@ async function orientarUmaVezPorHora(de: string, assunto: string, texto: string)
  */
 async function responderCliente(de: string, zap: string, normalizado: string) {
   if (/^(sair|parar)[\s!.]*$/.test(normalizado)) {
+    const where = {
+      whatsapp: zap, consentAt: { not: null }, distribuido: false,
+      deliveryState: { in: ["WAITING_PROFESSIONAL", "QUEUED"] },
+    };
+    const cidades = await prisma.lead.findMany({ where, distinct: ["territorySlug"], select: { territorySlug: true } });
     const retirados = await prisma.lead.updateMany({
-      where: {
-        whatsapp: zap, consentAt: { not: null }, distribuido: false,
-        deliveryState: { in: ["WAITING_PROFESSIONAL", "QUEUED"] },
-      },
+      where,
       data: { consentAt: null, descricao: null, deliveryState: "REVOKED" },
     });
+    // Pedido revogado deixa de contar: o contador da cidade é refeito a partir da tabela.
+    for (const c of cidades) await recontarLeadsTerritorio(prisma, c.territorySlug);
     await orientarUmaVezPorHora(de, "client-optout", retirados.count
       ? "Pronto: retiramos a autorização. Vamos bloquear os envios que ainda não começaram. Para excluir seus dados, escreva para contato@jeafex.com.br."
       : "Não há pedido seu aguardando repasse a profissionais, e este número não envia mensagens promocionais. Para excluir seus dados, escreva para contato@jeafex.com.br.");
@@ -117,7 +127,7 @@ async function responderCliente(de: string, zap: string, normalizado: string) {
 
 async function processarResposta(de: string, texto: string) {
   const normalizado = texto.trim().toLowerCase();
-  const comandoCancelamento = ["cancelar assinatura", "confirmar cancelamento"].includes(normalizado);
+  const comandoCancelamento = ehComandoCancelamento(texto);
   if (!comandoCancelamento && await confirmarWhatsApp(de, texto)) return;
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
   // A Meta pode identificar o mesmo celular sem o nono dígito; o cadastro guarda a forma canônica.
@@ -129,9 +139,13 @@ async function processarResposta(de: string, texto: string) {
   if (profissionais.length > 1) throw new Error("remetente_ambiguo");
   const profissional = profissionais[0];
   if (!profissional) { await responderCliente(de, zap, normalizado); return; }
-  // Comandos exatos e titular autenticado; NÃO/SAIR não cancelam uma assinatura.
+  // Comando exato e titular autenticado cancelam em um passo; NÃO/SAIR não cancelam uma assinatura.
   if (comandoCancelamento) {
-    await enviarMensagemTexto(de, await cancelarAssinatura(profissional.id, normalizado === "confirmar cancelamento"));
+    if (await prisma.billingSubscription.count({ where: { professionalId: profissional.id } })) {
+      await enviarMensagemTexto(de, await cancelarAssinatura(profissional.id));
+    } else {
+      await orientarUmaVezPorHora(de, "cancel-help", "Não há assinatura nem cobrança neste número. Para sair da fila de convites, responda SAIR. Nada foi alterado.");
+    }
     return;
   }
   const recusa = RECUSA.test(normalizado);
@@ -155,6 +169,49 @@ async function processarResposta(de: string, texto: string) {
   const primeiroNome = profissional.nome.split(" ")[0];
   const valor = valorAssinatura().toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   const reserva = await prisma.billingSubscription.findUnique({ where: { professionalId: profissional.id } });
+  const respostaSemDemanda = `${primeiroNome}, ${cidadeLabel} ainda não tem pedidos confirmados suficientes para abrir a assinatura. ` +
+    "Nada foi cobrado e você continua na fila, na mesma posição. Avisaremos por aqui quando houver procura.";
+
+  /**
+   * Quem o portão barra volta à fila (capturado, mesmo createdAt) só se não tiver reserva viva.
+   * Reserva viva em outra cidade (ou outro ambiente) continua valendo: o status não muda e a
+   * mensagem não promete fila. A condição no banco repete a regra para não depender da leitura acima.
+   */
+  async function responderSemDemanda() {
+    if (reservaViva(reserva)) {
+      const outra = getCidade(reserva!.territorySlug);
+      const outraLabel = outra ? `${outra.nome}/${outra.uf}` : reserva!.territorySlug;
+      await enviarMensagemTexto(de, reserva!.territorySlug !== profissional!.territorySlug
+        ? `${primeiroNome}, este número já tem uma assinatura ou reserva ativa em ${outraLabel}. Não dá para abrir outra em ${cidadeLabel} enquanto ela estiver ativa, ` +
+          `e ${cidadeLabel} ainda não tem pedidos confirmados suficientes. Nada foi cobrado agora e nada mudou na assinatura atual.`
+        : `${primeiroNome}, há uma assinatura ou reserva deste número em conferência. Nada foi cobrado agora e nada foi alterado. Não é necessário repetir o pedido.`);
+      return;
+    }
+    await prisma.professional.updateMany({
+      where: {
+        id: profissional!.id, status: { in: ["contatado", "interessado"] },
+        OR: [
+          { billing: { is: null } },
+          { billing: { is: { OR: [{ state: "CANCELLED" }, { cancellationState: { in: [...CANCELAMENTO_ENCERRA_RESERVA] } }] } } },
+        ],
+      },
+      data: { status: "capturado" },
+    });
+    await enviarMensagemTexto(de, respostaSemDemanda);
+  }
+
+  /**
+   * Portão de demanda (lib/demanda.ts). Sem reserva viva e com a cidade abaixo do mínimo,
+   * a pessoa recebe a resposta honesta e volta à fila sem perder a posição.
+   * Só reserva viva da mesma cidade não é barrada no meio do fluxo. Com a cobrança
+   * desligada o portão não fala: valem as travas e respostas de sempre.
+   */
+  async function barradoPorDemanda(): Promise<boolean> {
+    if (!cobrancaAutomaticaHabilitada()) return false;
+    if (reservaDispensaPortao(reserva, profissional!.territorySlug) || (await avaliarDemandaCidade(prisma, profissional!.territorySlug)).liberada) return false;
+    await responderSemDemanda();
+    return true;
+  }
 
   /** Gera a cobrança no Asaas e manda o link (ou cai no texto manual). */
   async function cobrarComLink(cpf = profissional!.cpf ?? undefined) {
@@ -182,6 +239,8 @@ async function processarResposta(de: string, texto: string) {
           meta: { acao: "link_pagamento_enviado", cidade: cidadeLabel, subscriptionId: cobranca.subscriptionId },
         },
       });
+    } else if (cobranca.motivo === "demanda_insuficiente") {
+      await responderSemDemanda();
     } else if (cobranca.motivo === "dados_recusados") {
       await enviarMensagemTexto(
         de,
@@ -209,6 +268,8 @@ async function processarResposta(de: string, texto: string) {
     (soNumeros.length === 11 || soNumeros.length === 14) &&
     texto.replace(/[\d\s.\-/]/g, "") === ""
   ) {
+    // Sem cobrança possível, o documento nem é guardado.
+    if (await barradoPorDemanda()) return;
     // Documento que não confere nunca chega ao processador nem reserva a vaga.
     if (!cpfCnpjValido(soNumeros)) {
       await enviarMensagemTexto(de, "Esse número não confere como CPF ou CNPJ. Confira e envie de novo, só os dígitos. Nada foi cobrado.");
@@ -239,6 +300,7 @@ async function processarResposta(de: string, texto: string) {
       await enviarMensagemTexto(de, "Confirme seu cadastro em pedreirosbr.com.br/para-pedreiros antes de ativar uma assinatura.");
       return;
     }
+    if (await barradoPorDemanda()) return;
     if (profissional.status === "contatado") {
       await prisma.professional.update({
         where: { id: profissional.id },

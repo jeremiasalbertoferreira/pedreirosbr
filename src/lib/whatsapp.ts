@@ -181,6 +181,11 @@ export async function enviarMensagemTexto(zap: string, texto: string): Promise<R
  * @param cidade  "Osasco/SP"
  * @param posicao Posição dele na fila da cidade
  */
+/**
+ * O 3º parâmetro é a posição na fila, não demanda. Nenhum parâmetro do convite pode vir
+ * de Territory.leads ou de TerritoryEvent; o portão de demanda (demanda.ts) garante que
+ * a cidade tem pedidos válidos antes de qualquer convite.
+ */
 export async function enviarConviteTerritorio(
   zap: string,
   nome: string,

@@ -10,10 +10,12 @@ import { pingIndexNow } from "./indexnow";
 
 export type TipoEvento = "calculo" | "busca" | "lead" | "orcamento_pdf" | "avaliacao";
 
-const CONTADOR: Record<TipoEvento, "calculos" | "buscas" | "leads" | "orcamentos"> = {
+// Evento "lead" alimenta só o contador interno sinaisLead (substância). Territory.leads
+// vem da tabela Lead (pedidos.ts::recontarLeadsTerritorio) e nunca é incrementado aqui.
+const CONTADOR: Record<TipoEvento, "calculos" | "buscas" | "sinaisLead" | "orcamentos"> = {
   calculo: "calculos",
   busca: "buscas",
-  lead: "leads",
+  lead: "sinaisLead",
   orcamento_pdf: "orcamentos",
   avaliacao: "calculos", // avaliação conta como substância geral
 };
@@ -56,7 +58,7 @@ export async function registrarEvento(opts: {
       update: { [campo]: { increment: 1 } },
     });
 
-    const totalSubstancia = territory.calculos + territory.buscas + territory.leads + territory.orcamentos;
+    const totalSubstancia = territory.calculos + territory.buscas + territory.sinaisLead + territory.orcamentos;
 
     // Limiar 1: página nasce quando há substância real
     if (!territory.paginaAtiva && totalSubstancia >= oficio.limiares.paginaBairro) {
@@ -70,7 +72,7 @@ export async function registrarEvento(opts: {
     }
 
     // Limiar 2: fase 2 desperta — demanda comprovada, organismo oferece assinatura
-    if (opts.tipo === "lead" && !territory.assinaturaAtiva && territory.leads >= oficio.limiares.assinaturaPorTerritorio) {
+    if (opts.tipo === "lead" && !territory.assinaturaAtiva && territory.sinaisLead >= oficio.limiares.assinaturaPorTerritorio) {
       await prisma.territory.update({
         where: { slug: opts.territorySlug },
         data: { assinaturaAtiva: true },
