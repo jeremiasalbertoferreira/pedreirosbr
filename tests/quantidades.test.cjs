@@ -172,8 +172,8 @@ test('página: título, fórmula, exemplo e limites saem no HTML do servidor', a
   assert.ok(reboco.includes('Quanto custa rebocar uma parede?'));
 });
 
-test('listagens e sitemap incluem as calculadoras de quantidade', () => {
-  const sitemap = require('../src/app/sitemap.ts').default();
+test('listagens e sitemap incluem as calculadoras de quantidade', async () => {
+  const sitemap = await require('../src/app/sitemap.ts').default();
   const lista = renderToStaticMarkup(React.createElement(require('../src/app/calculadoras/page.tsx').default));
   const home = renderToStaticMarkup(React.createElement(require('../src/app/page.tsx').default));
   for (const q of QUANTIDADES) {
