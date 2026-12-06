@@ -25,6 +25,9 @@ model Territory {
   // Recalculado da tabela Lead (src/lib/pedidos.ts::recontarLeadsTerritorio), nunca
   // incrementado. Uso interno; nunca é exibido a profissionais nem ao público.
   leads      Int      @default(0)
+  // sinaisLead: eventos "lead" do organismo (incremento), só para o limiar de substância
+  // (paginaAtiva/assinaturaAtiva). Uso interno; nunca é exibido nem conta como demanda.
+  sinaisLead Int      @default(0)
   orcamentos Int      @default(0)
   // estado da página no organismo
   paginaAtiva  Boolean @default(false) // nasce true só após limiar de substância

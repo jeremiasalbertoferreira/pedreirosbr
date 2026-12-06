@@ -51,8 +51,16 @@ profissional por cidade, convite quando a cidade atinge a demanda mínima e há 
       `node scripts/reconciliar-contadores.cjs --aplicar`. `Territory.leads` = pessoas
       distintas com pedido válido na cidade, desde sempre; é recalculado da tabela `Lead`
       e nunca é exibido a profissionais.
+      O limiar de página (substância do organismo) usa outro contador interno,
+      `Territory.sinaisLead` (eventos de pedido, migration 0010), que o script não toca.
 - [ ] Uma assinatura de ponta a ponta no sandbox do Asaas (`ASAAS_ENV=sandbox`): convite,
       QUERO, CPF, link, pagamento simulado, entrega de pedido, cancelamento.
+- [ ] Sandbox — cancelar uma reserva **antes** de pagar a 1ª fatura (`CANCELAR`) e conferir
+      no painel do Asaas se a fatura pendente (Pix/boleto) foi removida junto com a
+      assinatura. Se continuar em aberto, cancelar à mão e avisar o profissional; a
+      mensagem do WhatsApp já orienta a não pagar fatura em aberto.
+- [ ] Sandbox — ex-assinante com reserva cancelada mandando QUERO em cidade abaixo do
+      mínimo deve receber a resposta de "pedidos confirmados suficientes", sem cobrança.
 
 ## Variáveis para ligar no Coolify
 
@@ -78,7 +86,11 @@ Valores com `$` precisam de `is_literal: true` no Coolify.
   ninguém para convidar. Esses só são atendidos se um profissional se cadastrar em 7 dias.
 - `demandaPorCidade` mostra, por cidade com pedido ou fila, se o portão está aberto e por quê.
 - Cancelamento: `CANCELAR ASSINATURA` (ou `CANCELAR`) do WhatsApp cadastrado cancela em um
-  passo; a vaga só é liberada no webhook `SUBSCRIPTION_DELETED`.
+  passo; a vaga só é liberada no webhook `SUBSCRIPTION_DELETED`. Se a cobrança estiver em
+  conferência (`CREATING`/`REVIEW`), o pedido fica registrado em `cancellationRequestedAt`
+  e a linha aparece em `billing` no diagnóstico para o operador concluir à mão.
+- Liberação manual pela variável não dispara convite na hora: ele sai no próximo pedido
+  autorizado ou na próxima rodada do worker.
 - `attentionRequired: true` pede conferência: mensagens em `REVIEW`, cobranças em `REVIEW`
   ou webhooks com falha.
 

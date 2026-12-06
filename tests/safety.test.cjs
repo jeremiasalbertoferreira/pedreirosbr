@@ -1487,6 +1487,49 @@ test('portão: cobrança desligada mantém o comportamento atual (QUERO sem ofer
   assert.equal(naoMeta().length, 0);
 });
 
+test('portão: cobrança desligada e cidade sem demanda — QUERO e CPF recebem as respostas de sempre, não a do portão', async () => {
+  process.env.ASAAS_BILLING_ENABLED = 'false';
+  delete process.env.COBRANCA_CIDADES_LIBERADAS;
+  await lead('11955550144'); // abaixo do mínimo: o portão estaria fechado
+  await meta.POST(request(payload('quero-desligado-fechado', 'QUERO')));
+  assert.match(textos().join('\n'), /ativação comercial ainda não está disponível/);
+  assert.equal((await pro()).status, 'contatado');
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'interessado', cpf: null } });
+  await meta.POST(request(payload('cpf-desligado-fechado', '529.982.247-25')));
+  const todas = textos().join('\n');
+  assert.doesNotMatch(todas, /pedidos confirmados suficientes/);
+  const depois = await pro();
+  assert.equal(depois.status, 'interessado');
+  assert.equal(depois.cpf, null);
+  assert.equal(naoMeta().length, 0);
+  assert.equal(await prisma.billingSubscription.count(), 0);
+});
+
+test('portão: reserva cancelada, com cancelamento enviado ou de outra cidade não dispensa o portão', async () => {
+  delete process.env.COBRANCA_CIDADES_LIBERADAS;
+  const casos = [
+    { state: 'CANCELLED', cancellationState: 'CONFIRMED', territorySlug: 'sao-paulo-sp' },
+    { state: 'READY', cancellationState: 'SUBMITTED', territorySlug: 'sao-paulo-sp' },
+    { state: 'READY', cancellationState: null, territorySlug: 'campinas-sp' },
+  ];
+  for (const [i, caso] of casos.entries()) {
+    await prisma.billingSubscription.deleteMany();
+    calls = [];
+    await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'contatado' } });
+    await prisma.billingSubscription.create({ data: { professionalId: billingOptions.professionalId, environment: 'sandbox',
+      subscriptionId: 'sub_antiga_' + i, customerId: 'cus_antigo', ...caso } });
+    assert.deepEqual(await gerarCobrancaTerritorio(billingOptions), { ok: false, motivo: 'demanda_insuficiente' }, JSON.stringify(caso));
+    await meta.POST(request(payload('quero-reserva-antiga-' + i, 'QUERO')));
+    assert.match(textos().join('\n'), /ainda não tem pedidos confirmados suficientes/, JSON.stringify(caso));
+    assert.equal(naoMeta().length, 0, JSON.stringify(caso));
+  }
+  const { reservaDispensaPortao } = require('../src/lib/demanda.ts');
+  const viva = { state: 'READY', cancellationState: null, territorySlug: 'sao-paulo-sp', environment: 'sandbox' };
+  assert.equal(reservaDispensaPortao(viva, 'sao-paulo-sp'), true);
+  assert.equal(reservaDispensaPortao({ ...viva, environment: 'production' }, 'sao-paulo-sp'), false);
+  assert.equal(reservaDispensaPortao(null, 'sao-paulo-sp'), false);
+});
+
 test('diagnóstico: demanda por cidade com pedidos válidos, só cópia, mínimo e motivo da liberação', async () => {
   const ops = require('../src/app/api/internal/operations/route.ts');
   process.env.INTERNAL_JOB_TOKEN = 'job-token';
@@ -1546,6 +1589,29 @@ test('contador: evento do tipo lead não altera Territory.leads', async () => {
   assert.equal(await prisma.territoryEvent.count({ where: { tipo: 'lead' } }), 1);
 });
 
+test('organismo: a substância (paginaAtiva) continua contando eventos lead, num contador interno separado', async () => {
+  const { registrarEvento } = require('../src/lib/organismo.ts');
+  const { getOficioAtivo } = require('../src/oficios/index.ts');
+  const { recontarLeadsTerritorio } = require('../src/lib/pedidos.ts');
+  const limiar = getOficioAtivo().limiares.paginaBairro;
+  const fetchOriginal = global.fetch; // o ping de IndexNow é simulado; nenhuma rede real
+  global.fetch = async (url, init) => String(url).includes('indexnow') ? new Response('', { status: 200 }) : fetchOriginal(url, init);
+  const evento = () => registrarEvento({ territorySlug: 'campinas-sp', nomeTerritorio: 'Campinas', uf: 'SP', tipo: 'lead' });
+  for (let i = 0; i < limiar - 1; i++) await evento();
+  let campinas = await prisma.territory.findUnique({ where: { slug: 'campinas-sp' } });
+  assert.equal(campinas.sinaisLead, limiar - 1);
+  assert.equal(campinas.leads, 0); // número de demanda não sobe com evento
+  assert.equal(campinas.paginaAtiva, false);
+  // Recontar a demanda a partir da tabela não mexe na substância.
+  await recontarLeadsTerritorio(prisma, 'campinas-sp');
+  assert.equal((await prisma.territory.findUnique({ where: { slug: 'campinas-sp' } })).sinaisLead, limiar - 1);
+  const r = await evento();
+  campinas = await prisma.territory.findUnique({ where: { slug: 'campinas-sp' } });
+  assert.equal(campinas.paginaAtiva, true);
+  assert.equal(r.paginaNasceu, true);
+  assert.equal(campinas.assinaturaAtiva, true); // limiar 2 como antes; o portão de demanda segue barrando a cobrança
+});
+
 test('script de reconciliação: dry-run não grava nem mostra telefone; --aplicar corrige e é idempotente', async () => {
   const { execFileSync } = require('node:child_process');
   const path = require('node:path');
@@ -1602,6 +1668,46 @@ test('cancelamento em um passo: reserva sem pagamento é cancelada e a resposta 
   await meta.POST(request(payload('cancelar-reserva', 'cancelar assinatura')));
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
   assert.match(textos().at(-1), /reserva da vaga/);
+});
+
+test('cancelamento: com a emissão em conferência, o pedido do titular fica registrado e aparece no diagnóstico', async () => {
+  const ops = require('../src/app/api/internal/operations/route.ts');
+  process.env.INTERNAL_JOB_TOKEN = 'job-token';
+  await prisma.billingSubscription.create({ data: { professionalId: billingOptions.professionalId, territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'REVIEW' } });
+  await meta.POST(request(payload('cancelar-em-revisao', 'CANCELAR')));
+  assert.equal(calls.filter(c => c.method === 'DELETE').length, 0);
+  assert.match(textos().at(-1), /registrado e está em conferência/);
+  const billing = await prisma.billingSubscription.findFirst();
+  assert.ok(billing.cancellationRequestedAt);
+  assert.equal(billing.cancellationState, null);
+  const data = await (await ops.GET(new NextRequest('http://localhost/api/internal/operations', { headers: { authorization: 'Bearer job-token' } }))).json();
+  assert.equal(data.billing.length, 1);
+  assert.ok(data.billing[0].cancellationRequestedAt);
+  // Segundo pedido não reescreve o horário do primeiro.
+  await meta.POST(request(payload('cancelar-em-revisao-2', 'CANCELAR')));
+  assert.equal((await prisma.billingSubscription.findFirst()).cancellationRequestedAt.getTime(), billing.cancellationRequestedAt.getTime());
+});
+
+test('cancelamento: a resposta não afirma que a fatura foi apagada e orienta a não pagar fatura em aberto', async () => {
+  await gerarCobrancaTerritorio(billingOptions);
+  await meta.POST(request(payload('cancelar-fatura', 'CANCELAR')));
+  const resposta = textos().at(-1);
+  assert.doesNotMatch(resposta, /cobrança emitida/);
+  assert.match(resposta, /Se houver fatura em aberto, ela não deve ser paga/);
+});
+
+test('diagnóstico: pedidos aguardando do topo e por cidade saem da mesma contagem por pessoa', async () => {
+  const ops = require('../src/app/api/internal/operations/route.ts');
+  process.env.INTERNAL_JOB_TOKEN = 'job-token';
+  await lead('11955550195');
+  await lead('11955550195'); // mesma pessoa de novo
+  await lead('11955550196');
+  const data = await (await ops.GET(new NextRequest('http://localhost/api/internal/operations', { headers: { authorization: 'Bearer job-token' } }))).json();
+  const topo = data.pedidosAguardando.find(p => p.cidade === 'sao-paulo-sp');
+  const porCidade = data.demandaPorCidade.find(p => p.cidade === 'sao-paulo-sp');
+  assert.equal(topo.pedidos, 2);
+  assert.equal(porCidade.pedidosAguardando, 2);
+  assert.equal(data.demandaMayHaveMore, false);
 });
 
 test('cancelamento: número desconhecido não cancela nada e recebe só a orientação geral', async () => {

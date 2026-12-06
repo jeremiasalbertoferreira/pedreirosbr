@@ -71,6 +71,11 @@ if (require.main === module) {
   const aplicar = process.argv.includes('--aplicar');
   reconciliar(prisma, { aplicar })
     .then(r => imprimir(r, aplicar))
-    .catch(() => { console.error('Falha na reconciliação (detalhes omitidos para não expor dados).'); process.exitCode = 1; })
+    .catch(err => {
+      // Só o código/nome do erro (ex.: P1001): nunca a mensagem, que pode conter a URL do banco.
+      const codigo = String((err && (err.code || err.name)) || 'desconhecido').replace(/[^A-Za-z0-9_]/g, '');
+      console.error(`Falha na reconciliação (código ${codigo}; detalhes omitidos para não expor dados).`);
+      process.exitCode = 1;
+    })
     .finally(() => prisma.$disconnect());
 }

@@ -18,20 +18,23 @@ export async function GET(req: NextRequest) {
       prisma.billingSubscription.findMany({ where: { OR: [{ state: "REVIEW" }, { state: "CREATING", updatedAt: { lt: stale } },
         { cancellationState: "REVIEW" }, { cancellationState: { in: ["PROCESSING", "SUBMITTED"] }, updatedAt: { lt: stale } },
         { overdueSince: { not: null } },
+        // Titular pediu cancelamento enquanto a emissão estava em conferência: concluir à mão.
+        { cancellationRequestedAt: { not: null }, cancellationState: null, state: { not: "CANCELLED" } },
         // Vaga reservada há mais de 5 dias sem nenhuma fatura registrada: conferir no Asaas.
         { state: "READY", activePaymentId: null, latestPaymentId: null, createdAt: { lt: new Date(Date.now() - 5 * 86400000) } }] },
-        select: { professionalId: true, subscriptionId: true, state: true, cancellationState: true, overdueSince: true, updatedAt: true },
+        select: { professionalId: true, subscriptionId: true, state: true, cancellationState: true, cancellationRequestedAt: true, overdueSince: true, updatedAt: true },
         take: 50, orderBy: { updatedAt: "asc" } }),
       prisma.webhookReceipt.findMany({ where: { OR: [{ state: "FAILED" }, { state: "PROCESSING", updatedAt: { lt: stale } }] },
         select: { provider: true, eventId: true, state: true, updatedAt: true }, take: 50, orderBy: { updatedAt: "asc" } }),
     ]);
     // Pedidos autorizados esperando profissional, por cidade, e o tamanho da fila de cada uma.
-    // Só contagens: nenhum telefone, nome ou conteúdo.
-    const aguardando = await prisma.lead.groupBy({ by: ["territorySlug"], _count: { _all: true }, where: {
+    // Só contagens: nenhum telefone, nome ou conteúdo. O número vem da mesma função das
+    // mensagens (contarPedidosAguardando, por pessoa): pedido repetido não infla.
+    const aguardando = await prisma.lead.groupBy({ by: ["territorySlug"], where: {
       verifiedAt: { not: null }, consentAt: { not: null }, deliveryState: "WAITING_PROFESSIONAL", createdAt: { gte: inicioDaJanelaDeEntrega() },
     } });
     const pedidosAguardando = await Promise.all(aguardando.map(async g => ({
-      cidade: g.territorySlug, pedidos: g._count._all,
+      cidade: g.territorySlug, pedidos: await contarPedidosAguardando(prisma, g.territorySlug),
       naFila: await prisma.professional.count({ where: { territorySlug: g.territorySlug, verifiedAt: { not: null }, status: "capturado" } }),
       convidados: await prisma.professional.count({ where: { territorySlug: g.territorySlug, status: { in: ["contatado", "interessado"] } } }),
       assinante: await prisma.professional.count({ where: { territorySlug: g.territorySlug, status: "assinante" } }) > 0,
@@ -43,18 +46,21 @@ export async function GET(req: NextRequest) {
       prisma.lead.groupBy({ by: ["territorySlug"], where: { verifiedAt: { not: null }, createdAt: { gte: new Date(Date.now() - janelaDias * 86400000) } } }),
       prisma.professional.groupBy({ by: ["territorySlug"], where: { status: { in: ["capturado", "contatado", "interessado", "assinante", "inadimplente"] } } }),
     ]);
-    const cidadesDemanda = [...new Set([...comPedido, ...comFila].map(g => g.territorySlug))].sort().slice(0, 100);
-    const demandaPorCidade = await Promise.all(cidadesDemanda.map(async cidade => {
+    const todasCidadesDemanda = [...new Set([...comPedido, ...comFila].map(g => g.territorySlug))].sort();
+    const cidadesDemanda = todasCidadesDemanda.slice(0, 100);
+    // Sequencial: até 100 cidades com ~5 consultas cada não podem esgotar o pool de conexões.
+    const demandaPorCidade = [];
+    for (const cidade of cidadesDemanda) {
       const d = await avaliarDemandaCidade(prisma, cidade);
-      return { cidade, pedidosValidos: d.pedidosValidos, soCopia: d.soCopia, minimo: d.minimo, janelaDias: d.janelaDias,
+      demandaPorCidade.push({ cidade, pedidosValidos: d.pedidosValidos, soCopia: d.soCopia, minimo: d.minimo, janelaDias: d.janelaDias,
         liberada: d.liberada, motivo: d.motivo, origemManual: d.origemManual,
         pedidosAguardando: await contarPedidosAguardando(prisma, cidade),
-        naFila: await prisma.professional.count({ where: { territorySlug: cidade, verifiedAt: { not: null }, status: "capturado" } }) };
-    }));
+        naFila: await prisma.professional.count({ where: { territorySlug: cidade, verifiedAt: { not: null }, status: "capturado" } }) });
+    }
     const ultima = await prisma.systemState.findUnique({ where: { key: "jobs:lastRunAt" } });
     return NextResponse.json({ ok: true, attentionRequired: !!(outbox.length || billing.length || receipts.length),
       pedidosAguardando, pedidosSemFila: pedidosAguardando.filter(p => !p.assinante && !p.naFila && !p.convidados).length,
-      demandaPorCidade,
+      demandaPorCidade, demandaMayHaveMore: todasCidadesDemanda.length > cidadesDemanda.length,
       worker: { ultimaExecucao: ultima?.value ?? null },
       limitPerSection: 50, mayHaveMore: [outbox, billing, receipts].some(rows => rows.length === 50), outbox, billing, receipts,
       safeguards: { billingEnabled: process.env.ASAAS_BILLING_ENABLED === "true",

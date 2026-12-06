@@ -4,7 +4,7 @@ import { enviarMensagemTexto as enviarTexto } from "../../../../lib/whatsapp";
 import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada, cancelarAssinatura, diasReservaSemPagamento } from "../../../../lib/asaas";
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
-import { avaliarDemandaCidade } from "../../../../lib/demanda";
+import { avaliarDemandaCidade, reservaDispensaPortao } from "../../../../lib/demanda";
 import { ehComandoCancelamento } from "../../../../lib/comandos-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
@@ -175,10 +175,12 @@ async function processarResposta(de: string, texto: string) {
   /**
    * Portão de demanda (lib/demanda.ts). Sem reserva e com a cidade abaixo do mínimo,
    * a pessoa recebe a resposta honesta e volta à fila sem perder a posição.
-   * Quem já tem reserva não é barrado no meio do fluxo.
+   * Só reserva viva da mesma cidade não é barrada no meio do fluxo. Com a cobrança
+   * desligada o portão não fala: valem as travas e respostas de sempre.
    */
   async function barradoPorDemanda(): Promise<boolean> {
-    if (reserva || (await avaliarDemandaCidade(prisma, profissional!.territorySlug)).liberada) return false;
+    if (!cobrancaAutomaticaHabilitada()) return false;
+    if (reservaDispensaPortao(reserva, profissional!.territorySlug) || (await avaliarDemandaCidade(prisma, profissional!.territorySlug)).liberada) return false;
     await prisma.professional.updateMany({
       where: { id: profissional!.id, status: { in: ["contatado", "interessado"] }, billing: { is: null } },
       data: { status: "capturado" },

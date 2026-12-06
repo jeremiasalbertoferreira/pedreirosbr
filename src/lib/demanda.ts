@@ -58,3 +58,17 @@ export async function avaliarDemandaCidade(db: Db, territorySlug: string): Promi
     origemManual,
   };
 }
+
+/**
+ * Só uma reserva VIVA, da MESMA cidade e do mesmo ambiente dispensa o portão (quem já está
+ * no meio do fluxo continua recebendo o link). Reserva cancelada, com cancelamento enviado
+ * ou confirmado, de outra cidade ou de outro ambiente não dispensa nada.
+ */
+export function reservaDispensaPortao(
+  reserva: { state: string; cancellationState: string | null; territorySlug: string; environment: string } | null,
+  territorySlug: string,
+): boolean {
+  return !!reserva && reserva.state !== "CANCELLED" &&
+    !["SUBMITTED", "CONFIRMED"].includes(reserva.cancellationState ?? "") &&
+    reserva.territorySlug === territorySlug && reserva.environment === process.env.ASAAS_ENV;
+}

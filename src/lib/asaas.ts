@@ -1,6 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
-import { avaliarDemandaCidade } from "./demanda";
+import { avaliarDemandaCidade, reservaDispensaPortao } from "./demanda";
 import { getCidade } from "./data/cidades";
 
 export function asaasConfigurado(): boolean {
@@ -145,9 +145,9 @@ export async function gerarCobrancaTerritorio(opts: {
   if (!professional.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado" };
   const territory = await prisma.territory.findUnique({ where: { slug: professional.territorySlug } });
   if (!territory?.assinaturaAtiva) return { ok: false, motivo: "territorio_indisponivel" };
-  // Defesa em profundidade do portão de demanda. Quem já tem reserva continua recebendo o link.
+  // Defesa em profundidade do portão de demanda. Só reserva viva da mesma cidade continua recebendo o link.
   const reservaExistente = await prisma.billingSubscription.findUnique({ where: { professionalId: opts.professionalId } });
-  if (!reservaExistente && !(await avaliarDemandaCidade(prisma, professional.territorySlug)).liberada) {
+  if (!reservaDispensaPortao(reservaExistente, professional.territorySlug) && !(await avaliarDemandaCidade(prisma, professional.territorySlug)).liberada) {
     return { ok: false, motivo: "demanda_insuficiente" };
   }
   const environment = process.env.ASAAS_ENV!;
@@ -238,7 +238,7 @@ export async function gerarCobrancaTerritorio(opts: {
  * pedido recebe a mensagem de conferência sem nova chamada ao processador.
  */
 export async function cancelarAssinatura(professionalId: string): Promise<string> {
-  const pending = "Seu cancelamento está em conferência. Não é necessário repetir. Avisaremos quando estiver confirmado; esta mensagem ainda não confirma o encerramento.";
+  const pending = "Seu pedido de cancelamento foi registrado e está em conferência. Não é necessário repetir. Avisaremos quando estiver confirmado; esta mensagem ainda não confirma o encerramento.";
   if (!asaasConfigurado()) return "Não foi possível conferir sua assinatura. Solicite o cancelamento em contato@jeafex.com.br.";
   const claimed = await prisma.$transaction(async tx => {
     await tx.$queryRaw`SELECT "professionalId" FROM "BillingSubscription" WHERE "professionalId" = ${professionalId} FOR UPDATE`;
@@ -248,7 +248,14 @@ export async function cancelarAssinatura(professionalId: string): Promise<string
     if (billing.state === "CANCELLED") return { message: "Sua assinatura já está cancelada. Nenhum novo cancelamento ou estorno foi realizado." };
     // REQUESTED é legado do antigo fluxo em dois passos: um novo comando conclui o cancelamento.
     if (billing.state !== "READY" || !billing.subscriptionId || !billing.customerId ||
-        (billing.cancellationState && billing.cancellationState !== "REQUESTED")) return { message: pending };
+        (billing.cancellationState && billing.cancellationState !== "REQUESTED")) {
+      // Não dá para concluir agora (emissão ou cancelamento em conferência): o pedido do
+      // titular fica registrado para o operador (aparece em /api/internal/operations).
+      if (!billing.cancellationRequestedAt) {
+        await tx.billingSubscription.update({ where: { professionalId }, data: { cancellationRequestedAt: new Date() } });
+      }
+      return { message: pending };
+    }
     const pagou = ["assinante", "inadimplente"].includes(billing.professional.status) ||
       await tx.billingPayment.count({ where: { professionalId, state: "PAID" } }) > 0;
     const cidade = getCidade(billing.territorySlug);
@@ -256,7 +263,7 @@ export async function cancelarAssinatura(professionalId: string): Promise<string
     await tx.billingSubscription.update({ where: { professionalId }, data: {
       cancellationState: "PROCESSING", cancellationRequestedAt: new Date(),
     } });
-    return { billing, oQue: pagou ? "assinatura" : "reserva da vaga e a cobrança emitida", cidade: cidade ? `${cidade.nome}/${cidade.uf}` : billing.territorySlug };
+    return { billing, oQue: pagou ? "assinatura" : "reserva da vaga", cidade: cidade ? `${cidade.nome}/${cidade.uf}` : billing.territorySlug };
   });
   if (claimed.message) return claimed.message;
   const billing = claimed.billing!;
@@ -274,6 +281,7 @@ export async function cancelarAssinatura(professionalId: string): Promise<string
     // O webhook pode confirmar antes do retorno do DELETE. Não regredir CONFIRMED.
     await prisma.billingSubscription.updateMany({ where: { professionalId, cancellationState: "PROCESSING", state: "READY" }, data: { cancellationState: "SUBMITTED" } });
     return `Pronto: cancelamos sua ${claimed.oQue} de ${claimed.cidade} no PedreirosBR. A recorrência foi encerrada no processador de pagamentos e não haverá novas cobranças dela. ` +
+      "Se houver fatura em aberto, ela não deve ser paga; em caso de dúvida, confirme com o PedreirosBR em contato@jeafex.com.br. " +
       "A confirmação final chega por aqui em seguida. O cancelamento não realiza estorno automático de pagamentos já feitos.";
   } catch {
     await prisma.billingSubscription.updateMany({ where: { professionalId, cancellationState: "PROCESSING", state: "READY" }, data: { cancellationState: "REVIEW" } });
