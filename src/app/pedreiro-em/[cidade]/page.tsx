@@ -10,6 +10,7 @@ import { JsonLd } from "../../../components/JsonLd";
 import { AdSlot } from "../../../components/AdSlot";
 import { CalculadoraCidade } from "../../../components/CalculadoraCidade";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
+import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
 
 const oficio = getOficioAtivo();
 
@@ -36,13 +37,16 @@ export async function generateMetadata({ params }: { params: Promise<{ cidade: s
   const c = getCidade(cidade);
   if (!c) return {};
   const r = referencias(c);
-  return {
+  const meta: Metadata = {
     // Quem busca "pedreiro em <cidade>" ou "valor da diária" quer um número: ele vai no título,
     // já marcado como estimado. `absolute` dispensa o sufixo do site para o valor caber no resultado.
     title: { absolute: `Pedreiro em ${c.nome} (${c.uf}): diária estimada de R$ ${r.diariaMin} a R$ ${r.diariaMax}` },
     description: `Valor da diária de pedreiro em ${c.nome}: estimativa de R$ ${r.diariaMin} a R$ ${r.diariaMax}, referência de ${c.uf}. Reboco ≈ ${brlFmt(r.reboco.maoDeObraM2)}/m², muro ≈ ${brlFmt(r.muro.maoDeObraM2)}/m². Calcule sua obra grátis.`,
     alternates: { canonical: `${SITE_URL}/pedreiro-em/${c.slug}` },
   };
+  // Noindex controlado (desligado por padrão; decidido no build): a página segue 200, com canonical, e os links seguem rastreados.
+  if (await deveNoindexCidade(c.slug)) meta.robots = { index: false, follow: true };
+  return meta;
 }
 
 export default async function CidadePage({ params }: { params: Promise<{ cidade: string }> }) {

@@ -9,6 +9,10 @@ WORKDIR /app
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
+# Noindex controlado das cidades: decidido no build (páginas estáticas). Sem valor = off.
+ARG SEO_NOINDEX_CIDADES
+ARG SEO_NOINDEX_CIDADES_LISTA
+ARG SEO_INDEX_CIDADES_SEMPRE
 # Prisma client gerado em build; migrate roda no start
 RUN npx prisma generate && npm run build
 
