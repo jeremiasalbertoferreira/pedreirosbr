@@ -22,6 +22,8 @@ export async function POST(req: NextRequest) {
     await prisma.messageDelivery.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 30 * 86400000) } } });
     // Pedido que nunca foi confirmado pelo WhatsApp não tem finalidade: o telefone é apagado em 7 dias.
     await prisma.lead.deleteMany({ where: { verifiedAt: null, createdAt: { lt: new Date(Date.now() - 7 * 86400000) } } });
+    // Medição de origem/cliques: sem identificador, mas não precisa ficar para sempre. Guardada por 13 meses.
+    await prisma.eventoTrafego.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 395 * 86400000) } } });
     // Sinal de vida: /api/health e o diagnóstico mostram quando o worker rodou pela última vez.
     const agora = new Date().toISOString();
     await prisma.systemState.upsert({ where: { key: "jobs:lastRunAt" }, create: { key: "jobs:lastRunAt", value: agora }, update: { value: agora } });

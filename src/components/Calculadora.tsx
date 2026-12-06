@@ -9,6 +9,9 @@ import type { ResultadoCalc } from "../lib/calc/engines";
 import { calcularServico, erroDeMedidas, resumoDoResultado, type ValoresCalc } from "../lib/calc/servico";
 import { WhatsappCapture } from "./WhatsappCapture";
 import { brlFmt } from "../lib/format";
+import type { ConfigMonetizacao } from "../lib/monetizacao/config";
+import { materiaisDoServico } from "../lib/monetizacao/materiais";
+import { MateriaisParaObra } from "./MateriaisParaObra";
 
 
 const inputCls =
@@ -21,9 +24,11 @@ interface Props {
   cidades: CidadeData[];
   ufInicial?: string;
   cidadeInicial?: string;
+  /** links de afiliado (vazio/ausente = bloco não aparece) */
+  afiliados?: ConfigMonetizacao["afiliados"];
 }
 
-export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial }: Props) {
+export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, afiliados }: Props) {
   const [valores, setValores] = useState<Record<string, number | string>>(() => {
     const init: Record<string, number | string> = {};
     for (const c of servico.campos) init[c.id] = c.padrao ?? (c.tipo === "numero" ? 1 : "");
@@ -143,6 +148,7 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial }:
               ))}
             </ul>
           </details>
+          {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDoServico(resultado)} afiliados={afiliados} calculadora={servico.slug} />}
           <p className="mt-4 text-sm leading-relaxed text-ink-soft">
             Estimativa preliminar, não cotação local. Confira medidas, preços e condições da obra com um profissional antes de comprar ou executar.
           </p>

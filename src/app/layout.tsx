@@ -4,6 +4,10 @@ import { Archivo, Inter } from "next/font/google";
 import "./globals.css";
 import { getOficioAtivo, SITE_URL } from "../oficios";
 import { JsonLd } from "../components/JsonLd";
+import { ConsentimentoCookies } from "../components/ConsentimentoCookies";
+import { MedicaoTrafego } from "../components/MedicaoTrafego";
+import { PreferenciasCookiesLink } from "../components/PreferenciasCookiesLink";
+import { lerConfigMonetizacao } from "../lib/monetizacao/config";
 
 const archivo = Archivo({
   subsets: ["latin"],
@@ -19,6 +23,7 @@ const inter = Inter({
 });
 
 const oficio = getOficioAtivo();
+const monetizacao = lerConfigMonetizacao();
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -30,21 +35,13 @@ export const metadata: Metadata = {
     "Calcule grátis materiais e mão de obra de reboco, muro, pintura, telhado e banheiro. Estimativas preliminares por estado, metodologia transparente e orçamento em PDF.",
   openGraph: { siteName: `${oficio.nomePlural}BR`, locale: "pt_BR", type: "website" },
   robots: { index: true, follow: true },
+  // Só confirma ao Google de quem é o site (aprovação do AdSense). Não carrega script nem grava cookie.
+  ...(monetizacao.adsense.client ? { other: { "google-adsense-account": monetizacao.adsense.client } } : {}),
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
-  const adsenseClient = process.env.NEXT_PUBLIC_ADSENSE_CLIENT;
   return (
     <html lang="pt-BR" className={`${archivo.variable} ${inter.variable}`}>
-      <head>
-        {adsenseClient && (
-          <script
-            async
-            src={`https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${adsenseClient}`}
-            crossOrigin="anonymous"
-          />
-        )}
-      </head>
       <body className="min-h-screen antialiased">
         <a href="#conteudo" className="sr-only fixed left-4 top-4 z-[100] rounded-lg bg-ink p-3 text-white focus:not-sr-only">Pular para o conteúdo</a>
         <JsonLd data={{
@@ -108,6 +105,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                     <li><Link href="/metodologia">Como calculamos as estimativas</Link></li>
                     <li><Link href="/para-pedreiros">Cadastro de profissionais</Link></li>
                     <li><Link href="/politica-de-privacidade">Privacidade</Link></li>
+                    <li><Link href="/politica-de-cookies">Política de cookies</Link></li>
+                    {monetizacao.bannerNecessario && <li><PreferenciasCookiesLink /></li>}
                     <li><Link href="/termos">Termos de uso</Link></li>
                     <li><Link href="/contato">Contato e cancelamento</Link></li>
                   </ul>
@@ -120,6 +119,9 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
             </div>
           </footer>
         </div>
+        {/* Nada abaixo carrega antes do aceite do visitante; sem anúncio nem medição ligados, nem é montado. */}
+        {monetizacao.bannerNecessario && <ConsentimentoCookies medicao={monetizacao.medicao} publicidade={monetizacao.adsense.ativo} />}
+        {monetizacao.medicao && <MedicaoTrafego />}
       </body>
     </html>
   );

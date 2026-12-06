@@ -22,7 +22,7 @@ const { UFS } = require('../src/lib/data/ufs.ts');
 
 test('all existing city URLs stay in the sitemap; dates are not fabricated at build time', async () => {
   const sitemap = await require('../src/app/sitemap.ts').default();
-  assert.equal(sitemap.length, 866 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+  assert.equal(sitemap.length, 867 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
   assert.equal(new Set(sitemap.map(x => x.url)).size, sitemap.length);
   for (const c of CIDADES) assert.ok(sitemap.some(x => x.url === `${SITE_URL}/pedreiro-em/${c.slug}`));
   for (const path of ['metodologia', 'contato', 'termos', 'politica-de-privacidade', 'exclusao-de-dados']) {
@@ -90,13 +90,20 @@ test('city page lets the visitor calculate in place, with the city preselected, 
   assert.match(cadastro, /Entrar na fila não inicia cobrança/);
 });
 
-test('calculator schema describes the visible tool, not a hidden FAQ', async () => {
+test('calculator schema describes the visible tool; FAQ and HowTo in the schema are exactly the visible text', async () => {
   const page = require('../src/app/calculadoras/[slug]/page.tsx');
+  const { CONTEUDO_SERVICO } = require('../src/lib/conteudo/servicos.ts');
   for (const slug of ['reboco', 'muro', 'pintura', 'telhado', 'banheiro']) {
     const html = render(await page.default({ params: Promise.resolve({ slug }) }));
     assert.match(html, /"@type":"WebApplication"/);
-    assert.doesNotMatch(html, /FAQPage/);
+    assert.match(html, /"@type":"FAQPage"/);
+    assert.match(html, /"@type":"HowTo"/);
     assert.match(html, /sem cotação local/);
+    for (const f of CONTEUDO_SERVICO[slug].faq) {
+      // Texto na página (HTML escapado) e no JSON-LD.
+      assert.ok(html.includes(f.pergunta.replace(/&/g, '&amp;')), `${slug}: pergunta visível`);
+      assert.ok(html.includes(JSON.stringify(f.resposta).slice(1, -1).replace(/</g, '\\u003c')), `${slug}: resposta no schema`);
+    }
   }
 });
 
@@ -167,7 +174,7 @@ test('noindex de cidades: padrão off (ausente, "off" ou valor inválido) não m
     for (const vars of [{}, { SEO_NOINDEX_CIDADES: 'off', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' }, { SEO_NOINDEX_CIDADES: 'talvez', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' }]) {
       await comEnv(vars, async () => {
         const sitemap = await require('../src/app/sitemap.ts').default();
-        assert.equal(sitemap.length, 866 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+        assert.equal(sitemap.length, 867 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
         for (const c of CIDADES) assert.ok(sitemap.some(x => x.url === cidadeUrl(c.slug)));
         for (const c of CIDADES) {
           const meta = await page.generateMetadata({ params: Promise.resolve({ cidade: c.slug }) });
@@ -196,7 +203,7 @@ test('noindex de cidades: modo lista aplica noindex, follow só às cidades list
     assert.match(html, /Calcule sua obra em Osasco/);
 
     const sitemap = await require('../src/app/sitemap.ts').default();
-    assert.equal(sitemap.length, 866 - 2 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+    assert.equal(sitemap.length, 867 - 2 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
     assert.equal(new Set(sitemap.map(x => x.url)).size, sitemap.length);
     assert.ok(!sitemap.some(x => x.url === cidadeUrl('osasco-sp') || x.url === cidadeUrl('curitiba-pr')));
     assert.ok(sitemap.some(x => x.url === cidadeUrl('sao-paulo-sp')));

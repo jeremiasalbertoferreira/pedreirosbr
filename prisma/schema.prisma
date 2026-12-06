@@ -52,6 +52,25 @@ model TerritoryEvent {
   @@index([tipo, createdAt])
 }
 
+/// Medição de origem do tráfego e cliques em afiliado/anúncio. Sem IP, sem cookie, sem identificador
+/// do visitante; só chega aqui depois do aceite de cookies. Ver docs/MONETIZACAO.md.
+model EventoTrafego {
+  id          String   @id @default(cuid())
+  tipo        String   // "visita" | "clique_afiliado" | "anuncio_exibido"
+  pagina      String   // caminho, sem query
+  origem      String?  // utm_source
+  meio        String?  // utm_medium
+  campanha    String?  // utm_campaign
+  referrerHost String? // domínio de quem indicou, sem caminho
+  parceiro    String?  // "mercadolivre" | "amazon"
+  item        String?  // termo buscado no link de afiliado
+  calculadora String?  // slug da calculadora da página
+  createdAt   DateTime @default(now())
+
+  @@index([tipo, createdAt])
+  @@index([origem, createdAt])
+}
+
 /// Lead capturado (cliente que precisa de obra). Geolocalizado desde o dia 1.
 model Lead {
   id          String   @id @default(cuid())

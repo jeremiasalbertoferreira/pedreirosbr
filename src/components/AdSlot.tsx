@@ -1,23 +1,18 @@
-/**
- * Slot de monetização — apagado até as contas existirem.
- * Ativa com NEXT_PUBLIC_ADSENSE_CLIENT + NEXT_PUBLIC_ADSENSE_SLOT no env do Coolify.
- * Enquanto não há ID, renderiza nada (site limpo = melhor aprovação no AdSense).
- */
-export function AdSlot({ posicao }: { posicao: "topo" | "meio" | "rodape" }) {
-  const client = process.env.NEXT_PUBLIC_ADSENSE_CLIENT;
-  const slot = process.env.NEXT_PUBLIC_ADSENSE_SLOT;
-  if (!client || !slot) return null;
+import { lerConfigMonetizacao } from "../lib/monetizacao/config";
+import { AnuncioAdSense } from "./AnuncioAdSense";
 
-  return (
-    <div className={`ad-slot ad-${posicao} my-6`} data-ad-position={posicao}>
-      <ins
-        className="adsbygoogle"
-        style={{ display: "block" }}
-        data-ad-client={client}
-        data-ad-slot={slot}
-        data-ad-format="auto"
-        data-full-width-responsive="true"
-      />
-    </div>
-  );
+/**
+ * Espaço de anúncio. DESLIGADO por padrão: renderiza nada sem ADSENSE_ENABLED=true, NEXT_PUBLIC_ADSENSE_CLIENT
+ * e NEXT_PUBLIC_ADSENSE_SLOT válidos, e mesmo ligado só aparece para quem aceitou publicidade nos cookies.
+ *
+ * Regras de uso (o teste de SEO confere):
+ *  - só em página indexável e com conteúdo próprio (calculadoras com explicação e perguntas frequentes);
+ *  - nunca em página de cidade, home, formulário, cadastro nem página noindex;
+ *  - sempre DEPOIS de blocos de texto e longe do botão de calcular e do resultado, para evitar clique acidental.
+ */
+export function AdSlot({ posicao, indexavel = true, calculadora }: { posicao: "meio" | "fim"; indexavel?: boolean; calculadora?: string }) {
+  if (!indexavel) return null;
+  const { adsense } = lerConfigMonetizacao();
+  if (!adsense.ativo || !adsense.client || !adsense.slot) return null;
+  return <AnuncioAdSense client={adsense.client} slot={adsense.slot} posicao={posicao} calculadora={calculadora} />;
 }

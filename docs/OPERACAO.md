@@ -161,3 +161,7 @@ Antes de ligar:
 - Com o modo ligado, `scripts/check-public-seo.cjs` (que espera 866 URLs) precisa de ajuste.
 
 Como reverter: `SEO_NOINDEX_CIDADES=off` (ou remover a variável de build) e fazer redeploy. Sem migration, sem dados alterados.
+
+## Monetização
+
+AdSense, afiliados e medição de origem ficam desligados por padrão. Variáveis, passo a passo para ligar e como ler a medição: [docs/MONETIZACAO.md](./MONETIZACAO.md).
