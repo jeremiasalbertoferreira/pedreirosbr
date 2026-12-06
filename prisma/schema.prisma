@@ -21,11 +21,15 @@ model Territory {
   // contadores do organismo (atualizados a cada evento)
   calculos   Int      @default(0)
   buscas     Int      @default(0)
+  // leads: pessoas (telefones distintos) com pedido válido na cidade, desde sempre.
+  // Recalculado da tabela Lead (src/lib/pedidos.ts::recontarLeadsTerritorio), nunca
+  // incrementado. Uso interno; nunca é exibido a profissionais nem ao público.
   leads      Int      @default(0)
   orcamentos Int      @default(0)
   // estado da página no organismo
   paginaAtiva  Boolean @default(false) // nasce true só após limiar de substância
   assinaturaAtiva Boolean @default(false) // fase 2: organismo passou a oferecer assinatura
+  cobrancaLiberadaEm DateTime? // liberação manual da cobrança abaixo da demanda mínima (operador, via SQL)
   createdAt  DateTime @default(now())
   updatedAt  DateTime @updatedAt
 
