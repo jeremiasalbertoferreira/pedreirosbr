@@ -55,6 +55,8 @@ jobs:
         run: npm run test:safety
       - name: Testes de SEO
         run: npm run test:seo
+      - name: Testes de monetização (AdSense, afiliados, consentimento e medição)
+        run: npm run test:monetizacao
       - name: Testes das calculadoras de quantidade
         run: npm run test:quantidades
       - name: Build de produção

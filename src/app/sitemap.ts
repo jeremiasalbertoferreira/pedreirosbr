@@ -18,6 +18,7 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${SITE_URL}/contato`, priority: 0.5 },
     { url: `${SITE_URL}/termos`, priority: 0.3 },
     { url: `${SITE_URL}/politica-de-privacidade`, priority: 0.3 },
+    { url: `${SITE_URL}/politica-de-cookies`, priority: 0.3 },
     { url: `${SITE_URL}/exclusao-de-dados`, priority: 0.3 },
   ];
 

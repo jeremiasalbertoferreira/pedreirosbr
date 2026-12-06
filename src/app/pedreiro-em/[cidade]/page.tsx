@@ -7,7 +7,6 @@ import { CIDADES, getCidade, cidadesPorUF, type CidadeData } from "../../../lib/
 import { calcReboco, calcMuro, calcPintura } from "../../../lib/calc/engines";
 import { brlFmt } from "../../../lib/format";
 import { JsonLd } from "../../../components/JsonLd";
-import { AdSlot } from "../../../components/AdSlot";
 import { CalculadoraCidade } from "../../../components/CalculadoraCidade";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
 import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
@@ -57,6 +56,10 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
   const { uf, reboco, muro, pintura, diariaMin, diariaMax } = referencias(c);
   const cidadesDaUF = cidadesPorUF(c.uf);
   const vizinhas = cidadesDaUF.filter((x) => x.slug !== c.slug).slice(0, 8);
+  // Dado próprio da cidade (população IBGE da base): posição no estado e as cidades de porte mais próximo.
+  const porPopulacao = [...cidadesDaUF].sort((a, b) => b.populacao - a.populacao);
+  const posicao = porPopulacao.findIndex((x) => x.slug === c.slug);
+  const proximasEmPorte = porPopulacao.slice(Math.max(0, posicao - 2), posicao + 3).filter((x) => x.slug !== c.slug);
 
   const tabela = [
     { servico: "Diária de pedreiro", preco: `R$ ${diariaMin} a R$ ${diariaMax}/dia`, slug: null },
@@ -148,7 +151,30 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
         </div>
       </section>
 
-      <AdSlot posicao="meio" />
+      <section className="rounded-xl bg-white p-6">
+        <h2 className="text-lg font-bold text-neutral-900">{c.nome} em números</h2>
+        <p className="mt-2 text-sm leading-relaxed text-neutral-700">
+          {c.nome} tem cerca de {c.populacao.toLocaleString("pt-BR")} habitantes (estimativa do IBGE para 2024, código IBGE {c.ibge}).
+          Entre as {porPopulacao.length} cidades de {uf.nome} com 40 mil habitantes ou mais que o PedreirosBR lista, é a {posicao + 1}ª em população.
+          {proximasEmPorte.length > 0 && " Cidades do estado de porte mais próximo:"}
+        </p>
+        {proximasEmPorte.length > 0 && (
+          <ul className="mt-3 flex flex-wrap gap-2 text-sm">
+            {proximasEmPorte.map((v) => (
+              <li key={v.slug}>
+                <Link href={`/pedreiro-em/${v.slug}`} className="rounded-full border border-orange-200 bg-paper px-3 py-1.5 hover:border-orange-400">
+                  {v.nome} ({v.populacao.toLocaleString("pt-BR")} hab.)
+                </Link>
+              </li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-3 text-sm text-neutral-600">
+          Para medir a obra, use as calculadoras de <Link href="/calculadoras/metros-quadrados" className="underline">metros quadrados</Link>,{" "}
+          <Link href="/calculadoras/tijolos-e-blocos" className="underline">tijolos e blocos</Link> e{" "}
+          <Link href="/calculadoras/concreto" className="underline">concreto</Link>: elas não dependem de preço, só das medidas.
+        </p>
+      </section>
 
       {vizinhas.length > 0 && (
         <section>
