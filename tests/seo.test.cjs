@@ -12,14 +12,16 @@ for (const ext of ['.ts', '.tsx']) require.extensions[ext] = (mod, file) => {
   } }).outputText, file);
 };
 process.env.OFICIO_SLUG = 'pedreiro';
+const SEO_VARS = ['SEO_NOINDEX_CIDADES', 'SEO_NOINDEX_CIDADES_LISTA', 'SEO_INDEX_CIDADES_SEMPRE'];
+for (const k of SEO_VARS) delete process.env[k];
 global.fetch = () => { throw new Error('SEO render tests must not make network requests'); };
 const render = component => renderToStaticMarkup(component);
 const { SITE_URL } = require('../src/oficios/index.ts');
 const { CIDADES } = require('../src/lib/data/cidades.ts');
 const { UFS } = require('../src/lib/data/ufs.ts');
 
-test('all existing city URLs stay in the sitemap; dates are not fabricated at build time', () => {
-  const sitemap = require('../src/app/sitemap.ts').default();
+test('all existing city URLs stay in the sitemap; dates are not fabricated at build time', async () => {
+  const sitemap = await require('../src/app/sitemap.ts').default();
   assert.equal(sitemap.length, 866 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
   assert.equal(new Set(sitemap.map(x => x.url)).size, sitemap.length);
   for (const c of CIDADES) assert.ok(sitemap.some(x => x.url === `${SITE_URL}/pedreiro-em/${c.slug}`));
@@ -140,4 +142,124 @@ test('JSON-LD não permite fechar a tag de script com dados', () => {
   const html = render(React.createElement(JsonLd, { data: { name: '</script><script>alert(1)</script>' } }));
   assert.equal(html.match(/<\/script>/g).length, 1);
   assert.ok(html.includes('\\u003c/script>'));
+});
+
+// --- Noindex controlado das páginas de cidade (SEO_NOINDEX_CIDADES) ---
+const noindexLib = require('../src/lib/seo/noindex-cidades.ts');
+async function comEnv(vars, fn) {
+  for (const k of SEO_VARS) delete process.env[k];
+  Object.assign(process.env, vars);
+  try { return await fn(); } finally { for (const k of SEO_VARS) delete process.env[k]; }
+}
+function espia(retorno = new Set()) {
+  const chamadas = [];
+  const fn = async slugs => { chamadas.push(slugs); return typeof retorno === 'function' ? retorno(slugs) : retorno; };
+  fn.chamadas = chamadas;
+  return fn;
+}
+const cidadeUrl = slug => `${SITE_URL}/pedreiro-em/${slug}`;
+
+test('noindex de cidades: padrão off (ausente, "off" ou valor inválido) não muda metadata, sitemap nem toca no banco', async () => {
+  const page = require('../src/app/pedreiro-em/[cidade]/page.tsx');
+  const todos = CIDADES.map(c => c.slug);
+  const warn = console.warn; console.warn = () => {};
+  try {
+    for (const vars of [{}, { SEO_NOINDEX_CIDADES: 'off', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' }, { SEO_NOINDEX_CIDADES: 'talvez', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' }]) {
+      await comEnv(vars, async () => {
+        const sitemap = await require('../src/app/sitemap.ts').default();
+        assert.equal(sitemap.length, 866 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+        for (const c of CIDADES) assert.ok(sitemap.some(x => x.url === cidadeUrl(c.slug)));
+        for (const c of CIDADES) {
+          const meta = await page.generateMetadata({ params: Promise.resolve({ cidade: c.slug }) });
+          assert.equal('robots' in meta, false, c.slug);
+          assert.equal(meta.alternates.canonical, cidadeUrl(c.slug));
+        }
+        const consulta = espia();
+        assert.equal((await noindexLib.cidadesComNoindex(todos, { consulta })).size, 0);
+        assert.equal(consulta.chamadas.length, 0);
+      });
+    }
+  } finally { console.warn = warn; }
+});
+
+test('noindex de cidades: modo lista aplica noindex, follow só às cidades listadas, mantendo página 200 e canonical', async () => {
+  const page = require('../src/app/pedreiro-em/[cidade]/page.tsx');
+  await comEnv({ SEO_NOINDEX_CIDADES: 'lista', SEO_NOINDEX_CIDADES_LISTA: ' Osasco-SP, curitiba-pr ,,nao-existe' }, async () => {
+    for (const slug of ['osasco-sp', 'curitiba-pr']) {
+      const meta = await page.generateMetadata({ params: Promise.resolve({ cidade: slug }) });
+      assert.deepEqual(meta.robots, { index: false, follow: true });
+      assert.equal(meta.alternates.canonical, cidadeUrl(slug));
+      assert.ok(meta.title.absolute.startsWith('Pedreiro em '));
+    }
+    assert.equal('robots' in await page.generateMetadata({ params: Promise.resolve({ cidade: 'sao-paulo-sp' }) }), false);
+    const html = render(await page.default({ params: Promise.resolve({ cidade: 'osasco-sp' }) }));
+    assert.match(html, /Calcule sua obra em Osasco/);
+
+    const sitemap = await require('../src/app/sitemap.ts').default();
+    assert.equal(sitemap.length, 866 - 2 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+    assert.equal(new Set(sitemap.map(x => x.url)).size, sitemap.length);
+    assert.ok(!sitemap.some(x => x.url === cidadeUrl('osasco-sp') || x.url === cidadeUrl('curitiba-pr')));
+    assert.ok(sitemap.some(x => x.url === cidadeUrl('sao-paulo-sp')));
+
+    const consulta = espia();
+    assert.deepEqual([...await noindexLib.cidadesComNoindex(CIDADES.map(c => c.slug), { consulta })].sort(), ['curitiba-pr', 'osasco-sp']);
+    assert.equal(consulta.chamadas.length, 0);
+  });
+});
+
+test('noindex de cidades: SEO_INDEX_CIDADES_SEMPRE vence a lista e a regra sem conteúdo', async () => {
+  const env = { SEO_NOINDEX_CIDADES: 'lista', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp,curitiba-pr', SEO_INDEX_CIDADES_SEMPRE: 'OSASCO-SP' };
+  assert.equal(await noindexLib.deveNoindexCidade('osasco-sp', { env }), false);
+  assert.equal(await noindexLib.deveNoindexCidade('curitiba-pr', { env }), true);
+  const consulta = espia();
+  const semConteudo = { ...env, SEO_NOINDEX_CIDADES: 'sem-conteudo' };
+  assert.equal(await noindexLib.deveNoindexCidade('osasco-sp', { env: semConteudo, consulta }), false);
+  assert.equal(consulta.chamadas.length, 0);
+  await comEnv(env, async () => {
+    const page = require('../src/app/pedreiro-em/[cidade]/page.tsx');
+    assert.equal('robots' in await page.generateMetadata({ params: Promise.resolve({ cidade: 'osasco-sp' }) }), false);
+  });
+});
+
+test('noindex de cidades: modo sem-conteudo usa a consulta, com lista forçada e proteção', async () => {
+  const env = { SEO_NOINDEX_CIDADES: 'sem-conteudo' };
+  let consulta = espia(new Set(['sao-paulo-sp']));
+  assert.deepEqual([...await noindexLib.cidadesComNoindex(['sao-paulo-sp', 'osasco-sp'], { env, consulta })], ['osasco-sp']);
+  assert.deepEqual(consulta.chamadas, [['sao-paulo-sp', 'osasco-sp']]);
+
+  consulta = espia(new Set(['sao-paulo-sp']));
+  const forcada = await noindexLib.cidadesComNoindex(['sao-paulo-sp', 'osasco-sp'], { env: { ...env, SEO_NOINDEX_CIDADES_LISTA: 'sao-paulo-sp' }, consulta });
+  assert.deepEqual([...forcada].sort(), ['osasco-sp', 'sao-paulo-sp']);
+  assert.deepEqual(consulta.chamadas, [['osasco-sp']]);
+
+  consulta = espia(new Set(['sao-paulo-sp']));
+  const protegida = await noindexLib.cidadesComNoindex(['sao-paulo-sp', 'osasco-sp'], { env: { ...env, SEO_INDEX_CIDADES_SEMPRE: 'osasco-sp' }, consulta });
+  assert.equal(protegida.size, 0);
+  assert.deepEqual(consulta.chamadas, [['sao-paulo-sp']]);
+});
+
+test('noindex de cidades: falha ao consultar o banco mantém index (fail-safe), salvo lista forçada', async () => {
+  const env = { SEO_NOINDEX_CIDADES: 'sem-conteudo', SEO_NOINDEX_CIDADES_LISTA: 'curitiba-pr' };
+  const erro = console.error; console.error = () => {};
+  try {
+    const lanca = () => { throw new Error('banco fora'); };
+    const rejeita = async () => { throw new Error('timeout'); };
+    for (const consulta of [lanca, rejeita]) {
+      const r = await noindexLib.cidadesComNoindex(['sao-paulo-sp', 'osasco-sp', 'curitiba-pr'], { env, consulta });
+      assert.deepEqual([...r], ['curitiba-pr']);
+      assert.equal(await noindexLib.deveNoindexCidade('osasco-sp', { env, consulta }), false);
+    }
+  } finally { console.error = erro; }
+});
+
+test('noindex de cidades: listas normalizadas aceitam só slugs de cidade existentes', () => {
+  const cfg = noindexLib.lerConfigNoindex({
+    SEO_NOINDEX_CIDADES: ' LISTA ',
+    SEO_NOINDEX_CIDADES_LISTA: ' Osasco-SP ,, ,nao-existe,osasco-sp/jardim-rosa,curitiba-pr',
+    SEO_INDEX_CIDADES_SEMPRE: 'SAO-PAULO-SP,',
+  });
+  assert.equal(cfg.modo, 'lista');
+  assert.deepEqual([...cfg.lista].sort(), ['curitiba-pr', 'osasco-sp']);
+  assert.deepEqual([...cfg.sempre], ['sao-paulo-sp']);
+  assert.equal(noindexLib.lerConfigNoindex({}).modo, 'off');
 });
