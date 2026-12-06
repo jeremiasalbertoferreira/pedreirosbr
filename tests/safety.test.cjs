@@ -1507,21 +1507,40 @@ test('portão: cobrança desligada e cidade sem demanda — QUERO e CPF recebem 
 
 test('portão: reserva cancelada, com cancelamento enviado ou de outra cidade não dispensa o portão', async () => {
   delete process.env.COBRANCA_CIDADES_LIBERADAS;
+  // Reserva não viva: volta a capturado com o mesmo createdAt. Reserva viva de outra cidade: status intacto, sem promessa de fila.
   const casos = [
-    { state: 'CANCELLED', cancellationState: 'CONFIRMED', territorySlug: 'sao-paulo-sp' },
-    { state: 'READY', cancellationState: 'SUBMITTED', territorySlug: 'sao-paulo-sp' },
-    { state: 'READY', cancellationState: null, territorySlug: 'campinas-sp' },
+    { state: 'CANCELLED', cancellationState: 'CONFIRMED', territorySlug: 'sao-paulo-sp', volta: true },
+    { state: 'CANCELLED', cancellationState: null, territorySlug: 'sao-paulo-sp', volta: true },
+    { state: 'READY', cancellationState: 'SUBMITTED', territorySlug: 'sao-paulo-sp', volta: true },
+    { state: 'READY', cancellationState: 'CONFIRMED', territorySlug: 'sao-paulo-sp', volta: true },
+    { state: 'READY', cancellationState: null, territorySlug: 'campinas-sp', volta: false },
   ];
-  for (const [i, caso] of casos.entries()) {
-    await prisma.billingSubscription.deleteMany();
-    calls = [];
-    await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'contatado' } });
-    await prisma.billingSubscription.create({ data: { professionalId: billingOptions.professionalId, environment: 'sandbox',
-      subscriptionId: 'sub_antiga_' + i, customerId: 'cus_antigo', ...caso } });
-    assert.deepEqual(await gerarCobrancaTerritorio(billingOptions), { ok: false, motivo: 'demanda_insuficiente' }, JSON.stringify(caso));
-    await meta.POST(request(payload('quero-reserva-antiga-' + i, 'QUERO')));
-    assert.match(textos().join('\n'), /ainda não tem pedidos confirmados suficientes/, JSON.stringify(caso));
-    assert.equal(naoMeta().length, 0, JSON.stringify(caso));
+  for (const [i, { volta, ...caso }] of casos.entries()) {
+    for (const statusInicial of ['contatado', 'interessado']) {
+      const rotulo = JSON.stringify({ ...caso, statusInicial });
+      await prisma.billingSubscription.deleteMany();
+      calls = [];
+      await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: statusInicial } });
+      const antes = await pro();
+      await prisma.billingSubscription.create({ data: { professionalId: billingOptions.professionalId, environment: 'sandbox',
+        subscriptionId: 'sub_antiga_' + i, customerId: 'cus_antigo', ...caso } });
+      assert.deepEqual(await gerarCobrancaTerritorio(billingOptions), { ok: false, motivo: 'demanda_insuficiente' }, rotulo);
+      await meta.POST(request(payload('quero-reserva-antiga-' + i + statusInicial, 'QUERO')));
+      const resposta = textos().join('\n');
+      const depois = await pro();
+      if (volta) {
+        assert.match(resposta, /ainda não tem pedidos confirmados suficientes/, rotulo);
+        assert.match(resposta, /continua na fila/, rotulo);
+        assert.equal(depois.status, 'capturado', rotulo);
+      } else {
+        assert.match(resposta, /já tem uma assinatura ou reserva ativa em Campinas\/SP/, rotulo);
+        assert.match(resposta, /Nada foi cobrado/, rotulo);
+        assert.doesNotMatch(resposta, /fila/, rotulo);
+        assert.equal(depois.status, statusInicial, rotulo);
+      }
+      assert.equal(depois.createdAt.getTime(), antes.createdAt.getTime(), rotulo);
+      assert.equal(naoMeta().length, 0, rotulo);
+    }
   }
   const { reservaDispensaPortao } = require('../src/lib/demanda.ts');
   const viva = { state: 'READY', cancellationState: null, territorySlug: 'sao-paulo-sp', environment: 'sandbox' };

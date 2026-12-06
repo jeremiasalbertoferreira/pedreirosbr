@@ -4,7 +4,7 @@ import { enviarMensagemTexto as enviarTexto } from "../../../../lib/whatsapp";
 import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada, cancelarAssinatura, diasReservaSemPagamento } from "../../../../lib/asaas";
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
-import { avaliarDemandaCidade, reservaDispensaPortao } from "../../../../lib/demanda";
+import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
 import { ehComandoCancelamento } from "../../../../lib/comandos-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
@@ -173,7 +173,35 @@ async function processarResposta(de: string, texto: string) {
     "Nada foi cobrado e você continua na fila, na mesma posição. Avisaremos por aqui quando houver procura.";
 
   /**
-   * Portão de demanda (lib/demanda.ts). Sem reserva e com a cidade abaixo do mínimo,
+   * Quem o portão barra volta à fila (capturado, mesmo createdAt) só se não tiver reserva viva.
+   * Reserva viva em outra cidade (ou outro ambiente) continua valendo: o status não muda e a
+   * mensagem não promete fila. A condição no banco repete a regra para não depender da leitura acima.
+   */
+  async function responderSemDemanda() {
+    if (reservaViva(reserva)) {
+      const outra = getCidade(reserva!.territorySlug);
+      const outraLabel = outra ? `${outra.nome}/${outra.uf}` : reserva!.territorySlug;
+      await enviarMensagemTexto(de, reserva!.territorySlug !== profissional!.territorySlug
+        ? `${primeiroNome}, este número já tem uma assinatura ou reserva ativa em ${outraLabel}. Não dá para abrir outra em ${cidadeLabel} enquanto ela estiver ativa, ` +
+          `e ${cidadeLabel} ainda não tem pedidos confirmados suficientes. Nada foi cobrado agora e nada mudou na assinatura atual.`
+        : `${primeiroNome}, há uma assinatura ou reserva deste número em conferência. Nada foi cobrado agora e nada foi alterado. Não é necessário repetir o pedido.`);
+      return;
+    }
+    await prisma.professional.updateMany({
+      where: {
+        id: profissional!.id, status: { in: ["contatado", "interessado"] },
+        OR: [
+          { billing: { is: null } },
+          { billing: { is: { OR: [{ state: "CANCELLED" }, { cancellationState: { in: [...CANCELAMENTO_ENCERRA_RESERVA] } }] } } },
+        ],
+      },
+      data: { status: "capturado" },
+    });
+    await enviarMensagemTexto(de, respostaSemDemanda);
+  }
+
+  /**
+   * Portão de demanda (lib/demanda.ts). Sem reserva viva e com a cidade abaixo do mínimo,
    * a pessoa recebe a resposta honesta e volta à fila sem perder a posição.
    * Só reserva viva da mesma cidade não é barrada no meio do fluxo. Com a cobrança
    * desligada o portão não fala: valem as travas e respostas de sempre.
@@ -181,11 +209,7 @@ async function processarResposta(de: string, texto: string) {
   async function barradoPorDemanda(): Promise<boolean> {
     if (!cobrancaAutomaticaHabilitada()) return false;
     if (reservaDispensaPortao(reserva, profissional!.territorySlug) || (await avaliarDemandaCidade(prisma, profissional!.territorySlug)).liberada) return false;
-    await prisma.professional.updateMany({
-      where: { id: profissional!.id, status: { in: ["contatado", "interessado"] }, billing: { is: null } },
-      data: { status: "capturado" },
-    });
-    await enviarMensagemTexto(de, respostaSemDemanda);
+    await responderSemDemanda();
     return true;
   }
 
@@ -216,11 +240,7 @@ async function processarResposta(de: string, texto: string) {
         },
       });
     } else if (cobranca.motivo === "demanda_insuficiente") {
-      await prisma.professional.updateMany({
-        where: { id: profissional!.id, status: { in: ["contatado", "interessado"] }, billing: { is: null } },
-        data: { status: "capturado" },
-      });
-      await enviarMensagemTexto(de, respostaSemDemanda);
+      await responderSemDemanda();
     } else if (cobranca.motivo === "dados_recusados") {
       await enviarMensagemTexto(
         de,

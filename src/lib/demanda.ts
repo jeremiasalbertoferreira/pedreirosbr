@@ -59,6 +59,18 @@ export async function avaliarDemandaCidade(db: Db, territorySlug: string): Promi
   };
 }
 
+/** Estados de cancelamento que tiram a vida de uma reserva (o encerramento já foi enviado ao Asaas). */
+export const CANCELAMENTO_ENCERRA_RESERVA = ["SUBMITTED", "CONFIRMED"] as const;
+
+/**
+ * Reserva VIVA: existe, não está CANCELLED e o cancelamento não foi enviado nem confirmado.
+ * Vale em qualquer cidade e ambiente; quem tem reserva viva não volta à fila pelo portão.
+ */
+export function reservaViva(reserva: { state: string; cancellationState: string | null } | null): boolean {
+  return !!reserva && reserva.state !== "CANCELLED" &&
+    !(CANCELAMENTO_ENCERRA_RESERVA as readonly string[]).includes(reserva.cancellationState ?? "");
+}
+
 /**
  * Só uma reserva VIVA, da MESMA cidade e do mesmo ambiente dispensa o portão (quem já está
  * no meio do fluxo continua recebendo o link). Reserva cancelada, com cancelamento enviado
@@ -68,7 +80,6 @@ export function reservaDispensaPortao(
   reserva: { state: string; cancellationState: string | null; territorySlug: string; environment: string } | null,
   territorySlug: string,
 ): boolean {
-  return !!reserva && reserva.state !== "CANCELLED" &&
-    !["SUBMITTED", "CONFIRMED"].includes(reserva.cancellationState ?? "") &&
+  return !!reserva && reservaViva(reserva) &&
     reserva.territorySlug === territorySlug && reserva.environment === process.env.ASAAS_ENV;
 }

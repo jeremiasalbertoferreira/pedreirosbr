@@ -60,7 +60,9 @@ profissional por cidade, convite quando a cidade atinge a demanda mínima e há 
       assinatura. Se continuar em aberto, cancelar à mão e avisar o profissional; a
       mensagem do WhatsApp já orienta a não pagar fatura em aberto.
 - [ ] Sandbox — ex-assinante com reserva cancelada mandando QUERO em cidade abaixo do
-      mínimo deve receber a resposta de "pedidos confirmados suficientes", sem cobrança.
+      mínimo deve receber a resposta de "pedidos confirmados suficientes", sem cobrança,
+      e voltar a `capturado` com o mesmo `createdAt`. Quem tem reserva viva em outra
+      cidade não muda de status e recebe a mensagem própria, sem promessa de fila.
 
 ## Variáveis para ligar no Coolify
 
@@ -99,8 +101,9 @@ Valores com `$` precisam de `is_literal: true` no Coolify.
 - **Mensalidades seguintes.** O sistema envia só o link da primeira. Sem
   `ASAAS_NOTIFICACOES_CLIENTE`, o assinante que paga por Pix ou boleto não é lembrado e
   tende a atrasar. Um modelo próprio de aviso de fatura exigiria aprovação na Meta.
-- **Retorno de quem cancelou.** Quem teve a assinatura ou a reserva cancelada não volta à
-  fila sozinho: o registro financeiro anterior bloqueia nova emissão até conciliação manual.
+- **Retorno de quem cancelou.** Barrado pelo portão, quem só tem reserva cancelada volta à
+  fila na mesma posição. Quando a cidade liberar e ele for convidado de novo, o registro
+  financeiro anterior ainda bloqueia nova emissão até conciliação manual.
 - **Texto do modelo `novo_lead`.** Diz "agora há pouco". Pedidos de dias anteriores levam a
   data no resumo ("pedido feito em 03/12"); convém ajustar o texto do modelo na Meta.
 - **Cidades sem fila.** O convite depende de haver profissional cadastrado na cidade do
