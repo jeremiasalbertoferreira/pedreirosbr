@@ -10,7 +10,9 @@ profissional por cidade, convite quando a cidade atinge a demanda mínima e há 
 2. A resposta ao cliente diz a situação real: há profissional ativo na cidade, ou ainda
    não há e o pedido fica disponível por 7 dias.
 3. Com `OWNER_ALERT_WHATSAPP` preenchido, o operador recebe um aviso de cada pedido
-   autorizado (modelo `novo_lead`, resumo iniciado por "[aviso ao operador]").
+   autorizado pelo modelo `aviso_operador`. O texto diz que é aviso ao operador, a
+   situação da cidade (sem cadastro, sem profissional ativo, ou com profissional ativo),
+   o resumo do pedido, o WhatsApp do cliente e que o cliente autorizou o compartilhamento.
 4. Com a cidade liberada no portão de demanda (mínimo de pedidos válidos na janela, ou
    liberação manual), pedido aguardando, cobrança ligada e alguém na fila, o primeiro da
    fila recebe o `convite_territorio` e tem 48 horas para responder.
