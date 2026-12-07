@@ -74,6 +74,7 @@ Não alterado nesta rodada, por depender de decisão do responsável ou de acess
 Doze calculadoras em `/calculadoras/<slug>`, definidas em `src/lib/quantidades/index.ts`: tijolos e blocos, concreto, pisos e azulejos, telhas, inclinação de telhado, escada, metros quadrados, drywall, areia/brita/terra, contrapiso, forro de PVC e cerca.
 
 - São contas geométricas, sem preço, sem fator por estado, sem rede e sem coleta de telefone.
+  Com a medição de origem ligada e só depois do aceite do visitante, o uso da calculadora é contado (nome da calculadora e página, nunca as medidas digitadas); ver `docs/MONETIZACAO.md`.
 - Todo número que depende de produto (telhas por m², consumo de cimento, densidade do rejunte, tamanho de rolo) é campo editável com um valor usual de partida. Nenhum é apresentado como norma.
 - Cada página publica a fórmula, um exemplo calculado no servidor e o que a conta não considera.
 - O botão "Enviar lista pelo WhatsApp" abre o WhatsApp do próprio visitante, sem número de destino, com a lista e o endereço da calculadora.

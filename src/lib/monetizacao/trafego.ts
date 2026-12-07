@@ -1,5 +1,6 @@
 /**
  * Medição de origem do tráfego e de cliques, SEM cookie e SEM identificador do visitante.
+ * `calculo` = uma calculadora foi usada (só o slug e a página, sem as medidas digitadas).
  * Guardamos só: tipo do evento, página (sem query), origem/meio/campanha (utm_*), domínio de quem
  * indicou (referrer), parceiro e item do link de afiliado. Não guardamos IP, user agent, telefone,
  * nem nada que ligue um evento ao outro. Só chega aqui depois do aceite do visitante (ver docs/MONETIZACAO.md).
@@ -7,7 +8,7 @@
 import { getOficioAtivo } from "../../oficios";
 import { QUANTIDADES } from "../quantidades";
 
-export const TIPOS_TRAFEGO = ["visita", "clique_afiliado", "anuncio_exibido"] as const;
+export const TIPOS_TRAFEGO = ["visita", "clique_afiliado", "anuncio_exibido", "calculo"] as const;
 export type TipoTrafego = (typeof TIPOS_TRAFEGO)[number];
 export const PARCEIROS = ["mercadolivre", "amazon"] as const;
 

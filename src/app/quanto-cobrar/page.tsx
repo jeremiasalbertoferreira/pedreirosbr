@@ -4,6 +4,7 @@ import { getOficioAtivo, SITE_URL } from "../../oficios";
 import { UFS } from "../../lib/data/ufs";
 import { CIDADES } from "../../lib/data/cidades";
 import { Calculadora } from "../../components/Calculadora";
+import { lerConfigMonetizacao } from "../../lib/monetizacao/config";
 
 const oficio = getOficioAtivo();
 
@@ -19,6 +20,7 @@ export const metadata: Metadata = {
  */
 export default function QuantoCobrarPage() {
   const servicos = oficio.servicos;
+  const { afiliados } = lerConfigMonetizacao();
 
   return (
     <div className="space-y-8 py-8 sm:py-10">
@@ -35,7 +37,7 @@ export default function QuantoCobrarPage() {
 
       <section>
         <h2 className="mb-4 text-2xl font-bold text-neutral-900">Calcule seu preço agora</h2>
-        <Calculadora servico={servicos[0]} ufs={UFS} cidades={CIDADES} />
+        <Calculadora servico={servicos[0]} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
         <div className="mt-4 flex flex-wrap gap-2">
           {servicos.slice(1).map((s) => (
             <Link key={s.slug} href={`/calculadoras/${s.slug}`} className="rounded-full border border-orange-200 bg-white px-4 py-2 text-sm hover:border-orange-400">

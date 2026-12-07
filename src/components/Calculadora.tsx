@@ -12,6 +12,7 @@ import { brlFmt } from "../lib/format";
 import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import { materiaisDoServico } from "../lib/monetizacao/materiais";
 import { MateriaisParaObra } from "./MateriaisParaObra";
+import { registrarTrafego } from "../lib/monetizacao/cliente";
 
 
 const inputCls =
@@ -64,6 +65,8 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
         meta: { areaEfetiva: r.areaEfetiva, totalMax: r.totalMax },
       }),
     }).catch(() => {});
+    // Medição de origem (só com aceite, sem as medidas digitadas): mostra em que página a calculadora é usada.
+    registrarTrafego({ tipo: "calculo", calculadora: servico.slug });
   }
 
   return (
@@ -137,6 +140,7 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
               <p className="text-xs text-ink-soft">{brlFmt(resultado.maoDeObraM2)}/m² × {resultado.areaEfetiva.toFixed(0)} m²</p>
             </div>
           </div>
+          {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDoServico(resultado)} afiliados={afiliados} calculadora={servico.slug} />}
           <details className="mt-4 rounded-xl bg-white p-4">
             <summary className="cursor-pointer text-sm font-semibold text-accent-dark">Ver lista de materiais ({resultado.materiais.length} itens)</summary>
             <ul className="mt-3 divide-y divide-ink/10 text-sm">
@@ -148,7 +152,6 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
               ))}
             </ul>
           </details>
-          {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDoServico(resultado)} afiliados={afiliados} calculadora={servico.slug} />}
           <p className="mt-4 text-sm leading-relaxed text-ink-soft">
             Estimativa preliminar, não cotação local. Confira medidas, preços e condições da obra com um profissional antes de comprar ou executar.
           </p>

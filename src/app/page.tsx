@@ -6,6 +6,7 @@ import { UFS } from "../lib/data/ufs";
 import { Calculadora } from "../components/Calculadora";
 import { JsonLd } from "../components/JsonLd";
 import { QUANTIDADES } from "../lib/quantidades";
+import { lerConfigMonetizacao } from "../lib/monetizacao/config";
 
 const oficio = getOficioAtivo();
 export const metadata: Metadata = { alternates: { canonical: SITE_URL } };
@@ -44,6 +45,7 @@ const ICONES: Record<string, React.ReactNode> = {
 
 export default function Home() {
   const destaque = oficio.servicos[0];
+  const { afiliados } = lerConfigMonetizacao();
   const capitais = CIDADES.filter((c) => c.populacao > 500000).slice(0, 18);
 
   return (
@@ -91,7 +93,7 @@ export default function Home() {
         </h2>
         <p className="mt-2 text-ink-soft">Informe as medidas para ver uma estimativa de materiais e mão de obra.</p>
         <div className="mt-6">
-          <Calculadora servico={destaque} ufs={UFS} cidades={CIDADES} />
+          <Calculadora servico={destaque} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
         </div>
       </section>
 

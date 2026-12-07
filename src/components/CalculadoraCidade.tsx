@@ -4,6 +4,7 @@ import { useState } from "react";
 import type { ServicoCalc } from "../oficios/types";
 import type { UFData } from "../lib/data/ufs";
 import type { CidadeData } from "../lib/data/cidades";
+import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import { Calculadora } from "./Calculadora";
 
 interface Props {
@@ -12,13 +13,15 @@ interface Props {
   /** só as cidades do estado: a calculadora desta página já nasce na cidade visitada */
   cidadesDaUF: CidadeData[];
   cidade: string;
+  /** links de afiliado (vazio/ausente = bloco não aparece) */
+  afiliados?: ConfigMonetizacao["afiliados"];
 }
 
 /**
  * Calculadora dentro da página de cidade. Quem chegou buscando "pedreiro em <cidade>"
  * calcula ali mesmo, com a cidade já escolhida, e o pedido por WhatsApp sai encaminhável.
  */
-export function CalculadoraCidade({ servicos, uf, cidadesDaUF, cidade }: Props) {
+export function CalculadoraCidade({ servicos, uf, cidadesDaUF, cidade, afiliados }: Props) {
   const [slug, setSlug] = useState(servicos[0].slug);
   const servico = servicos.find((s) => s.slug === slug) ?? servicos[0];
   return (
@@ -34,7 +37,7 @@ export function CalculadoraCidade({ servicos, uf, cidadesDaUF, cidade }: Props) 
         ))}
       </div>
       {/* key: trocar de serviço recomeça o formulário com os campos e padrões do novo serviço */}
-      <Calculadora key={servico.slug} servico={servico} ufs={[uf]} cidades={cidadesDaUF} ufInicial={uf.uf} cidadeInicial={cidade} />
+      <Calculadora key={servico.slug} servico={servico} ufs={[uf]} cidades={cidadesDaUF} ufInicial={uf.uf} cidadeInicial={cidade} afiliados={afiliados} />
     </div>
   );
 }

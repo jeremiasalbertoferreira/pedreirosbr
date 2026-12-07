@@ -178,7 +178,7 @@ test('materiais saem do resultado de cada calculadora: termos claros, sem preço
   const res = calcularServico(reboco, { area: 40, acabamento: 'liso' }, getUF('SP'));
   const m = materiaisDoServico(res);
   assert.ok(m.length >= 3 && m.length <= 5);
-  assert.ok(m.some(x => x.termo === 'cimento cp-ii 50kg'));
+  assert.ok(m.some(x => x.termo === 'cimento CP II 50kg'));
 });
 
 test('medição: o servidor só aceita campos conhecidos, em formato conhecido, e não guarda IP nem identificador', () => {
@@ -300,4 +300,200 @@ test('textos legais: privacidade, cookies e termos citam AdSense, afiliados e me
   assert.match(ck, /pbr_consentimento/); assert.match(ck, /Google AdSense/); assert.match(ck, /Mercado Livre e Amazon/); assert.match(ck, /Hoje não há anúncios nem medição ativos/);
   assert.match(render(React.createElement(require('../src/app/termos/page.tsx').default)), /links de afiliados/);
   assert.match(fs.readFileSync(path.join(ROOT, 'src/app/layout.tsx'), 'utf8'), /politica-de-cookies/);
+});
+
+/* ---------- PB-12: otimização dos links de afiliado ---------- */
+
+/** Percorre a árvore de elementos React (sem renderizar) e devolve os elementos de um componente. */
+function achar(no, nome, saida = []) {
+  if (Array.isArray(no)) { no.forEach(n => achar(n, nome, saida)); return saida; }
+  if (!no || typeof no !== 'object' || !no.props) return saida;
+  if (typeof no.type === 'function' && no.type.name === nome) saida.push(no);
+  achar(no.props.children, nome, saida);
+  return saida;
+}
+
+test('afiliados chegam à home, às páginas de cidade e ao /quanto-cobrar, como em /calculadoras/[slug]', async () => {
+  const paginas = {
+    home: async () => require('../src/app/page.tsx').default(),
+    quanto: async () => require('../src/app/quanto-cobrar/page.tsx').default(),
+    calculadora: async () => require('../src/app/calculadoras/[slug]/page.tsx').default({ params: Promise.resolve({ slug: 'reboco' }) }),
+  };
+  const { CIDADES } = require('../src/lib/data/cidades.ts');
+  const cidade = require('../src/app/pedreiro-em/[cidade]/page.tsx');
+  paginas.cidade = async () => cidade.default({ params: Promise.resolve({ cidade: CIDADES[0].slug }) });
+  // Ligado: toda página que tem calculadora de serviço entrega `afiliados` ativo a ela.
+  await comEnv(LIGADO, async () => {
+    for (const [nome, f] of Object.entries(paginas)) {
+      const arvore = await f();
+      const alvo = nome === 'cidade' ? achar(arvore, 'CalculadoraCidade') : achar(arvore, 'Calculadora');
+      assert.ok(alvo.length >= 1, `${nome}: calculadora não encontrada`);
+      for (const el of alvo) {
+        assert.equal(el.props.afiliados?.ativo, true, nome);
+        assert.deepEqual(el.props.afiliados.mercadoLivre, { tool: '12345678', word: 'pedreirosbr' }, nome);
+      }
+    }
+  });
+  // Desligado: o prop existe, mas inativo, e o bloco não nasce.
+  await comEnv({}, async () => {
+    for (const [nome, f] of Object.entries(paginas)) {
+      const arvore = await f();
+      const alvo = nome === 'cidade' ? achar(arvore, 'CalculadoraCidade') : achar(arvore, 'Calculadora');
+      for (const el of alvo) assert.equal(el.props.afiliados?.ativo, false, nome);
+    }
+  });
+  // A calculadora da cidade repassa `afiliados` à calculadora de serviço.
+  const fonte = fs.readFileSync(path.join(ROOT, 'src/components/CalculadoraCidade.tsx'), 'utf8');
+  assert.match(fonte, /<Calculadora [^>]*afiliados=\{afiliados\}/);
+});
+
+test('etiqueta (matt_word) por calculadora: padrão é a da configuração, e a etiqueta própria só vale se for válida', () => {
+  const ml = { tool: '12345678', word: 'pedreirosbr' };
+  assert.deepEqual(afil.ETIQUETA_POR_CALCULADORA, {}); // hoje todo link usa a etiqueta da env
+  const url = (calc, mapa) => afil.linkMercadoLivre('cimento CP II 50kg', ml, calc, mapa);
+  assert.equal(url('reboco'), 'https://lista.mercadolivre.com.br/cimento-cp-ii-50kg?matt_tool=12345678&matt_word=pedreirosbr');
+  assert.equal(url(undefined), url('reboco'));
+  assert.match(url('reboco', { reboco: 'pbr-reboco' }), /matt_word=pbr-reboco$/);
+  assert.match(url('muro', { reboco: 'pbr-reboco' }), /matt_word=pedreirosbr$/); // outra calculadora: padrão
+  assert.match(url('reboco', { reboco: 'tem espaço&x=1' }), /matt_word=pedreirosbr$/); // inválida: ignorada
+  assert.equal(afil.etiquetaMercadoLivre('reboco', ml, { reboco: 'ok_1' }), 'ok_1');
+});
+
+test('bloco de materiais: botão claro por item, alvo de toque de 44 px, aviso junto, rel e nova aba preservados', () => {
+  const { MateriaisParaObra } = require('../src/components/MateriaisParaObra.tsx');
+  const ml = { tool: '12345678', word: 'pedreirosbr' };
+  const materiais = [
+    { rotulo: 'Cimento CP II (saco de 50 kg)', curto: 'cimento', termo: 'cimento CP II 50kg', quantidade: '7 sacos de 50 kg' },
+    { rotulo: 'Rejunte', termo: 'rejunte' },
+  ];
+  const html = render(React.createElement(MateriaisParaObra, { materiais, afiliados: { mercadoLivre: ml, amazon: null, ativo: true }, calculadora: 'concreto' }));
+  assert.match(html, /Ver cimento no Mercado Livre/);
+  assert.match(html, /Ver rejunte no Mercado Livre/); // sem `curto`: usa o rótulo em minúsculas
+  assert.doesNotMatch(html, /Buscar no Mercado Livre/);
+  assert.ok(html.indexOf('Links de afiliado') < html.indexOf('<ul'), 'o aviso vem antes da lista de links');
+  const links = html.match(/<a [^>]*>/g);
+  assert.equal(links.length, 2);
+  for (const a of links) {
+    assert.match(a, /min-h-11/);
+    assert.match(a, /rel="sponsored nofollow noopener noreferrer"/);
+    assert.match(a, /target="_blank"/);
+    assert.match(a, /matt_tool=12345678&amp;matt_word=pedreirosbr/);
+  }
+  assert.match(html, /abre em nova aba/);
+});
+
+test('o bloco aparece logo abaixo do resultado, antes da lista longa e do pedido por WhatsApp', () => {
+  const serv = fs.readFileSync(path.join(ROOT, 'src/components/Calculadora.tsx'), 'utf8');
+  assert.ok(serv.indexOf('<MateriaisParaObra') < serv.indexOf('Ver lista de materiais'));
+  assert.ok(serv.indexOf('<MateriaisParaObra') < serv.indexOf('<WhatsappCapture'));
+  const qtd = fs.readFileSync(path.join(ROOT, 'src/components/CalculadoraQuantidade.tsx'), 'utf8');
+  assert.ok(qtd.indexOf('<MateriaisParaObra') < qtd.indexOf('Peça cotação desta lista'));
+});
+
+test('termos de busca: nada vago nem impossível de comprar, embalagens de venda e cimento com quantidade', () => {
+  const { materiaisDaQuantidade, materiaisDoServico, numeroDoTexto } = require('../src/lib/monetizacao/materiais.ts');
+  const { calcularServico } = require('../src/lib/calc/servico.ts');
+  const { getUF } = require('../src/lib/data/ufs.ts');
+  assert.equal(numeroDoTexto('1.234,5 m³'), 1234.5);
+  assert.equal(numeroDoTexto('0,3 m³'), 0.3);
+  assert.equal(numeroDoTexto('sem número'), 0);
+  const servicos = getOficioAtivo().servicos;
+  const valoresDe = (s) => Object.fromEntries(s.campos.map(c => [c.id, c.padrao ?? (c.tipo === 'numero' ? 10 : '')]));
+  const por = {};
+  for (const s of servicos) {
+    const m = materiaisDoServico(calcularServico(s, valoresDe(s), getUF('SP')));
+    por[s.slug] = m;
+    assert.ok(m.length >= 3 && m.length <= 6, s.slug);
+    assert.equal(new Set(m.map(x => x.termo)).size, m.length, `${s.slug}: termos repetidos (chave do React)`);
+    for (const x of m) {
+      assert.doesNotMatch(x.termo, /[/(]|cinta|colunas|piso \+ parede|\baditivo\b/i, `${s.slug}: ${x.termo}`);
+      assert.ok(x.termo.length >= 4 && x.termo.length <= 80, x.termo);
+      assert.ok(x.curto && x.rotulo, `${s.slug}: ${x.termo} sem nome curto`);
+      assert.doesNotMatch(x.termo + x.rotulo + (x.quantidade ?? ''), /R\$|NaN|undefined|Infinity/);
+    }
+  }
+  const termos = (slug) => por[slug].map(x => x.termo);
+  // Muro: o concreto usinado sai; entram cimento (somado), vergalhão e brita ensacada.
+  assert.ok(termos('muro').includes('vergalhão 8mm 12m'));
+  assert.ok(termos('muro').includes('brita 1 20kg'));
+  assert.match(por.muro.find(x => x.termo === 'cimento CP II 50kg').quantidade, /sacos de 50 kg \(assentamento e concreto/);
+  // Areia em saco de 20 kg, com a conta à mostra.
+  assert.match(por.reboco.find(x => x.termo === 'areia média lavada 20kg').quantidade, /m³ ≈ [\d.]+ sacos? de 20 kg \(estimativa, 1,5 t\/m³\)/);
+  assert.ok(termos('reboco').includes('impermeabilizante para argamassa'));
+  assert.ok(termos('banheiro').includes('piso porcelanato banheiro'));
+  assert.ok(termos('banheiro').includes('revestimento parede banheiro azulejo'));
+  assert.ok(termos('banheiro').includes('argamassa colante AC-II 20kg') || termos('banheiro').includes('argamassa colante ac-ii 20kg'));
+  assert.ok(termos('pintura').includes('tinta acrílica 18l'));
+  assert.ok(termos('pintura').includes('massa corrida 25kg'));
+  // Cimento: quantidade onde faltava (tijolos, contrapiso), sempre rotulada como estimativa.
+  const tijolos = getQuantidade('tijolos-e-blocos');
+  const cimTij = materiaisDaQuantidade('tijolos-e-blocos', padroes(tijolos), tijolos.calcular(padroes(tijolos))).find(x => x.termo === 'cimento CP II 50kg');
+  assert.match(cimTij.quantidade, /^≈ \d+ sacos? de 50 kg \(estimativa com 350 kg de cimento por m³/);
+  const contra = getQuantidade('contrapiso');
+  const cimCon = materiaisDaQuantidade('contrapiso', padroes(contra), contra.calcular(padroes(contra))).find(x => x.termo === 'cimento CP II 50kg');
+  assert.match(cimCon.quantidade, /^≈ \d+ sacos? de 50 kg \(estimativa/);
+  // 20 m² × 3 cm × 1,05 = 0,63 m³ × 350 kg ÷ 50 kg = 4,41 → 5 sacos
+  assert.match(cimCon.quantidade, /^≈ 5 sacos de 50 kg/);
+  // Areia/brita a granel: saco de 20 kg. 5 × 4 m × 5 cm × 1,10 = 1,1 m³ × 1.500 kg ÷ 20 = 82,5 → 83 sacos
+  const ab = getQuantidade('areia-brita-e-terra');
+  const areia = materiaisDaQuantidade('areia-brita-e-terra', padroes(ab), ab.calcular(padroes(ab)))[0];
+  assert.equal(areia.termo, 'areia média lavada 20kg');
+  assert.match(areia.quantidade, /≈ 83 sacos de 20 kg/);
+  const brita = materiaisDaQuantidade('areia-brita-e-terra', { ...padroes(ab), material: 'brita' }, ab.calcular({ ...padroes(ab), material: 'brita' }))[0];
+  assert.equal(brita.termo, 'brita 1 20kg');
+  assert.deepEqual(materiaisDaQuantidade('areia-brita-e-terra', { ...padroes(ab), material: 'terra' }, ab.calcular({ ...padroes(ab), material: 'terra' })), []);
+  // Telhas: o termo segue as telhas por m² da calculadora (valores de catálogo citados na própria página).
+  const th = getQuantidade('telhas');
+  const tel = (porM2) => materiaisDaQuantidade('telhas', { ...padroes(th), porM2 }, th.calcular({ ...padroes(th), porM2 }))[0].termo;
+  assert.equal(tel(16), 'telha cerâmica romana');
+  assert.equal(tel(12), 'telha americana');
+  assert.equal(tel(26), 'telha colonial');
+  assert.equal(tel(20), 'telha');
+  // Toda calculadora de quantidade: termos únicos, nome curto e nenhum termo repetido.
+  for (const calc of QUANTIDADES) {
+    const v = padroes(calc);
+    const m = materiaisDaQuantidade(calc.slug, v, calc.calcular(v));
+    assert.equal(new Set(m.map(x => x.termo)).size, m.length, calc.slug);
+    for (const x of m) assert.ok(x.curto, `${calc.slug}: ${x.termo} sem nome curto`);
+  }
+});
+
+test('medição: `calculo` entra no mesmo canal com aceite; só slug e página, sem medidas; clique leva página e calculadora', async () => {
+  const { sanitizarEventoTrafego, TIPOS_TRAFEGO } = require('../src/lib/monetizacao/trafego.ts');
+  assert.ok(TIPOS_TRAFEGO.includes('calculo'));
+  const calc = sanitizarEventoTrafego({ tipo: 'calculo', pagina: '/calculadoras/concreto', calculadora: 'concreto', parceiro: 'mercadolivre', item: 'x', meta: { largura: 4 }, comprimento: 5 });
+  assert.deepEqual(calc, { tipo: 'calculo', pagina: '/calculadoras/concreto', origem: null, meio: null, campanha: null, referrerHost: null, parceiro: null, item: null, calculadora: 'concreto' });
+  assert.equal(sanitizarEventoTrafego({ tipo: 'calculo', pagina: '/pedreiro-em/curitiba-pr', calculadora: 'reboco' }).calculadora, 'reboco');
+  assert.equal(sanitizarEventoTrafego({ tipo: 'calculo', pagina: '/', calculadora: 'nao-existe' }).calculadora, null);
+  const clique = sanitizarEventoTrafego({ tipo: 'clique_afiliado', pagina: '/pedreiro-em/curitiba-pr', parceiro: 'mercadolivre', item: 'cimento cp ii 50kg', calculadora: 'reboco' });
+  assert.equal(clique.pagina, '/pedreiro-em/curitiba-pr');
+  assert.equal(clique.calculadora, 'reboco');
+  // Navegador: sem aceite nada sai; com aceite, o corpo leva tipo, página e calculadora (e nada mais).
+  const { registrarTrafego } = require('../src/lib/monetizacao/cliente.ts');
+  const { VERSAO_CONSENTIMENTO, CHAVE_CONSENTIMENTO } = require('../src/lib/monetizacao/consentimento.ts');
+  const guardado = {};
+  const antes = { window: global.window, fetch: global.fetch };
+  const chamadas = [];
+  global.window = { location: { pathname: '/quanto-cobrar' }, localStorage: { getItem: k => guardado[k] ?? null, setItem: (k, v) => { guardado[k] = v; } }, dispatchEvent() {} };
+  global.fetch = (url, init) => { chamadas.push({ url, body: JSON.parse(init.body) }); return Promise.resolve({}); };
+  try {
+    registrarTrafego({ tipo: 'calculo', calculadora: 'reboco' });
+    assert.equal(chamadas.length, 0, 'sem aceite não envia');
+    guardado[CHAVE_CONSENTIMENTO] = JSON.stringify({ v: VERSAO_CONSENTIMENTO, ts: Date.now(), medicao: true, publicidade: false, oferecidas: ['medicao'] });
+    registrarTrafego({ tipo: 'calculo', calculadora: 'reboco' });
+    registrarTrafego({ tipo: 'clique_afiliado', parceiro: 'mercadolivre', item: 'cimento cp ii 50kg', calculadora: 'reboco' });
+    assert.equal(chamadas.length, 2);
+    assert.equal(chamadas[0].url, '/api/monetizacao/evento');
+    assert.deepEqual(chamadas[0].body, { tipo: 'calculo', calculadora: 'reboco', pagina: '/quanto-cobrar' });
+    assert.deepEqual(chamadas[1].body, { tipo: 'clique_afiliado', parceiro: 'mercadolivre', item: 'cimento cp ii 50kg', calculadora: 'reboco', pagina: '/quanto-cobrar' });
+  } finally { global.window = antes.window; global.fetch = antes.fetch; if (antes.window === undefined) delete global.window; }
+  // As duas calculadoras disparam `calculo` ao calcular, e o evento passa pelo mesmo canal (aceite + flag).
+  for (const f of ['Calculadora', 'CalculadoraQuantidade']) {
+    assert.match(fs.readFileSync(path.join(ROOT, `src/components/${f}.tsx`), 'utf8'), /registrarTrafego\(\{ tipo: "calculo", calculadora: /, f);
+  }
+  await comEnv({}, async () => {
+    const { POST } = require('../src/app/api/monetizacao/evento/route.ts');
+    const r = await POST({ headers: new Headers(), json: async () => ({ tipo: 'calculo', pagina: '/', calculadora: 'reboco' }), text: async () => '{}' });
+    assert.equal(r.status, 204); // flag desligada: nada é gravado
+  });
 });

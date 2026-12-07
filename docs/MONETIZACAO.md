@@ -21,8 +21,12 @@ Valores inválidos são ignorados (o recurso fica desligado), nunca quebram a p�
 
 - **Anúncio (`AdSlot`)**: só aparece em calculadoras, depois dos blocos de texto, longe do formulário e do resultado (o botão "Calcular" e o resultado ficam no topo; o anúncio vem depois de "Como a conta é feita"/"Exemplo" e depois das perguntas frequentes). Nunca na home, nas páginas de cidade, em formulários nem em páginas noindex. O espaço é reservado (altura mínima) só depois do aceite, e antes de o anúncio chegar, para não haver salto de layout. Sem aceite de publicidade, nada é renderizado nem carregado.
 - **Banner de consentimento (LGPD)**: aparece só se anúncio ou medição estiverem ligados. "Recusar opcionais" é tão visível quanto "Aceitar tudo". Escolha guardada no navegador por 180 dias; o rodapé tem "Preferências de cookies" para mudar. Retirar o aceite de publicidade recarrega a página.
-- **Afiliados**: após calcular, o bloco "Materiais para esta obra" lista os materiais da própria conta, com links de **busca** no Mercado Livre e na Amazon (`rel="sponsored nofollow noopener noreferrer"`), e o aviso de afiliado no próprio bloco. Sem tag configurada, o bloco não existe.
-- **Medição**: três eventos (`visita` uma vez por sessão com utm/referrer, `clique_afiliado`, `anuncio_exibido`), gravados em `EventoTrafego` (migration 0011, aditiva). Sem cookie, sem IP, sem identificador, só depois do aceite de medição, com limite por origem. Apagados após 13 meses pelo job interno.
+- **Afiliados**: após calcular, o bloco "Materiais para esta obra" lista os materiais da própria conta, com links de **busca** no Mercado Livre e na Amazon (`rel="sponsored nofollow noopener noreferrer"`, nova aba), e o aviso de afiliado no próprio bloco. Sem tag configurada, o bloco não existe.
+  - **Onde aparece**: em todas as calculadoras de serviço (home, `/calculadoras/<slug>`, páginas de cidade `/pedreiro-em/*` e `/quanto-cobrar`) e nas de quantidade. A configuração é lida no build por `lerConfigMonetizacao()` em cada página e passada como `afiliados` à calculadora.
+  - **Posição e botões**: o bloco vem logo abaixo do resultado (acima da lista longa de materiais e do pedido por WhatsApp). Cada item tem um botão de 44 px de altura: "Ver cimento no Mercado Livre" (o nome curto vem de `curto` em `MaterialBusca`).
+  - **Termos de busca** (`src/lib/monetizacao/materiais.ts`): só o que se compra em loja online, em embalagem de venda. Cimento em saco de 50 kg, areia e brita em saco de 20 kg, vergalhão em barra de 12 m, tinta em lata de 18 L. Concreto usinado não vai para a busca: no muro, o cimento do concreto da cinta e das colunas é somado ao cimento do assentamento. As conversões para embalagem são **estimativas** e aparecem escritas no texto: areia 1,5 t/m³ e brita 1,45 t/m³ (as mesmas massas da calculadora de areia, brita e terra) e 350 kg de cimento por m³ de argamassa (o valor usual de partida da calculadora de concreto). Quando mudar um desses valores, mude a constante em `materiais.ts` e o texto da calculadora correspondente.
+  - **Etiqueta por calculadora (preparado, desligado)**: hoje todo link usa `AFILIADO_ML_MATT_WORD`. `ETIQUETA_POR_CALCULADORA` em `src/lib/monetizacao/afiliados.ts` está vazio; para medir uma calculadora à parte no painel do Mercado Livre, crie a etiqueta no painel e acrescente `{ reboco: "etiqueta-criada" }` ali. Etiqueta fora do formato `[A-Za-z0-9_-]{1,60}` é ignorada e o link volta à da env. Não confirmei no painel se o `matt_word` precisa existir como etiqueta antes de ser usado.
+- **Medição**: quatro eventos (`visita` uma vez por sessão com utm/referrer, `calculo`, `clique_afiliado`, `anuncio_exibido`), gravados em `EventoTrafego` (migration 0011, aditiva). `calculo` é "uma calculadora foi usada" (serviço ou quantidade): leva só a página e o nome da calculadora, nunca as medidas digitadas, e passa pelo mesmo canal com aceite e flag (a contagem `calculo` de `TerritoryEvent`, das calculadoras de serviço, continua separada e sem aceite). `clique_afiliado` leva parceiro, item (termo buscado), página e calculadora. Sem cookie, sem IP, sem identificador, só depois do aceite de medição, com limite por origem. Apagados após 13 meses pelo job interno.
 - **Cliques em anúncio**: o Google não deixa o site ver cliques dentro do anúncio. Cliques e receita ficam no relatório do AdSense; aqui medimos só "anúncio exibido".
 
 ## Como ler a medição (SQL, somente leitura)
@@ -36,6 +40,14 @@ GROUP BY 1 ORDER BY 2 DESC;
 -- Cliques em afiliado por parceiro e calculadora
 SELECT parceiro, calculadora, count(*) FROM "EventoTrafego"
 WHERE tipo = 'clique_afiliado' AND "createdAt" > now() - interval '30 days' GROUP BY 1, 2 ORDER BY 3 DESC;
+```
+
+```sql
+-- Funil por página: cálculos e cliques em afiliado (só quem aceitou). Mostra em qual tipo de página o bloco rende.
+SELECT pagina, count(*) FILTER (WHERE tipo = 'calculo') AS calculos,
+       count(*) FILTER (WHERE tipo = 'clique_afiliado') AS cliques
+FROM "EventoTrafego" WHERE tipo IN ('calculo', 'clique_afiliado') AND "createdAt" > now() - interval '30 days'
+GROUP BY 1 ORDER BY 2 DESC;
 ```
 
 Como só conta quem aceitou, os números são uma **amostra** (não o total de visitas). Para o total, use o Search Console e os relatórios do AdSense/afiliados.
