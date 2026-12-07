@@ -52,7 +52,7 @@ export function ConsentimentoCookies({ medicao, publicidade }: Props) {
           Usamos o armazenamento essencial para o site funcionar. Com a sua permissão, também usamos
           {publicidade ? " anúncios do Google AdSense (que gravam cookies do Google)" : ""}
           {publicidade && medicao ? " e " : ""}
-          {medicao ? " uma medição simples, sem cookie, de onde vêm as visitas e de quais links de lojas são clicados" : ""}.
+          {medicao ? " uma medição simples, sem cookie, de onde vêm as visitas, de quais calculadoras são usadas e de quais links de lojas são clicados" : ""}.
           Você pode recusar e continuar usando todas as calculadoras. Detalhes na{" "}
           <Link href="/politica-de-cookies" className="underline">política de cookies</Link> e na{" "}
           <Link href="/politica-de-privacidade" className="underline">política de privacidade</Link>.

@@ -8,6 +8,7 @@ import { calcReboco, calcMuro, calcPintura } from "../../../lib/calc/engines";
 import { brlFmt } from "../../../lib/format";
 import { JsonLd } from "../../../components/JsonLd";
 import { CalculadoraCidade } from "../../../components/CalculadoraCidade";
+import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
 import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
 
@@ -55,6 +56,7 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
 
   const { uf, reboco, muro, pintura, diariaMin, diariaMax } = referencias(c);
   const cidadesDaUF = cidadesPorUF(c.uf);
+  const { afiliados } = lerConfigMonetizacao();
   const vizinhas = cidadesDaUF.filter((x) => x.slug !== c.slug).slice(0, 8);
   // Dado próprio da cidade (população IBGE da base): posição no estado e as cidades de porte mais próximo.
   const porPopulacao = [...cidadesDaUF].sort((a, b) => b.populacao - a.populacao);
@@ -136,7 +138,7 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
           no WhatsApp e autorize o contato do {oficio.nome.toLowerCase()} ativo em {c.nome} no PedreirosBR. Se ainda não houver um, você é avisado na hora e o pedido fica disponível por 7 dias.
         </p>
         <div className="mt-5">
-          <CalculadoraCidade servicos={oficio.servicos} uf={uf} cidadesDaUF={cidadesDaUF} cidade={c.slug} />
+          <CalculadoraCidade servicos={oficio.servicos} uf={uf} cidadesDaUF={cidadesDaUF} cidade={c.slug} afiliados={afiliados} />
         </div>
       </section>
 
