@@ -31,7 +31,7 @@ export default function Cookies() {
       </table></div>
 
       <h2 className="text-xl font-semibold text-ink">Medição de origem e cliques (só com aceite)</h2>
-      <p>Registramos, sem cookie e sem gravar IP, a página vista, a origem da visita (parâmetros utm e domínio de quem indicou) e os cliques em links de lojas e anúncios exibidos. Não há identificador do visitante: não conseguimos ligar um registro a outro nem a você. Guardamos por até 13 meses.</p>
+      <p>Registramos, sem cookie e sem gravar IP, a página vista, a origem da visita (parâmetros utm e domínio de quem indicou), qual calculadora foi usada (só o nome da calculadora, nunca as medidas digitadas) e os cliques em links de lojas e anúncios exibidos. Não há identificador do visitante: não conseguimos ligar um registro a outro nem a você. Guardamos por até 13 meses.</p>
       <div className="overflow-x-auto"><table className="w-full text-left text-sm">
         <thead className="text-ink"><tr><th className="py-2 pr-4">Nome</th><th className="py-2 pr-4">Para que serve</th><th className="py-2">Duração</th></tr></thead>
         <tbody className="divide-y divide-ink/10">
