@@ -5,6 +5,7 @@ import { campoVisivel, getQuantidade, padroes, validar, type ResultadoQ, type Va
 import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import { materiaisDaQuantidade } from "../lib/monetizacao/materiais";
 import { MateriaisParaObra } from "./MateriaisParaObra";
+import { registrarTrafego } from "../lib/monetizacao/cliente";
 
 const inputCls =
   "mt-1.5 w-full rounded-xl border border-ink/15 bg-paper px-4 py-2.5 text-ink outline-none transition focus:border-accent focus:ring-2 focus:ring-accent/20";
@@ -31,6 +32,8 @@ export function CalculadoraQuantidade({ slug, siteUrl, afiliados }: { slug: stri
     if (problema) { setErro(problema); setResultado(null); return; }
     setErro("");
     setResultado(calc.calcular(valores));
+    // Medição de origem (só com aceite): só o slug e a página, nunca as medidas digitadas.
+    registrarTrafego({ tipo: "calculo", calculadora: slug });
   }
 
   // A lista sai do WhatsApp da própria pessoa, para quem ela escolher (loja ou pedreiro).
@@ -82,6 +85,7 @@ export function CalculadoraQuantidade({ slug, siteUrl, afiliados }: { slug: stri
               </div>
             ))}
           </dl>
+          {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDaQuantidade(slug, valores, resultado)} afiliados={afiliados} calculadora={slug} />}
           <div className="mt-5 rounded-2xl bg-ink p-5 text-paper sm:p-6">
             <p className="font-display text-lg font-bold">Peça cotação desta lista</p>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-paper/90">
@@ -96,7 +100,6 @@ export function CalculadoraQuantidade({ slug, siteUrl, afiliados }: { slug: stri
             </a>
             <p className="mt-3 text-xs text-paper/80">Abre o seu WhatsApp para você escolher a loja ou o profissional. Não coletamos seu número nesta página.</p>
           </div>
-          {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDaQuantidade(slug, valores, resultado)} afiliados={afiliados} calculadora={slug} />}
           <p className="mt-4 text-sm leading-relaxed text-ink-soft">
             Conta de quantidade, não orçamento. Confira as medidas no local e as especificações do produto antes de comprar.
           </p>
