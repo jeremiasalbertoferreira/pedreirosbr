@@ -42,7 +42,7 @@ Como só conta quem aceitou, os números são uma **amostra** (não o total de v
 
 ## Passo a passo para ligar (nenhum item é feito por este PR)
 
-1. **Search Console**: conferir quais cidades têm clique/impressão e decidir o modo de `SEO_NOINDEX_CIDADES` (ver `docs/OPERACAO.md`). Fazer isso **antes** de pedir o AdSense.
+1. **Search Console / noindex**: a leitura de 6/12/2026 e a recomendação (`lista` + as duas listas) estão na seção abaixo e em `docs/OPERACAO.md`. Só ligar no Coolify depois de revisar; o código continua em `off`. Fazer isso **antes** de pedir o AdSense.
 2. **AdSense**: cadastrar o site, pegar o `ca-pub-…`, criar um bloco de anúncio responsivo e pegar o ID. Preencher `NEXT_PUBLIC_ADSENSE_CLIENT` primeiro (gera `/ads.txt` e a meta de verificação), pedir a revisão, e só depois de aprovado preencher `NEXT_PUBLIC_ADSENSE_SLOT` e `ADSENSE_ENABLED=true`.
 3. **Afiliados**: cadastro no programa de afiliados do Mercado Livre e no Programa de Associados da Amazon (exigem cadastro em nome do titular; a Amazon pode exigir vendas qualificadas nos primeiros 180 dias para manter a conta). Preencher as variáveis.
 4. **Medição**: `MEDICAO_ORIGEM_ENABLED=true` junto com a ativação dos anúncios ou dos afiliados.
@@ -66,3 +66,41 @@ Para desligar tudo: esvaziar as variáveis e redeploy. Nada no banco precisa ser
 - **Amazon**: a busca com `tag=` é aceita pelo programa. A Amazon exige o aviso de associado perto dos links (já incluído).
 - **Consentimento**: banner próprio, sem plataforma de gestão certificada (CMP). Para o público do Brasil e anúncios, isso é o que a LGPD pede; se o site passar a receber tráfego da União Europeia, do Reino Unido ou da Suíça, o Google exige uma CMP certificada para anúncios personalizados.
 - **Dados**: a medição é amostra (só quem aceitou) e não é auditável como analytics completo.
+
+## Recomendação de noindex (leitura do Search Console em 6/12/2026)
+
+Propriedade: prefixo de URL `https://pedreirosbr.com.br/`, conta `jeremiasalbertoferreira@gmail.com` (dono). Período **finalizado**: 6/9/2026 a 3/12/2026 (o Google atrasa 2 a 3 dias). Horários abaixo no horário de Brasília.
+
+### O que o Search Console mostrou
+
+Totais da propriedade: **1.594 cliques**, **130.677 impressões**, CTR **1,22%**, posição média **5,91**.
+
+Por tipo de página (filtro por URL; a soma dos cliques dá 1.595, 1 a mais que o total da propriedade, diferença normal da agregação do Google):
+
+| Tipo | Cliques | Impressões | CTR | Posição |
+|---|---:|---:|---:|---:|
+| Cidades (`/pedreiro-em/`) | 1.545 | 107.525 | 1,44% | 5,31 |
+| Calculadoras (`/calculadoras`) | 36 | 23.387 | 0,15% | 8,68 |
+| Home | 7 | 257 | 2,72% | 8,99 |
+| Guias (orçamento, para-pedreiros, contato, quanto-cobrar, metodologia, exclusão, termos) | 7 | 204 | 3,43% | 9,85 |
+
+As páginas de cidade concentram **97% dos cliques**. Das 851 cidades do site, 818 tiveram impressão na URL canônica, 455 tiveram pelo menos 1 clique (1.545 cliques no total) e 33 não apareceram no período. Houve também 1 impressão numa URL com typo (`/pedreiro-en/senador-canedo-go`), fora do site.
+
+O tráfego cresceu no fim do período: em setembro, 11,8 cliques/dia; em outubro, 11,6; em novembro, 24,9; nos 3 dias finalizados de dezembro, 64 cliques/dia e cerca de 5.400 impressões/dia. A leitura antiga de agosto (17% das URLs do sitemap indexadas, 1 clique em 14 dias) está superada.
+
+Sitemap `https://pedreirosbr.com.br/sitemap.xml`: enviado em 19/11/2026 às 23:50, última leitura em 30/11/2026 às 4:09, 0 erros, 0 avisos, 878 URLs enviadas. O campo "indexadas" da API veio 0, mas isso não confere com a inspeção nem com as impressões — tratar como dado inválido.
+
+Inspeção de URL (amostra): **15 de 16 páginas de cidade** e **as 5 calculadoras** (muro, reboco, areia-brita-e-terra, tijolos-e-blocos, concreto) estavam "Enviada e indexada", com canonical igual ao que o site declara. A exceção foi `/pedreiro-em/barra-mansa-rj` (uma das 33 cidades sem impressão): "Detectada, mas não indexada no momento".
+
+Calculadoras têm impressão (consultas longas de quantidade, muitas em posição ruim) e pouco clique. O CTR baixo não é motivo para noindex delas.
+
+### Valor recomendado (ainda não ligar)
+
+- `SEO_NOINDEX_CIDADES=lista` — é o modo que funciona hoje, porque `sem-conteudo` precisa de `DATABASE_URL` no **build**, e o banco só está no runtime; nesse caso o fail-safe deixa tudo indexado. Ver `docs/OPERACAO.md`.
+- `SEO_INDEX_CIDADES_SEMPRE`: as **495** cidades com ≥ 1 clique ou ≥ 50 impressões no período. Lista em `docs/seo-index-cidades-sempre.txt`. Protege **1.545 cliques** e **103.407 impressões** (96% das impressões de cidade). Inclui 40 cidades ainda sem clique, mas com 50 impressões ou mais (3.559 impressões no total; ex.: Itapetininga, Boa Vista, Toledo, Santo André).
+- `SEO_NOINDEX_CIDADES_LISTA`: as **356** cidades restantes (0 clique e < 50 impressões). Lista em `docs/seo-noindex-cidades-lista.txt`. No período: **0 cliques** e **4.119 impressões**. O noindex só vale no próximo deploy, e o Google pode levar semanas para tirar a URL do índice.
+
+Não use `sem-conteudo` sozinho: quase todo o tráfego vem de páginas de cidade, e a maior parte provavelmente ainda não tem "conteúdo próprio" no banco. Sem a lista `SEMPRE`, o modo apagaria os 1.545 cliques. Quando o banco puder ser lido no build, dá para passar a `sem-conteudo` **mantendo** a mesma `SEO_INDEX_CIDADES_SEMPRE`.
+
+Nada disso foi aplicado no Coolify. O padrão do código continua `off`. Para montar o valor das variáveis: `grep -v '^#' docs/seo-index-cidades-sempre.txt | paste -sd, -` (o mesmo para a lista de noindex).
+

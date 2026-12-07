@@ -156,8 +156,8 @@ Prazo no Google: o noindex só é lido quando o Google rastreia a URL de novo, e
 
 Antes de ligar:
 
-- Ler o Search Console e colocar em `SEO_INDEX_CIDADES_SEMPRE` as cidades que já trazem clique. Em `sem-conteudo`, provavelmente quase todas as cidades recebem noindex no primeiro dia.
-- Preferir começar por `lista` com poucas cidades e acompanhar.
+- A leitura do Search Console de 6/12/2026 e a recomendação (`lista` + 495 em `SEO_INDEX_CIDADES_SEMPRE` + 356 em `SEO_NOINDEX_CIDADES_LISTA`) estão em [docs/MONETIZACAO.md](./MONETIZACAO.md) e nas listas `docs/seo-index-cidades-sempre.txt` e `docs/seo-noindex-cidades-lista.txt`. As páginas de cidade concentram 97% dos cliques (1.545 de 1.594, de 6/9 a 3/12/2026); não ligar `sem-conteudo` sem a lista `SEMPRE`.
+- O modo prático hoje continua sendo `lista` (o `sem-conteudo` precisa do banco no build).
 - Com o modo ligado, `scripts/check-public-seo.cjs` (que espera 866 URLs) precisa de ajuste.
 
 Como reverter: `SEO_NOINDEX_CIDADES=off` (ou remover a variável de build) e fazer redeploy. Sem migration, sem dados alterados.
