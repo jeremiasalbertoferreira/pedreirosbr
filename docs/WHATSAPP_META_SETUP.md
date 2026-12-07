@@ -192,6 +192,48 @@ Amostras:
 
 Env var opcional: `WHATSAPP_TEMPLATE_LEAD` (default `novo_lead`).
 
+### Template 4: `aviso_operador` (aviso interno ao operador)
+
+Disparado quando um pedido é confirmado e autorizado, para o número em
+`OWNER_ALERT_WHATSAPP`. Não reutiliza `novo_lead`: aquele texto é escrito
+para o profissional ("para seu atendimento", "combine com ele") e confunde
+quem opera o serviço.
+
+- **Nome:** `aviso_operador`
+- **Categoria:** Utilidade (Utility)
+- **Idioma:** Português (BR)
+- **Cabeçalho:** nenhum
+- **Corpo:**
+
+```
+Aviso ao operador — PedreirosBR.
+
+{{1}}
+
+{{2}}
+WhatsApp do cliente: {{3}}
+
+O cliente autorizou o compartilhamento deste contato. {{4}} Use somente para este atendimento.
+```
+
+- **Rodapé:** nenhum
+- **Botões:** nenhum
+
+Amostras:
+
+- `{{1}}` → `Não há profissional cadastrado em Curitiba/PR.`
+- `{{2}}` → `Reboco de parede em Curitiba: R$ 1.617–R$ 2.067 (40 m²)`
+- `{{3}}` → `11955550001`
+- `{{4}}` → `Fale com o cliente ou procure um profissional para a cidade.`
+
+Outros valores de `{{1}}` e `{{4}}`, conforme a cidade no momento do envio:
+
+- Sem profissional ativo, mas com alguém cadastrado/na fila: `Não há profissional ativo em São Paulo/SP.` e `Fale com o cliente ou acompanhe a fila da cidade.`
+- Com profissional ativo: `Há profissional ativo em São Paulo/SP.` e `O pedido também pode ser encaminhado ao profissional da cidade.`
+
+Env var opcional: `WHATSAPP_TEMPLATE_ALERT` (default `aviso_operador`).
+Cadastre e aprove este modelo na Meta antes de publicar a versão que o utiliza.
+
 ## 9. Webhook — receber o "QUERO" do pedreiro
 
 Para o ciclo fechar (convite → resposta → interessado), cadastre o webhook:

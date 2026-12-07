@@ -13,6 +13,8 @@
  * Setup completo: docs/WHATSAPP_META_SETUP.md
  */
 
+import { montarAvisoOperador, type SituacaoCidadeOperador } from "./aviso-operador";
+
 const GRAPH_VERSION = "v21.0";
 
 export interface ResultadoEnvio {
@@ -221,4 +223,20 @@ export async function enviarNovoLead(
     { type: "text", text: servicoResumo.slice(0, 500) },
     { type: "text", text: whatsappCliente.slice(0, 20) },
   ]);
+}
+
+/**
+ * Aviso interno ao operador sobre um pedido autorizado.
+ * Usa o modelo aprovado "aviso_operador" (ou WHATSAPP_TEMPLATE_ALERT).
+ * Não reutiliza "novo_lead", cujo texto é escrito para o profissional.
+ */
+export async function enviarAvisoOperador(
+  zap: string,
+  cidade: string,
+  resumo: string,
+  whatsappCliente: string,
+  situacao: SituacaoCidadeOperador
+): Promise<ResultadoEnvio> {
+  const aviso = montarAvisoOperador({ cidade, resumo, whatsappCliente, situacao });
+  return enviarTemplate(zap, aviso.template, aviso.parametros);
 }

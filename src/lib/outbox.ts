@@ -1,9 +1,10 @@
 import { prisma } from "./db";
 import type { OutboundMessage } from "@prisma/client";
-import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
+import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
+import { situacaoAvisoOperador, type SituacaoCidadeOperador } from "./aviso-operador";
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
-import { inicioDaJanelaDeEntrega } from "./pedidos";
+import { cidadeTemAssinanteAtivo, inicioDaJanelaDeEntrega } from "./pedidos";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -62,6 +63,7 @@ export async function processarOutbox() {
       }
     }
     let telefoneDoPedido = "";
+    let situacaoOperador: SituacaoCidadeOperador | undefined;
     if (job.kind === "ALERT") {
       // Aviso interno ao operador sobre pedido autorizado. O telefone do cliente é lido
       // na hora do envio e só segue para o número configurado como operador.
@@ -72,9 +74,12 @@ export async function processarOutbox() {
         continue;
       }
       telefoneDoPedido = lead.whatsapp;
+      const temAssinanteAtivo = await cidadeTemAssinanteAtivo(prisma, lead.territorySlug);
+      const profissionaisCadastrados = await prisma.professional.count({ where: { territorySlug: lead.territorySlug } });
+      situacaoOperador = situacaoAvisoOperador({ profissionaisCadastrados, temAssinanteAtivo });
     }
     const result = job.kind === "BILLING" ? await enviarAvisoFinanceiro(job.recipient, payload.action, billingCity)
-      : job.kind === "ALERT" ? await enviarNovoLead(job.recipient, payload.city, `[aviso ao operador] ${payload.summary}`, telefoneDoPedido)
+      : job.kind === "ALERT" ? await enviarAvisoOperador(job.recipient, payload.city, payload.summary, telefoneDoPedido, situacaoOperador!)
       : job.kind === "TEXT" ? await enviarMensagemTexto(job.recipient, payload.text)
       : job.kind === "LEAD" ? await enviarNovoLead(job.recipient, payload.city, payload.summary, payload.phone)
       : job.kind === "INVITE" ? await enviarConviteTerritorio(job.recipient, payload.name, payload.city, 1)
