@@ -8,7 +8,12 @@ import { Calculadora } from "../../../components/Calculadora";
 import { JsonLd } from "../../../components/JsonLd";
 import { AdSlot } from "../../../components/AdSlot";
 import { CalculadoraQuantidade } from "../../../components/CalculadoraQuantidade";
+import { DicasDeUso, PerguntasFrequentes } from "../../../components/BlocosDeConteudo";
 import { QUANTIDADES, getQuantidade, padroes, type CalcQuantidade } from "../../../lib/quantidades";
+import { CONTEUDO_QUANTIDADE } from "../../../lib/quantidades/conteudo";
+import { CONTEUDO_SERVICO } from "../../../lib/conteudo/servicos";
+import { faqJsonLd, howToJsonLd } from "../../../lib/conteudo/schema";
+import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 
 const oficio = getOficioAtivo();
 
@@ -36,6 +41,10 @@ export default async function CalculadoraPage({ params }: { params: Promise<{ sl
   const servico = oficio.servicos.find((x) => x.slug === slug);
   if (!servico) notFound();
 
+  const url = `${SITE_URL}/calculadoras/${servico.slug}`;
+  const conteudo = CONTEUDO_SERVICO[servico.slug];
+  const { afiliados } = lerConfigMonetizacao();
+
   return (
     <div className="space-y-8 py-8 sm:py-10">
       <JsonLd
@@ -44,11 +53,13 @@ export default async function CalculadoraPage({ params }: { params: Promise<{ sl
             "@context": "https://schema.org",
             "@type": "WebApplication",
             name: `Calculadora de ${servico.nome}`,
-            url: `${SITE_URL}/calculadoras/${servico.slug}`,
+            url,
             applicationCategory: "UtilitiesApplication",
             operatingSystem: "Web",
             offers: { "@type": "Offer", price: "0", priceCurrency: "BRL" },
           },
+          // As perguntas e os passos abaixo estão visíveis na página, com o mesmo texto.
+          ...(conteudo ? [faqJsonLd(url, conteudo.faq), howToJsonLd(url, `Como calcular ${servico.nome.toLowerCase()}`, conteudo.comoCalcular)] : []),
         ]}
       />
 
@@ -62,9 +73,16 @@ export default async function CalculadoraPage({ params }: { params: Promise<{ sl
         <Link href="/metodologia" className="mt-3 inline-block font-semibold text-orange-800 underline">Como calculamos e quais são os limites</Link>
       </div>
 
-      <Calculadora servico={servico} ufs={UFS} cidades={CIDADES} />
+      <Calculadora servico={servico} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
 
-      <AdSlot posicao="meio" />
+      {conteudo && (
+        <section className="rounded-xl bg-white p-6">
+          <h2 className="text-lg font-bold text-neutral-900">Como calcular {servico.nome.toLowerCase()}</h2>
+          <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-neutral-700">
+            {conteudo.comoCalcular.map((passo) => <li key={passo}>{passo}</li>)}
+          </ol>
+        </section>
+      )}
 
       <section className="rounded-xl bg-white p-6">
         <h2 className="text-lg font-bold text-neutral-900">Preço de referência no seu estado</h2>
@@ -75,7 +93,15 @@ export default async function CalculadoraPage({ params }: { params: Promise<{ sl
         </p>
       </section>
 
-      <OutrasCalculadoras atual={slug} />
+      {/* Anúncio só depois do texto, longe do formulário e do resultado. Desligado por padrão. */}
+      <AdSlot posicao="meio" calculadora={servico.slug} />
+
+      {conteudo && <PerguntasFrequentes itens={conteudo.faq} />}
+      {conteudo && <DicasDeUso dicas={conteudo.dicas} />}
+
+      <AdSlot posicao="fim" calculadora={servico.slug} />
+
+      <OutrasCalculadoras atual={servico.slug} />
     </div>
   );
 }
@@ -97,6 +123,9 @@ function OutrasCalculadoras({ atual }: { atual: string }) {
 /** Página de calculadora de quantidade: conta geométrica, com exemplo e fórmula visíveis para quem lê e para a busca. */
 function PaginaQuantidade({ calc }: { calc: CalcQuantidade }) {
   const exemplo = calc.calcular(padroes(calc));
+  const url = `${SITE_URL}/calculadoras/${calc.slug}`;
+  const conteudo = CONTEUDO_QUANTIDADE[calc.slug];
+  const { afiliados } = lerConfigMonetizacao();
   return (
     <div className="space-y-8 py-8 sm:py-10">
       <JsonLd
@@ -105,13 +134,16 @@ function PaginaQuantidade({ calc }: { calc: CalcQuantidade }) {
             "@context": "https://schema.org",
             "@type": "WebApplication",
             name: calc.titulo,
-            url: `${SITE_URL}/calculadoras/${calc.slug}`,
+            url,
             description: calc.descricao,
             applicationCategory: "UtilitiesApplication",
             operatingSystem: "Web",
             inLanguage: "pt-BR",
             offers: { "@type": "Offer", price: "0", priceCurrency: "BRL" },
           },
+          // Perguntas e passos visíveis na página, com o mesmo texto.
+          howToJsonLd(url, calc.pergunta.replace(/\?$/, ""), calc.comoCalculamos),
+          ...(conteudo ? [faqJsonLd(url, conteudo.faq)] : []),
         ]}
       />
 
@@ -120,9 +152,7 @@ function PaginaQuantidade({ calc }: { calc: CalcQuantidade }) {
         <p className="mt-2 text-neutral-600">{calc.intro}</p>
       </div>
 
-      <CalculadoraQuantidade slug={calc.slug} siteUrl={SITE_URL} />
-
-      <AdSlot posicao="meio" />
+      <CalculadoraQuantidade slug={calc.slug} siteUrl={SITE_URL} afiliados={afiliados} />
 
       <section className="rounded-xl bg-white p-6">
         <h2 className="text-lg font-bold text-neutral-900">Como a conta é feita</h2>
@@ -141,12 +171,20 @@ function PaginaQuantidade({ calc }: { calc: CalcQuantidade }) {
         </ul>
       </section>
 
+      {/* Anúncio só depois do texto, longe do formulário e do resultado. Desligado por padrão. */}
+      <AdSlot posicao="meio" calculadora={calc.slug} />
+
       <section className="rounded-xl bg-white p-6">
         <h2 className="text-lg font-bold text-neutral-900">O que esta conta não considera</h2>
         <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-neutral-700">
           {calc.limites.map((limite) => <li key={limite}>{limite}</li>)}
         </ul>
       </section>
+
+      {conteudo && <PerguntasFrequentes itens={conteudo.faq} />}
+      {conteudo && <DicasDeUso dicas={conteudo.dicas} />}
+
+      <AdSlot posicao="fim" calculadora={calc.slug} />
 
       <OutrasCalculadoras atual={calc.slug} />
     </div>

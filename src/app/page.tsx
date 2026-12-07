@@ -5,7 +5,6 @@ import { CIDADES } from "../lib/data/cidades";
 import { UFS } from "../lib/data/ufs";
 import { Calculadora } from "../components/Calculadora";
 import { JsonLd } from "../components/JsonLd";
-import { AdSlot } from "../components/AdSlot";
 import { QUANTIDADES } from "../lib/quantidades";
 
 const oficio = getOficioAtivo();
@@ -96,7 +95,6 @@ export default function Home() {
         </div>
       </section>
 
-      <AdSlot posicao="meio" />
 
       {/* TODAS AS FERRAMENTAS */}
       <section className="border-t border-ink/10 py-14">
