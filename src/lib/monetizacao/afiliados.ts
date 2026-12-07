@@ -1,7 +1,10 @@
 import type { ConfigMonetizacao } from "./config";
 
-/** Material a procurar: `termo` vai na busca da loja; `quantidade` é só texto para quem lê. */
-export type MaterialBusca = { rotulo: string; termo: string; quantidade?: string };
+/**
+ * Material a procurar: `termo` vai na busca da loja; `quantidade` é só texto para quem lê;
+ * `curto` é o nome curto usado no botão ("Ver cimento no Mercado Livre"). Sem `curto`, usa o rótulo.
+ */
+export type MaterialBusca = { rotulo: string; termo: string; quantidade?: string; curto?: string };
 
 export type Parceiro = "mercadolivre" | "amazon";
 
@@ -20,14 +23,38 @@ export function termoDeBusca(bruto: string): string {
     .slice(0, 80);
 }
 
+/**
+ * Etiqueta (`matt_word`) por calculadora. VAZIO de propósito: hoje todo link usa a etiqueta da env
+ * (`AFILIADO_ML_MATT_WORD`). Para medir uma calculadora à parte no painel do Mercado Livre, crie a etiqueta
+ * no painel e acrescente aqui, por exemplo `{ reboco: "pbr-reboco" }`. Etiqueta fora do formato é ignorada.
+ */
+export const ETIQUETA_POR_CALCULADORA: Readonly<Record<string, string>> = {};
+
+const ETIQUETA_VALIDA = /^[A-Za-z0-9_-]{1,60}$/;
+
+/** `matt_word` de uma calculadora: a etiqueta própria, se existir e for válida; senão a da configuração. */
+export function etiquetaMercadoLivre(
+  calculadora: string | undefined,
+  cfg: NonNullable<ConfigMonetizacao["afiliados"]["mercadoLivre"]>,
+  mapa: Readonly<Record<string, string>> = ETIQUETA_POR_CALCULADORA,
+): string {
+  const propria = calculadora ? mapa[calculadora] : undefined;
+  return propria && ETIQUETA_VALIDA.test(propria) ? propria : cfg.word;
+}
+
 /** Busca no Mercado Livre: /lista.mercadolivre.com.br/<termo-com-hifens>, mais os parâmetros de afiliado. */
-export function linkMercadoLivre(termo: string, cfg: NonNullable<ConfigMonetizacao["afiliados"]["mercadoLivre"]>): string {
+export function linkMercadoLivre(
+  termo: string,
+  cfg: NonNullable<ConfigMonetizacao["afiliados"]["mercadoLivre"]>,
+  calculadora?: string,
+  mapa?: Readonly<Record<string, string>>,
+): string {
   const slug = semAcento(termo)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-+|-+$/g, "");
   const base = `https://lista.mercadolivre.com.br/${slug}`;
-  return `${base}?matt_tool=${encodeURIComponent(cfg.tool)}&matt_word=${encodeURIComponent(cfg.word)}`;
+  return `${base}?matt_tool=${encodeURIComponent(cfg.tool)}&matt_word=${encodeURIComponent(etiquetaMercadoLivre(calculadora, cfg, mapa))}`;
 }
 
 /** Busca na Amazon Brasil com a tag do Programa de Associados. */

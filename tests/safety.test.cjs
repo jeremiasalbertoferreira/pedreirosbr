@@ -1871,5 +1871,14 @@ test('medição de tráfego: desligada = 204 e nada gravado; ligada grava só ca
     const job = require('../src/app/api/internal/jobs/route.ts');
     await job.POST(new NextRequest('https://pedreirosbr.com.br/api/internal/jobs', { method: 'POST', headers: { authorization: 'Bearer test-internal' } }));
     assert.equal(await prisma.eventoTrafego.count(), 1);
+    // Uso de calculadora (de serviço ou de quantidade): grava só tipo, página e slug; parceiro, item e medidas são descartados.
+    const calc = await rota.POST(req({ tipo: 'calculo', pagina: '/pedreiro-em/curitiba-pr', calculadora: 'reboco', parceiro: 'amazon', item: 'cimento', area: 40, whatsapp: '11999999999' }));
+    assert.equal(calc.status, 200);
+    const uso = await prisma.eventoTrafego.findFirst({ where: { tipo: 'calculo' } });
+    assert.equal(uso.pagina, '/pedreiro-em/curitiba-pr');
+    assert.equal(uso.calculadora, 'reboco');
+    assert.equal(uso.parceiro, null);
+    assert.equal(uso.item, null);
+    assert.equal(JSON.stringify(uso).includes('11999999999'), false);
   } finally { delete process.env.MEDICAO_ORIGEM_ENABLED; await prisma.eventoTrafego.deleteMany(); }
 });
