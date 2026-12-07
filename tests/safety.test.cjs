@@ -1225,6 +1225,42 @@ test('assinante que acabou de pagar recebe os pedidos autorizados que estavam ag
   assert.equal(lead.components[0].parameters[2].text, '11955550013');
 });
 
+test('texto do aviso ao operador descreve a situação da cidade e não reusa o modelo do pedreiro', () => {
+  const { montarAvisoOperador } = require('../src/lib/aviso-operador.ts');
+  const semCadastro = montarAvisoOperador({
+    cidade: 'Curitiba/PR',
+    resumo: 'Reboco de parede em Curitiba: R$ 1.617–R$ 2.067 (40 m²)',
+    whatsappCliente: '11955550001',
+    situacao: 'sem_cadastro',
+  });
+  assert.equal(semCadastro.template, 'aviso_operador');
+  assert.equal(semCadastro.parametros[0].text, 'Não há profissional cadastrado em Curitiba/PR.');
+  assert.equal(semCadastro.parametros[1].text, 'Reboco de parede em Curitiba: R$ 1.617–R$ 2.067 (40 m²)');
+  assert.equal(semCadastro.parametros[2].text, '11955550001');
+  assert.equal(semCadastro.parametros[3].text, 'Fale com o cliente ou procure um profissional para a cidade.');
+  assert.match(semCadastro.texto, /Aviso ao operador — PedreirosBR/);
+  assert.match(semCadastro.texto, /Não há profissional cadastrado em Curitiba\/PR/);
+  assert.match(semCadastro.texto, /O cliente autorizou o compartilhamento deste contato/);
+  assert.match(semCadastro.texto, /Use somente para este atendimento/);
+  assert.equal(semCadastro.texto.includes('para seu atendimento'), false);
+  assert.equal(semCadastro.texto.includes('Combine detalhes'), false);
+  assert.equal(semCadastro.texto.includes('[aviso ao operador]'), false);
+
+  const semAtivo = montarAvisoOperador({
+    cidade: 'São Paulo/SP', resumo: 'Reboco de parede em São Paulo: R$ 1.000–R$ 1.200 (40 m²)',
+    whatsappCliente: '11955550001', situacao: 'sem_ativo',
+  });
+  assert.equal(semAtivo.parametros[0].text, 'Não há profissional ativo em São Paulo/SP.');
+  assert.equal(semAtivo.parametros[3].text, 'Fale com o cliente ou acompanhe a fila da cidade.');
+
+  const comAtivo = montarAvisoOperador({
+    cidade: 'São Paulo/SP', resumo: 'Reboco de parede em São Paulo: R$ 1.000–R$ 1.200 (40 m²)',
+    whatsappCliente: '11955550001', situacao: 'com_ativo',
+  });
+  assert.equal(comAtivo.parametros[0].text, 'Há profissional ativo em São Paulo/SP.');
+  assert.equal(comAtivo.parametros[3].text, 'O pedido também pode ser encaminhado ao profissional da cidade.');
+});
+
 test('aviso ao operador: pedido autorizado gera um aviso por modelo, só para o número configurado', async () => {
   const { processarOutbox } = require('../src/lib/outbox.ts');
   process.env.OWNER_ALERT_WHATSAPP = '11977770001';
@@ -1236,9 +1272,13 @@ test('aviso ao operador: pedido autorizado gera um aviso por modelo, só para o 
     // O telefone do cliente não fica gravado no aviso; é lido só no envio.
     assert.equal(JSON.stringify(aviso.payload).includes('11955550001'), false);
     const enviado = calls.find(c => c.body?.type === 'template' && c.body.to === '5511977770001');
-    assert.equal(enviado.body.template.name, 'novo_lead');
-    assert.ok(enviado.body.template.components[0].parameters[1].text.startsWith('[aviso ao operador] Reboco de parede em São Paulo'));
-    assert.equal(enviado.body.template.components[0].parameters[2].text, '11955550001');
+    assert.equal(enviado.body.template.name, 'aviso_operador');
+    const params = enviado.body.template.components[0].parameters;
+    // São Paulo de teste tem profissional cadastrado, mas não assinante ativo.
+    assert.equal(params[0].text, 'Não há profissional ativo em São Paulo/SP.');
+    assert.ok(params[1].text.startsWith('Reboco de parede em São Paulo'));
+    assert.equal(params[2].text, '11955550001');
+    assert.equal(params[3].text, 'Fale com o cliente ou acompanhe a fila da cidade.');
     // Número do operador alterado depois de enfileirar: o aviso não segue para o destino antigo.
     await pedirEConfirmar('aviso-numero-trocado', { whatsapp: '11955550016' });
     await prisma.outboundMessage.updateMany({ where: { kind: 'ALERT', state: 'SENT' }, data: { state: 'PENDING' } });
@@ -1246,6 +1286,34 @@ test('aviso ao operador: pedido autorizado gera um aviso por modelo, só para o 
     const antes = calls.length;
     await processarOutbox();
     assert.equal(calls.slice(antes).some(c => c.body?.to === '5511977770001'), false);
+  } finally { delete process.env.OWNER_ALERT_WHATSAPP; }
+});
+
+test('aviso ao operador: cidade sem profissional cadastrado usa o texto de sem cadastro', async () => {
+  process.env.OWNER_ALERT_WHATSAPP = '11977770001';
+  try {
+    await pedirEConfirmar('aviso-curitiba', { territorySlug: 'curitiba-pr', uf: 'PR', whatsapp: '11955550017' });
+    const enviado = calls.find(c => c.body?.type === 'template' && c.body.to === '5511977770001' && c.body.template.name === 'aviso_operador');
+    const params = enviado.body.template.components[0].parameters;
+    assert.equal(params[0].text, 'Não há profissional cadastrado em Curitiba/PR.');
+    assert.ok(params[1].text.startsWith('Reboco de parede em Curitiba'));
+    assert.equal(params[2].text, '11955550017');
+    assert.equal(params[3].text, 'Fale com o cliente ou procure um profissional para a cidade.');
+    assert.equal(JSON.stringify(enviado.body).includes('para seu atendimento'), false);
+  } finally { delete process.env.OWNER_ALERT_WHATSAPP; }
+});
+
+test('aviso ao operador: cidade com assinante ativo informa que o pedido também pode ser encaminhado', async () => {
+  process.env.OWNER_ALERT_WHATSAPP = '11977770001';
+  try {
+    await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
+    await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
+    await pedirEConfirmar('aviso-com-ativo', { whatsapp: '11955550018' });
+    const enviado = calls.find(c => c.body?.type === 'template' && c.body.to === '5511977770001' && c.body.template.name === 'aviso_operador');
+    const params = enviado.body.template.components[0].parameters;
+    assert.equal(params[0].text, 'Há profissional ativo em São Paulo/SP.');
+    assert.equal(params[2].text, '11955550018');
+    assert.equal(params[3].text, 'O pedido também pode ser encaminhado ao profissional da cidade.');
   } finally { delete process.env.OWNER_ALERT_WHATSAPP; }
 });
 
