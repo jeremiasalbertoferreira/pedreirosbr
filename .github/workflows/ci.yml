@@ -71,6 +71,8 @@ jobs:
         run: npm run test:modelo-novo
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes de leitura da cobrança em runtime (páginas force-dynamic — fase 3b)
+        run: npm run test:cobranca-runtime
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

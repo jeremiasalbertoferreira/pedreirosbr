@@ -12,6 +12,10 @@ import { pedidosGratisLimite, modeloPorClienteAtivo } from "../lib/proposta";
 const oficio = getOficioAtivo();
 export const metadata: Metadata = { alternates: { canonical: SITE_URL } };
 
+// Lê o estado da cobrança (grátis/preços/"em implantação") a cada requisição, não no build:
+// um redeploy que só liga ASAAS_BILLING_ENABLED em runtime passa a valer sem rebuild (fase 3b).
+export const dynamic = "force-dynamic";
+
 /** Ícones SVG inline — traço de obra, sem emoji, sem caixas coloridas */
 const ICONES: Record<string, React.ReactNode> = {
   reboco: (

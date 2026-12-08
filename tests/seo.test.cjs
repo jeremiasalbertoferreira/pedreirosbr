@@ -32,10 +32,12 @@ test('all existing city URLs stay in the sitemap; dates are not fabricated at bu
   assert.equal(sitemap.find(x => x.lastModified).lastModified, '2026-12-05');
 });
 
-test('public static pages have their own canonical, not an inherited home canonical', () => {
+test('public static pages have their own canonical, not an inherited home canonical', async () => {
   for (const path of ['', 'calculadoras', 'contato', 'termos', 'politica-de-privacidade', 'exclusao-de-dados', 'metodologia', 'para-pedreiros', 'quanto-cobrar', 'orcamento']) {
     const page = require(`../src/app/${path ? path + '/' : ''}page.tsx`);
-    assert.equal(new URL(page.metadata.alternates.canonical, SITE_URL).href.replace(/\/$/, ''), `${SITE_URL}${path ? '/' + path : ''}`);
+    // Páginas que leem a cobrança em runtime (fase 3b) usam generateMetadata em vez de `metadata` fixo.
+    const meta = page.metadata ?? await page.generateMetadata();
+    assert.equal(new URL(meta.alternates.canonical, SITE_URL).href.replace(/\/$/, ''), `${SITE_URL}${path ? '/' + path : ''}`);
   }
 });
 
@@ -275,14 +277,19 @@ test('noindex de cidades: listas normalizadas aceitam só slugs de cidade existe
   assert.equal(noindexLib.lerConfigNoindex({}).modo, 'off');
 });
 
-test('noindex de cidades: página e sitemap seguem estáticos (sem ISR), para "off" não mudar nada em runtime', () => {
-  for (const arquivo of ['src/app/pedreiro-em/[cidade]/page.tsx', 'src/app/sitemap.ts']) {
-    const fonte = fs.readFileSync(arquivo, 'utf8');
-    assert.doesNotMatch(fonte, /export const (revalidate|dynamic)\b/, arquivo);
-  }
-  const page = require('../src/app/pedreiro-em/[cidade]/page.tsx');
-  assert.equal(page.revalidate, undefined);
+test('noindex de cidades: sitemap segue estático (sem ISR); a página de cidade é dinâmica por requisição mas sem ISR', () => {
+  // O sitemap não exibe cobrança: segue estático, sem dynamic nem revalidate.
+  const sitemap = fs.readFileSync('src/app/sitemap.ts', 'utf8');
+  assert.doesNotMatch(sitemap, /export const (revalidate|dynamic)\b/, 'src/app/sitemap.ts');
   assert.equal(require('../src/app/sitemap.ts').revalidate, undefined);
+  // A página de cidade mostra o estado da cobrança e por isso lê o ambiente a cada requisição
+  // (fase 3b): force-dynamic, nunca ISR (revalidate). O noindex (off por padrão) continua sem mudar nada.
+  const fonte = fs.readFileSync('src/app/pedreiro-em/[cidade]/page.tsx', 'utf8');
+  assert.match(fonte, /export const dynamic\s*=\s*["']force-dynamic["']/, 'página de cidade deve ser force-dynamic');
+  assert.doesNotMatch(fonte, /export const revalidate\b/, 'página de cidade não deve usar ISR');
+  const page = require('../src/app/pedreiro-em/[cidade]/page.tsx');
+  assert.equal(page.dynamic, 'force-dynamic');
+  assert.equal(page.revalidate, undefined);
 });
 
 test('noindex de cidades: consulta lenta cai no fail-safe (index)', async () => {

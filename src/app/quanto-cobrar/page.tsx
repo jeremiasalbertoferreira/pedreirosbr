@@ -5,8 +5,14 @@ import { UFS } from "../../lib/data/ufs";
 import { CIDADES } from "../../lib/data/cidades";
 import { Calculadora } from "../../components/Calculadora";
 import { lerConfigMonetizacao } from "../../lib/monetizacao/config";
+import { modeloPorClienteAtivo, pedidosGratisLimite, textoPrecoPorCliente, textoAssinaturaMensal } from "../../lib/proposta";
 
 const oficio = getOficioAtivo();
+
+// O CTA ao pedreiro mostra o estado da cobrança (grátis/preços ou "em implantação"): renderiza a cada
+// requisição para valer sem rebuild quando a cobrança é ligada só em runtime (fase 3b). A metadata não
+// traz número nem estado, então segue estática.
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "Quanto cobrar em 2026 — guia do pedreiro",
@@ -21,6 +27,11 @@ export const metadata: Metadata = {
 export default function QuantoCobrarPage() {
   const servicos = oficio.servicos;
   const { afiliados } = lerConfigMonetizacao();
+  const cobrancaAtiva = modeloPorClienteAtivo();
+  const gratis = pedidosGratisLimite();
+  const textoCobranca = cobrancaAtiva
+    ? `Os primeiros ${gratis} clientes são grátis; depois, ${textoPrecoPorCliente()} por cliente ou a assinatura de ${textoAssinaturaMensal()}/mês.`
+    : `A cobrança está em implantação (primeiros ${gratis} clientes grátis, depois por cliente ou assinatura).`;
 
   return (
     <div className="space-y-8 py-8 sm:py-10">
@@ -63,8 +74,7 @@ export default function QuantoCobrarPage() {
         <h2 className="text-lg font-bold">Quer que o cliente chegue até você?</h2>
         <p className="mt-2 text-white/80">
           Crie seu perfil de pedreiro de graça e escolha receber contatos de clientes da sua cidade no WhatsApp.
-          A cobrança está em implantação (primeiros clientes grátis, depois por cliente ou assinatura); antes de qualquer
-          cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem exclusividade.
+          {" "}{textoCobranca} Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem exclusividade.
         </p>
         <Link
           href="/para-pedreiros?utm_source=site&utm_medium=cta&utm_campaign=para-pedreiros"

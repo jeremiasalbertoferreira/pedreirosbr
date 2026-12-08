@@ -15,6 +15,12 @@ import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
 
 const oficio = getOficioAtivo();
 
+// O bloco "É pedreiro em <cidade>?" mostra o estado da cobrança (grátis/preços ou "em implantação").
+// force-dynamic faz a página renderizar a cada requisição, lendo o ambiente vivo — prevalece sobre o
+// generateStaticParams abaixo (que deixa de pré-renderizar no build), para valer sem rebuild quando a
+// cobrança é ligada só em runtime (fase 3b).
+export const dynamic = "force-dynamic";
+
 export function generateStaticParams() {
   return CIDADES.map((c) => ({ cidade: c.slug }));
 }
