@@ -93,23 +93,28 @@ model Lead {
 
 /// Modelo novo (fase 3): registro de uma entrega/oferta de UM pedido a UM profissional.
 /// O consentimento do cliente é singular, então no máximo um registro "ativo"
-/// (OFERECIDO | AGUARDANDO_PAGAMENTO | ENTREGUE) por lead — garantido por índice parcial
+/// (ENVIANDO | OFERECIDO | AGUARDANDO_PAGAMENTO | ENTREGUE) por lead — garantido por índice parcial
 /// único criado na migração (um pedido nunca vai a dois profissionais ao mesmo tempo).
-/// O contador de grátis do profissional é DERIVADO: count(tipo=GRATIS, estado=ENTREGUE).
+/// Também há no máximo UMA oferta PAGA ativa por profissional (índice parcial na migração).
+/// O contador de grátis do profissional é DERIVADO e só conta entrega CONFIRMADA: count(GRATIS, ENTREGUE).
+/// FKs com ON DELETE RESTRICT (na migração): preservam o vínculo financeiro mesmo que o lead/profissional
+/// seja removido — o registro de cobrança não pode sumir e deixar um pagamento sem conciliação.
 model LeadDelivery {
   id             String       @id @default(cuid())
   leadId         String
-  lead           Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  lead           Lead         @relation(fields: [leadId], references: [id], onDelete: Restrict)
   professionalId String
-  professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Restrict)
   tipo           String // GRATIS | PAGO | ASSINATURA
-  estado         String // OFERECIDO | AGUARDANDO_PAGAMENTO | ENTREGUE | RECUSADO | EXPIRADO | CANCELADO
+  estado         String // ENVIANDO | OFERECIDO | AGUARDANDO_PAGAMENTO | ENTREGUE | RECUSADO | EXPIRADO | CANCELADO
   // Cobrança avulsa Pix (só tipo PAGO). Registro durável ANTES do POST ao Asaas:
   // CRIANDO | AGUARDANDO_CPF | EMITIDA | REVIEW. Nunca repetir POST financeiro às cegas.
   cobrancaEstado String?
   customerId     String?
   paymentId      String?      @unique
   valorCentavos  Int?
+  // Ambiente Asaas (sandbox | production) gravado na emissão da cobrança avulsa; o webhook exige igualdade.
+  environment    String?
   // Quando a oferta (sem telefone) foi efetivamente enviada / a cobrança emitida: base do prazo de 24 h.
   ofertaEnviadaEm DateTime?
   entregueEm     DateTime?

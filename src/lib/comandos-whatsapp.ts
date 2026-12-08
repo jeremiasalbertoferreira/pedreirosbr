@@ -36,7 +36,8 @@ const NAO_QUERO = new Set([
   "nao quero", "nao quero este", "nao quero esse", "nao quero este pedido", "nao quero esse pedido",
   "nao quero este cliente", "recusar", "dispensar", "passar",
 ]);
-const ASSINAR = new Set(["assinar", "quero assinar", "assinatura", "quero a assinatura"]);
+const ASSINAR = new Set(["assinar", "quero assinar"]);
+const CONFIRMAR_ASSINATURA = new Set(["confirmar assinatura", "confirmo assinatura"]);
 const MEUS_PEDIDOS = new Set([
   "meus pedidos", "meus clientes", "minha situacao", "situacao", "status", "meu status", "meus creditos",
 ]);
@@ -51,9 +52,14 @@ export function ehComandoNaoQuero(texto: string): boolean {
   return NAO_QUERO.has(normalizarComando(texto));
 }
 
-/** ASSINAR: inicia a assinatura mensal (recebe todos os clientes sem pagar por contato). */
+/** ASSINAR: inicia a assinatura mensal (mostra o valor e pede confirmação). */
 export function ehComandoAssinar(texto: string): boolean {
   return ASSINAR.has(normalizarComando(texto));
+}
+
+/** CONFIRMAR ASSINATURA: confirma o valor exibido e emite a assinatura. Frase inteira. */
+export function ehComandoConfirmarAssinatura(texto: string): boolean {
+  return CONFIRMAR_ASSINATURA.has(normalizarComando(texto));
 }
 
 /** MEUS PEDIDOS: resumo da situação (grátis restantes, assinatura, oferta pendente). */

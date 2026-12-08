@@ -14,10 +14,12 @@ import { prisma } from "./db";
 import { getCidade } from "./data/cidades";
 import {
   pedidosGratisLimite, precoPorClienteCentavos, textoPrecoPorCliente, textoAssinaturaMensal,
+  assinaturaValorCentavos, reaisDeCentavos,
 } from "./proposta";
 import { JANELA_ENTREGA_DIAS, inicioDaJanelaDeEntrega, recontarLeadsTerritorio } from "./pedidos";
 import {
-  cobrancaAutomaticaHabilitada, gerarCobrancaCliente, cancelarCobrancaCliente, gerarAssinaturaPedreiro,
+  cobrancaAutomaticaHabilitada, gerarCobrancaCliente, cancelarCobrancaCliente,
+  prepararAssinaturaPedreiro, emitirAssinaturaPedreiro,
 } from "./asaas";
 import { cpfCnpjValido } from "./documento";
 
@@ -27,8 +29,24 @@ function tetoDiario(): number {
   return Number.isInteger(n) && n >= 1 ? n : 10;
 }
 
-/** Estados de LeadDelivery que ocupam o pedido (um pedido nunca vai a dois ao mesmo tempo). */
-const ATIVOS = ["OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] as const;
+/** Estados de LeadDelivery que ocupam o pedido (um pedido nunca vai a dois ao mesmo tempo).
+ *  ENVIANDO = grátis/assinatura reservado mas ainda não confirmado pela Meta (cota só conta ENTREGUE). */
+const ATIVOS = ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] as const;
+
+/** Status de profissional que NÃO recebe pedido (bloqueio administrativo). */
+const STATUS_BLOQUEADO = ["bloqueado", "banido"];
+
+/**
+ * Elegibilidade central para RECEBER um pedido/telefone (B5): verificado, não bloqueado, na mesma cidade
+ * do pedido e com o consentimento do cliente vigente (sem SAIR). `recebePedidos` é exigido para
+ * grátis/assinatura; para PAGO já pago, o telefone é devido mesmo que o profissional tenha pausado depois.
+ */
+export function elegivelParaEntrega(prof: { verifiedAt: Date | null; recebePedidos: boolean; status: string; territorySlug: string }, lead: { verifiedAt: Date | null; consentAt: Date | null; territorySlug: string; createdAt: Date }, opts: { exigeRecebePedidos: boolean }): boolean {
+  if (!prof.verifiedAt || STATUS_BLOQUEADO.includes(prof.status)) return false;
+  if (prof.territorySlug !== lead.territorySlug) return false;
+  if (opts.exigeRecebePedidos && !prof.recebePedidos) return false;
+  return !!lead.verifiedAt && !!lead.consentAt && lead.createdAt >= inicioDaJanelaDeEntrega();
+}
 
 /**
  * Assinante em dia = status assinante E o registro financeiro confirma o ciclo pago e não cancelado
@@ -126,24 +144,29 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
 
   // Apto = verificado, recebePedidos, mesma cidade, que ainda não recebeu/ofereceu ESTE pedido e que
   // não tem OUTRA oferta paga em aberto (um pedido pago por vez por profissional, p/ QUERO ESTE ser sem ambiguidade).
+  // Apto = verificado, recebePedidos, não bloqueado, mesma cidade, que ainda não recebeu/ofereceu ESTE
+  // pedido e que não tem OUTRA oferta paga em aberto (uma por profissional, p/ QUERO ESTE sem ambiguidade).
   const profs = await prisma.professional.findMany({
     where: {
       territorySlug: lead.territorySlug, verifiedAt: { not: null }, recebePedidos: true,
+      status: { notIn: STATUS_BLOQUEADO },
       entregas: { none: { OR: [{ leadId: lead.id }, { tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] } }] } },
     }, select: { id: true, nome: true, whatsapp: true, status: true },
   });
   if (!profs.length) return { distribuido: false, motivo: "sem_profissional_apto" };
   const ids = profs.map(p => p.id);
   const desde24h = new Date(Date.now() - 86400000);
-  const [entregasRecentes, ultimas, gratis, billings] = await Promise.all([
+  const [entregasRecentes, ultimas, gratisReserv, gratisConf, billings] = await Promise.all([
     prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, estado: "ENTREGUE", entregueEm: { gte: desde24h } }, _count: { _all: true } }),
     prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids } }, _max: { createdAt: true } }),
+    prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: "GRATIS", estado: { in: ["ENVIANDO", "ENTREGUE"] } }, _count: { _all: true } }),
     prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: "GRATIS", estado: "ENTREGUE" }, _count: { _all: true } }),
     prisma.billingSubscription.findMany({ where: { professionalId: { in: ids } }, select: { professionalId: true, state: true, activePaymentId: true, cancellationState: true } }),
   ]);
   const capMap = new Map(entregasRecentes.map(e => [e.professionalId, e._count._all]));
   const lastMap = new Map(ultimas.map(u => [u.professionalId, u._max.createdAt?.getTime() ?? 0]));
-  const gratisMap = new Map(gratis.map(g => [g.professionalId, g._count._all]));
+  const reservMap = new Map(gratisReserv.map(g => [g.professionalId, g._count._all])); // ENVIANDO + ENTREGUE (slots)
+  const confMap = new Map(gratisConf.map(g => [g.professionalId, g._count._all]));     // ENTREGUE (confirmados)
   const billingMap = new Map(billings.map(b => [b.professionalId, b]));
 
   const teto = tetoDiario();
@@ -160,9 +183,12 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     // O teto diário limita ENTREGAS (telefone) — grátis/assinatura; não barra uma OFERTA (sem telefone).
     const atCap = (capMap.get(p.id) ?? 0) >= teto;
     const assinante = assinanteEmDia(p.status, billingMap.get(p.id));
-    const fc = gratisMap.get(p.id) ?? 0;
-    if ((assinante || fc < limite) && atCap) continue; // entrega de telefone barrada pelo teto hoje
-    if (!assinante && fc >= limite && !billing) continue; // grátis esgotados e cobrança desligada: não recebe
+    const reservados = reservMap.get(p.id) ?? 0; // slots grátis usados (em andamento + confirmados)
+    const confirmados = confMap.get(p.id) ?? 0;  // grátis confirmados
+    if ((assinante || reservados < limite) && atCap) continue; // entrega de telefone barrada pelo teto hoje
+    // Grátis em andamento (reservado e não confirmado): não oferece pago nem novo grátis além do limite.
+    if (!assinante && reservados >= limite && confirmados < limite) continue; // aguarda confirmação do grátis
+    if (!assinante && reservados >= limite && !billing) continue; // grátis esgotados e cobrança desligada: não recebe
     const committed = await comprometerEntrega(lead, p);
     if (committed) return { distribuido: true, motivo: "entregue", tipo: committed, professionalId: p.id };
     // Este candidato não pôde receber agora (corrida/índice): deixa para a próxima rodada do worker.
@@ -181,36 +207,38 @@ async function comprometerEntrega(
   lead: Lead, prof: { id: string; whatsapp: string; status: string },
 ): Promise<"GRATIS" | "ASSINATURA" | "PAGO" | null> {
   const city = labelCidade(lead.territorySlug);
-  const { summary } = resumoDoPedido(lead);
+  const { summary, servico, data } = resumoDoPedido(lead);
+  const servicoComData = `${servico} (pedido de ${data})`; // data em TODA oferta
   const limite = pedidosGratisLimite();
   const billing = cobrancaAutomaticaHabilitada();
   try {
     return await prisma.$transaction(async tx => {
       // Serializa as decisões de entrega deste profissional: a recontagem de grátis abaixo é confiável.
       await tx.$queryRaw`SELECT id FROM "Professional" WHERE id = ${prof.id} FOR UPDATE`;
-      // Decide o tipo com o contador de grátis recontado sob trava (fonte única, nunca estimado) e o
-      // estado da assinatura relido (ciclo pago e não cancelado).
+      // Decide o tipo com os contadores de grátis recontados sob trava (reservados = ENVIANDO+ENTREGUE;
+      // confirmados = ENTREGUE) e o estado da assinatura relido (ciclo pago e não cancelado).
       const billingAtual = await tx.billingSubscription.findUnique({ where: { professionalId: prof.id }, select: { state: true, activePaymentId: true, cancellationState: true } });
       let tipo: "GRATIS" | "ASSINATURA" | "PAGO";
-      let estado: "ENTREGUE" | "OFERECIDO";
-      let gratisAntes = 0;
-      if (assinanteEmDia(prof.status, billingAtual)) { tipo = "ASSINATURA"; estado = "ENTREGUE"; }
+      let estado: "ENVIANDO" | "OFERECIDO";
+      let reservadosAntes = 0;
+      if (assinanteEmDia(prof.status, billingAtual)) { tipo = "ASSINATURA"; estado = "ENVIANDO"; }
       else {
-        gratisAntes = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: "GRATIS", estado: "ENTREGUE" } });
-        if (gratisAntes < limite) { tipo = "GRATIS"; estado = "ENTREGUE"; }
-        else if (billing) { tipo = "PAGO"; estado = "OFERECIDO"; }
-        else return null; // grátis esgotados e cobrança desligada: não entrega.
+        reservadosAntes = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: "GRATIS", estado: { in: ["ENVIANDO", "ENTREGUE"] } } });
+        const confirmados = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: "GRATIS", estado: "ENTREGUE" } });
+        if (reservadosAntes < limite) { tipo = "GRATIS"; estado = "ENVIANDO"; }
+        else if (billing && confirmados >= limite) { tipo = "PAGO"; estado = "OFERECIDO"; }
+        else return null; // grátis em andamento ou cobrança desligada: não entrega agora.
       }
       const reservado = await tx.lead.updateMany({ where: { id: lead.id, deliveryState: "WAITING_PROFESSIONAL" }, data: { deliveryState: "QUEUED" } });
       if (!reservado.count) return null;
       const entrega = await tx.leadDelivery.create({ data: {
         leadId: lead.id, professionalId: prof.id, tipo, estado,
         valorCentavos: tipo === "PAGO" ? precoPorClienteCentavos() : null,
-        entregueEm: estado === "ENTREGUE" ? new Date() : null,
       } });
-      if (estado === "ENTREGUE") {
+      if (estado === "ENVIANDO") {
+        // Grátis/assinatura: a entrega vira ENTREGUE só quando a Meta confirmar o envio (outbox).
         const nota = tipo === "GRATIS"
-          ? notaGratis(gratisAntes + 1, limite)
+          ? notaGratis(reservadosAntes + 1, limite)
           : "Você é assinante: este contato não tem custo por cliente.";
         await tx.outboundMessage.create({ data: {
           key: `lead:${entrega.id}`, recipient: prof.whatsapp, kind: "LEAD",
@@ -219,8 +247,7 @@ async function comprometerEntrega(
       } else {
         await tx.outboundMessage.create({ data: {
           key: `oferta:${entrega.id}`, recipient: prof.whatsapp, kind: "OFERTA",
-          // `summary` já inclui a data ("(pedido feito em dd/mm)") quando o pedido não é de hoje.
-          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, city, servico: summary, preco: textoPrecoPorCliente() },
+          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, city, servico: servicoComData, preco: textoPrecoPorCliente() },
         } });
       }
       return tipo;
@@ -273,10 +300,15 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   if (msgTimestamp && oferta.ofertaEnviadaEm && msgTimestamp * 1000 < oferta.ofertaEnviadaEm.getTime()) return null;
   const primeiroNome = professional.nome.split(" ")[0];
   const cidade = labelCidade(oferta.lead.territorySlug);
-  // Pedido pode ter vencido enquanto a oferta esperava.
-  if (!oferta.lead.verifiedAt || !oferta.lead.consentAt || oferta.lead.createdAt < inicioDaJanelaDeEntrega()) {
+  // Elegibilidade (B5): pedido pode ter vencido/perdido consentimento, ou o profissional pode ter sido
+  // bloqueado/mudado de cidade entre a oferta e o aceite. Não exige recebePedidos (ele está pagando).
+  if (!elegivelParaEntrega(professional, oferta.lead, { exigeRecebePedidos: false })) {
+    // Se já houver Pix emitido, cancela ANTES de liberar (não deixar cobrança pagável órfã).
+    if (oferta.paymentId && !(await cancelarCobrancaCliente(oferta.id))) {
+      return `${primeiroNome}, este pedido de ${cidade} não está mais disponível e estamos cancelando a cobrança; isso está em conferência. Não pague a cobrança. Em dúvida, contato@jeafex.com.br.`;
+    }
     await liberarOferta(oferta.id, oferta.leadId, "EXPIRADO");
-    return `${primeiroNome}, este pedido de ${cidade} expirou e não está mais disponível. Nada foi cobrado. Avisaremos quando houver um novo.`;
+    return `${primeiroNome}, este pedido de ${cidade} não está mais disponível. Nada foi cobrado. Avisaremos quando houver um novo.`;
   }
   if (!cobrancaAutomaticaHabilitada()) {
     return `${primeiroNome}, a cobrança por cliente ainda não está disponível por aqui. Nada foi cobrado.`;
@@ -320,7 +352,7 @@ export async function recusarOfertaPaga(professional: Professional): Promise<str
   return `Sem problema, ${primeiroNome}: dispensamos este cliente de ${cidade} e nada foi cobrado. Ele poderá ir a outro profissional. Você continua recebendo os próximos. Para parar de receber, envie PARAR PEDIDOS.`;
 }
 
-/** ASSINAR: assina para receber todos os clientes sem pagar por contato. Pede CPF se faltar; idempotente. */
+/** ASSINAR (passo 1): mostra o valor vigente e pede CONFIRMAR ASSINATURA. NÃO cobra, não emite. */
 export async function assinarModeloNovo(professional: Professional): Promise<string> {
   const primeiroNome = professional.nome.split(" ")[0];
   if (await profAssinanteEmDia(professional)) {
@@ -332,22 +364,42 @@ export async function assinarModeloNovo(professional: Professional): Promise<str
   if (!professional.verifiedAt) {
     return "Confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros antes de assinar.";
   }
-  const r = await gerarAssinaturaPedreiro({ professionalId: professional.id, cpf: professional.cpf ?? undefined });
+  const r = await prepararAssinaturaPedreiro(professional.id);
   if (r.motivo === "ainda_tem_gratis") {
     const restantes = await gratisRestantes(professional.id);
     return `${primeiroNome}, você ainda tem ${restantes} ${restantes === 1 ? "cliente grátis" : "clientes grátis"}. A assinatura fica disponível quando eles acabarem; nada foi cobrado.`;
   }
-  if (r.ok && r.link) {
-    return `Boa, ${primeiroNome}! A assinatura do PedreirosBR é de ${textoAssinaturaMensal()}/mês e você recebe todos os clientes sem pagar por contato. Sem fidelidade; cancele quando quiser com CANCELAR ASSINATURA.\n\nAtive aqui (Pix, boleto ou cartão): ${r.link}\n\nApós a confirmação do pagamento, seus pedidos passam a vir sem cobrança por cliente. 🧱`;
+  if (r.motivo === "ja_assinante") {
+    return `${primeiroNome}, você já é assinante do PedreirosBR. Para encerrar, envie CANCELAR ASSINATURA.`;
   }
-  if (r.motivo === "cpf_ausente") {
-    return `${primeiroNome}, para ativar a assinatura de ${textoAssinaturaMensal()}/mês, envie seu CPF ou CNPJ, só os números. Nada foi cobrado ainda.`;
+  if (r.ok || r.motivo === "assinatura_em_andamento") {
+    const valor = reaisDeCentavos(r.valorCentavos ?? assinaturaValorCentavos());
+    return `${primeiroNome}, a assinatura do PedreirosBR é de ${valor}/mês e você recebe todos os clientes sem pagar por contato. Sem fidelidade; cancela quando quiser. Responda CONFIRMAR ASSINATURA para assinar por ${valor}/mês.`;
+  }
+  return `Recebido, ${primeiroNome}. Sua assinatura precisa de conferência antes de continuar. Não é necessário repetir; esta mensagem não confirma ativação nem pagamento.`;
+}
+
+/** CONFIRMAR ASSINATURA (passo 2): emite a recorrência pelo valor confirmado. Pede CPF se faltar. */
+export async function confirmarAssinaturaModeloNovo(professional: Professional): Promise<string> {
+  const primeiroNome = professional.nome.split(" ")[0];
+  if (!cobrancaAutomaticaHabilitada()) {
+    return `${primeiroNome}, a assinatura ainda não está disponível por aqui. Nada foi cobrado.`;
+  }
+  const r = await emitirAssinaturaPedreiro({ professionalId: professional.id, cpf: professional.cpf ?? undefined });
+  if (r.motivo === "sem_intencao") {
+    return `${primeiroNome}, envie ASSINAR primeiro para ver o valor e confirmar.`;
+  }
+  if (r.ok && r.link) {
+    return `Boa, ${primeiroNome}! Ative sua assinatura (Pix, boleto ou cartão): ${r.link}\n\nApós a confirmação do pagamento, seus pedidos passam a vir sem cobrança por cliente. Para encerrar, envie CANCELAR ASSINATURA. 🧱`;
   }
   if (r.motivo === "cpf_ausente") {
     return `${primeiroNome}, para ativar a assinatura de ${textoAssinaturaMensal()}/mês, envie seu CPF ou CNPJ, só os números. Nada foi cobrado ainda.`;
   }
   if (r.motivo === "assinatura_em_andamento") {
     return `${primeiroNome}, sua assinatura já está sendo processada. Aguarde o link ou a confirmação por aqui; não é necessário repetir.`;
+  }
+  if (r.motivo === "cancelada_apos_emissao") {
+    return `${primeiroNome}, sua assinatura foi cancelada conforme você pediu. Nada será cobrado dela.`;
   }
   if (r.motivo === "dados_recusados") {
     return `${primeiroNome}, o processador não aceitou o CPF/CNPJ enviado. Confira e envie de novo, só os dígitos. Nada foi cobrado.`;
@@ -389,9 +441,12 @@ export async function tratarCpfModeloNovo(professional: Professional, soNumeros:
     }
     return `Recebido, ${primeiroNome}. Sua solicitação precisa de conferência antes de continuar. Não é necessário repetir; esta mensagem não confirma cobrança nem pagamento.`;
   }
-  const r = await gerarAssinaturaPedreiro({ professionalId: professional.id, cpf: soNumeros });
+  const r = await emitirAssinaturaPedreiro({ professionalId: professional.id, cpf: soNumeros });
   if (r.ok && r.link) {
     return `CPF recebido, ${primeiroNome}! Ative sua assinatura de ${textoAssinaturaMensal()}/mês aqui (Pix, boleto ou cartão): ${r.link}\n\nApós a confirmação do pagamento, seus pedidos passam a vir sem cobrança por cliente.`;
+  }
+  if (r.motivo === "cancelada_apos_emissao") {
+    return `${primeiroNome}, sua assinatura foi cancelada conforme você pediu. Nada será cobrado dela.`;
   }
   if (r.motivo === "dados_recusados") {
     return `${primeiroNome}, o processador não aceitou o CPF/CNPJ. Confira e envie de novo, só os dígitos. Nada foi cobrado.`;
@@ -446,13 +501,15 @@ export async function entregarPagamentoConfirmado(leadDeliveryId: string): Promi
     if (!d || d.tipo !== "PAGO") return;
     if (d.estado === "ENTREGUE") return; // já entregue (webhook repetido)
     if (d.estado !== "AGUARDANDO_PAGAMENTO") { await marcarPagamentoParaRevisao(tx, d.id); return; }
-    const leadValido = d.lead.verifiedAt && d.lead.consentAt && d.lead.createdAt >= inicioDaJanelaDeEntrega();
+    // Elegibilidade (B5): pedido válido/no prazo, consentimento vigente, profissional não bloqueado e na
+    // mesma cidade. Pago não exige recebePedidos (ele pagou por este contato).
+    const elegivel = elegivelParaEntrega(d.professional, d.lead, { exigeRecebePedidos: false });
     // Pix tem validade de 24 h a partir da emissão (ofertaEnviadaEm). Pagamento confirmado depois disso
     // (a oferta já deveria ter sido cancelada) NÃO entrega: vai a revisão para conferência/estorno.
     const pixVencido = !!d.ofertaEnviadaEm && Date.now() - d.ofertaEnviadaEm.getTime() > 86400000;
     // Outro profissional já recebeu este pedido?
     const outraEntregue = await tx.leadDelivery.count({ where: { leadId: d.leadId, id: { not: d.id }, estado: "ENTREGUE" } });
-    if (!leadValido || outraEntregue || pixVencido) { await marcarPagamentoParaRevisao(tx, d.id); return; }
+    if (!elegivel || outraEntregue || pixVencido) { await marcarPagamentoParaRevisao(tx, d.id); return; }
     const city = labelCidade(d.lead.territorySlug);
     const { summary } = resumoDoPedido(d.lead);
     await tx.leadDelivery.update({ where: { id: d.id }, data: { estado: "ENTREGUE", cobrancaEstado: "EMITIDA", entregueEm: new Date() } });
@@ -526,15 +583,20 @@ export async function expirarOfertasPagas(): Promise<number> {
  * (e a cobrança avulsa, se houver) e marca o pedido EXPIRED; o telefone não vai a ninguém.
  */
 export async function expirarEntregasVencidas(): Promise<number> {
+  // Inclui ENVIANDO (grátis/assinatura reservado que nunca confirmou) além das ofertas pagas. Não toca
+  // cobrança em emissão (CRIANDO): o POST pode estar criando o Pix agora.
   const velhos = await prisma.leadDelivery.findMany({
-    where: { estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] }, lead: { createdAt: { lt: inicioDaJanelaDeEntrega() } } },
-    take: 200,
+    where: {
+      estado: { in: ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO"] },
+      OR: [{ cobrancaEstado: null }, { cobrancaEstado: { not: "CRIANDO" } }],
+      lead: { createdAt: { lt: inicioDaJanelaDeEntrega() } },
+    }, take: 200,
   });
   let expiradas = 0;
   for (const d of velhos) {
     if (d.paymentId) { if (!(await cancelarCobrancaCliente(d.id))) continue; }
     await prisma.$transaction([
-      prisma.leadDelivery.updateMany({ where: { id: d.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] } }, data: { estado: "EXPIRADO" } }),
+      prisma.leadDelivery.updateMany({ where: { id: d.id, estado: { in: ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO"] } }, data: { estado: "EXPIRADO", entregueEm: null } }),
       prisma.lead.updateMany({ where: { id: d.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "EXPIRED" } }),
     ]);
     expiradas++;

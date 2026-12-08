@@ -8,6 +8,7 @@ import { janelaAberta } from "./contato-whatsapp";
 import { cidadeTemAssinanteAtivo, inicioDaJanelaDeEntrega } from "./pedidos";
 import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
 import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
+import { elegivelParaEntrega } from "./modelo-novo";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -77,24 +78,20 @@ export async function processarOutbox() {
       billingCity = city ? `${city.nome}/${city.uf}` : billing.territorySlug;
     }
     // Modelo novo: entrega de telefone validada pela LeadDelivery (sem assento). O pedido precisa
-    // seguir válido (consentido, verificado, dentro do prazo) e a entrega marcada ENTREGUE.
+    // seguir válido (consentido, verificado, dentro do prazo). Grátis/assinatura entram como ENVIANDO
+    // (viram ENTREGUE só quando a Meta confirmar o envio, abaixo); PAGO já vem ENTREGUE após o pagamento.
     if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string") {
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
-      // Elegibilidade revalidada no envio: pedido válido/no prazo, entrega ENTREGUE, telefone confere e,
-      // para grátis/assinatura, o profissional segue recebendo (recebePedidos) e na mesma cidade do pedido.
-      // PAGO (telefone após pagamento) não é barrado por PARAR PEDIDOS: ele pagou por este contato.
-      const leadOk = !!entrega && entrega.estado === "ENTREGUE" && !!entrega.professional.verifiedAt &&
-        entrega.professional.whatsapp === job.recipient && !!entrega.lead.verifiedAt && !!entrega.lead.consentAt &&
-        entrega.lead.createdAt >= inicioDaJanelaDeEntrega();
-      const elegivel = !!entrega && leadOk && (entrega.tipo === "PAGO" ||
-        (entrega.professional.recebePedidos && entrega.professional.territorySlug === entrega.lead.territorySlug));
-      if (!elegivel) {
+      const estadoOk = !!entrega && (entrega.estado === "ENVIANDO" || entrega.estado === "ENTREGUE");
+      const leadOk = !!entrega && estadoOk && entrega.professional.whatsapp === job.recipient &&
+        elegivelParaEntrega(entrega.professional, entrega.lead, { exigeRecebePedidos: entrega.tipo !== "PAGO" });
+      if (!entrega || !leadOk) {
         // Pausado (PARAR PEDIDOS), cidade mudada, pedido vencido ou consentimento revogado antes do envio:
         // um grátis/assinatura NÃO consome a cota sem o contato chegar. Cancela a entrega e devolve o
         // pedido à fila (vai a outro apto). PAGO segue para revisão (o pagador precisa ser atendido).
         if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
           await prisma.$transaction([
-            prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: "ENTREGUE" }, data: { estado: "CANCELADO", entregueEm: null } }),
+            prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } }),
             prisma.lead.updateMany({ where: { id: entrega.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
             prisma.outboundMessage.delete({ where: { key: job.key } }),
           ]);
@@ -215,13 +212,13 @@ export async function processarOutbox() {
       // oferta paga ainda pendente de envio, ou sem profissional apto.
       if (!ofertaVagaCidadeHabilitada()) {
         const entrega = await prisma.leadDelivery.findFirst({
-          where: { leadId: lead.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] } },
+          where: { leadId: lead.id, estado: { in: ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] } },
           orderBy: { createdAt: "desc" }, select: { tipo: true, estado: true, ofertaEnviadaEm: true },
         });
         const comoFoi = entrega?.tipo === "ASSINATURA" ? "assinante" : entrega?.tipo === "PAGO" ? "pago" : "grátis";
         let linha: string;
         if (!entrega) linha = "Sem profissional apto no momento; o pedido aguarda.";
-        else if (entrega.estado === "ENTREGUE") linha = `Entregue a um profissional (${comoFoi}).`;
+        else if (entrega.estado === "ENTREGUE" || entrega.estado === "ENVIANDO") linha = `Encaminhado a um profissional (${comoFoi}).`;
         else if (entrega.ofertaEnviadaEm) linha = "Oferta paga enviada a um profissional; aguardando QUERO ESTE/pagamento.";
         else linha = "Oferta paga a um profissional pendente de envio.";
         resumoOperador = `${payload.summary} — ${linha}`;
@@ -250,13 +247,18 @@ export async function processarOutbox() {
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId } });
       if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
         await prisma.$transaction([
-          prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: "ENTREGUE" }, data: { estado: "CANCELADO", entregueEm: null } }),
+          prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } }),
           prisma.lead.updateMany({ where: { id: payload.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
           prisma.outboundMessage.delete({ where: { key: job.key } }),
         ]);
         processed++;
         continue;
       }
+    }
+    // Envio aceito pela Meta (id presente): grátis/assinatura CONFIRMA a entrega (ENVIANDO → ENTREGUE).
+    // Só agora a cota é consumida. PAGO já estava ENTREGUE desde o pagamento.
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && result.ok && result.messageId) {
+      await prisma.leadDelivery.updateMany({ where: { id: payload.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
     }
     await prisma.outboundMessage.update({ where: { key: job.key }, data: {
       state: result.ok && result.messageId ? "SENT" : "REVIEW", messageId: result.messageId,
@@ -276,8 +278,24 @@ async function reconciliarEntrega(messageId: string) {
     const delivered = receipt.state === "DELIVERED";
     await tx.outboundMessage.update({ where: { key: job.key }, data: { state: delivered ? "DELIVERED" : "REVIEW" } });
     if (job.kind === "LEAD") {
-      const p = job.payload as { leadId: string };
-      await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: delivered, deliveryState: delivered ? "DELIVERED" : "REVIEW" } });
+      const p = job.payload as { leadId: string; leadDeliveryId?: string };
+      if (typeof p.leadDeliveryId === "string") {
+        // Modelo novo. Entregue: confirma a LeadDelivery (ENVIANDO → ENTREGUE) e o pedido.
+        // Falha de callback (failed) numa grátis/assinatura: cancela a entrega (devolve a cota) e
+        // devolve o pedido à fila; PAGO fica em REVIEW (o pagador precisa ser atendido).
+        const entrega = await tx.leadDelivery.findUnique({ where: { id: p.leadDeliveryId } });
+        if (delivered) {
+          await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
+          await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: true, deliveryState: "DELIVERED" } });
+        } else if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
+          await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } });
+          await tx.lead.updateMany({ where: { id: p.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } });
+        } else {
+          await tx.lead.update({ where: { id: p.leadId }, data: { deliveryState: "REVIEW" } });
+        }
+      } else {
+        await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: delivered, deliveryState: delivered ? "DELIVERED" : "REVIEW" } });
+      }
     }
   });
 }

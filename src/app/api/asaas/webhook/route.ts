@@ -167,7 +167,8 @@ async function processarCobrancaAvulsa(body: Event) {
   // Vínculo EXATO para entregar: cobrança emitida, paymentId/cliente/valor conferindo.
   const valorConfere = typeof pay.value !== "number" ? true : Math.round(pay.value * 100) === entrega.valorCentavos;
   const vinculoExato = entrega.cobrancaEstado === "EMITIDA" && entrega.paymentId === pay.id &&
-    !!entrega.customerId && entrega.customerId === pay.customer && valorConfere;
+    !!entrega.customerId && entrega.customerId === pay.customer && valorConfere &&
+    entrega.environment === process.env.ASAAS_ENV; // conta compartilhada: ambiente precisa bater
   try {
     // Pagamento correlacionado mas sem vínculo exato (ex.: cobrança em REVIEW, paymentId não persistido,
     // valor/cliente divergente): NÃO entrega o telefone; registra em revisão e avisa o operador.

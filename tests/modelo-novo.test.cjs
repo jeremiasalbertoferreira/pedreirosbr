@@ -28,6 +28,7 @@ const { registrarEntrada } = require('../src/lib/contato-whatsapp.ts');
 
 let calls;
 let paymentSeq;
+let mode;
 
 beforeEach(async () => {
   await prisma.webhookReceipt.deleteMany();
@@ -56,11 +57,13 @@ beforeEach(async () => {
   delete process.env.PRECO_POR_CLIENTE_CENTAVOS;
   delete process.env.ASSINATURA_VALOR_CENTAVOS;
   delete process.env.OWNER_ALERT_WHATSAPP;
-  calls = []; paymentSeq = 0;
+  calls = []; paymentSeq = 0; mode = '';
   global.fetch = async (url, init) => {
     const u = new URL(url);
     calls.push({ path: u.pathname, method: init.method, body: init.body ? JSON.parse(init.body) : null });
     if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) {
+      if (mode === 'message-timeout') throw new Error('timeout depois de aceitar a mensagem');
+      if (mode === 'message-4xx') return new Response(JSON.stringify({ error: { code: 131009 } }), { status: 400 });
       return json({ messages: [{ id: 'out-' + calls.length }] });
     }
     assert.equal(u.hostname, 'api-sandbox.asaas.com');
@@ -79,6 +82,7 @@ beforeEach(async () => {
     if (u.pathname === '/v3/subscriptions' && init.method === 'GET') return json({ data: [], hasMore: false });
     if (u.pathname === '/v3/subscriptions' && init.method === 'POST') return json({ id: 'sub_test' });
     if (u.pathname === '/v3/subscriptions/sub_test/payments') return json({ data: [{ invoiceUrl: 'https://sandbox.asaas.com/i/sub' }] });
+    if (u.pathname === '/v3/subscriptions/sub_test' && init.method === 'DELETE') return json({ deleted: true, id: 'sub_test' });
     throw new Error('Rede não permitida no teste: ' + init.method + ' ' + u.pathname);
   };
 });
@@ -132,6 +136,9 @@ const templates = () => calls.filter(c => c.path.endsWith('/messages') && c.body
 const paymentPosts = () => calls.filter(c => c.path === '/v3/payments' && c.method === 'POST');
 const subscriptionPosts = () => calls.filter(c => c.path === '/v3/subscriptions' && c.method === 'POST');
 const entregasDoLead = (leadId) => prisma.leadDelivery.findMany({ where: { leadId } });
+// Distribui e CONFIRMA o envio: grátis/assinatura entram ENVIANDO e só viram ENTREGUE quando a Meta
+// aceita (processarOutbox). Usar quando o teste depende da cota confirmada.
+async function entregar(leadId) { const r = await distribuirLeadModeloNovo(leadId); await processarOutbox(); return r; }
 
 // ---------------------------------------------------------------------------
 
@@ -139,11 +146,11 @@ test('10 clientes grátis por profissional; o 11º vira oferta sem telefone; con
   await criarProfissional({ cpf: CPF }); // p1, recebePedidos
   for (let i = 0; i < 10; i++) {
     const lead = await criarLead();
-    const r = await distribuirLeadModeloNovo(lead.id);
+    const r = await entregar(lead.id); // distribui e confirma o envio (ENVIANDO → ENTREGUE)
     assert.equal(r.tipo, 'GRATIS', `entrega ${i + 1} deveria ser grátis`);
   }
   assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE' } }), 10);
-  // 11º pedido: grátis esgotados → oferta paga, sem telefone.
+  // 11º pedido: grátis esgotados (confirmados) → oferta paga, sem telefone.
   const l11 = await criarLead();
   const r11 = await distribuirLeadModeloNovo(l11.id);
   assert.equal(r11.tipo, 'PAGO');
@@ -155,7 +162,7 @@ test('10 clientes grátis por profissional; o 11º vira oferta sem telefone; con
   await criarProfissional({ id: 'p2', whatsapp: '11999990002', cpf: CPF });
   await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: false } }); // só p2 apto agora
   const lead = await criarLead();
-  const r = await distribuirLeadModeloNovo(lead.id);
+  const r = await entregar(lead.id);
   assert.equal(r.tipo, 'GRATIS');
   assert.equal(r.professionalId, 'p2');
   assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p2', tipo: 'GRATIS', estado: 'ENTREGUE' } }), 1);
@@ -164,7 +171,7 @@ test('10 clientes grátis por profissional; o 11º vira oferta sem telefone; con
 test('ninguém é cobrado antes do limite; nenhuma cobrança sem QUERO ESTE; QUERO ESTE repetido não duplica', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id); // 1º grátis
+  await entregar((await criarLead()).id); // 1º grátis
   const l2 = await criarLead();
   await distribuirLeadModeloNovo(l2.id); // 2º vira oferta paga
   await registrarEntrada(prisma, '5511999990001', new Date()); // janela aberta
@@ -183,7 +190,7 @@ test('ninguém é cobrado antes do limite; nenhuma cobrança sem QUERO ESTE; QUE
 test('QUERO ESTE sem CPF pede o documento (sem cobrar); o CPF conclui a cobrança', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: null }); // sem CPF
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   const l2 = await criarLead();
   await distribuirLeadModeloNovo(l2.id);
   await registrarEntrada(prisma, '5511999990001', new Date());
@@ -202,7 +209,7 @@ test('QUERO ESTE sem CPF pede o documento (sem cobrar); o CPF conclui a cobranç
 test('pagamento confirmado entrega o telefone uma vez; evento repetido não reenvia', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   const l2 = await criarLead({ whatsapp: '11955559999' });
   await distribuirLeadModeloNovo(l2.id);
   await registrarEntrada(prisma, '5511999990001', new Date());
@@ -222,7 +229,7 @@ test('pagamento de oferta de pedido vencido não entrega e vai para revisão/est
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   process.env.OWNER_ALERT_WHATSAPP = '11988887777';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   const l2 = await criarLead({ whatsapp: '11955558888' });
   await distribuirLeadModeloNovo(l2.id);
   await registrarEntrada(prisma, '5511999990001', new Date());
@@ -246,7 +253,7 @@ test('assinante recebe sem cobrança por cliente; inadimplente volta à regra po
   await criarProfissional({ status: 'assinante', cpf: CPF });
   // Assinante em dia exige registro financeiro com ciclo pago e não cancelado.
   await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_p1', activePaymentId: 'pay_p1' } });
-  const r = await distribuirLeadModeloNovo((await criarLead()).id);
+  const r = await entregar((await criarLead()).id);
   assert.equal(r.tipo, 'ASSINATURA');
   assert.equal(paymentPosts().length, 0);
   assert.equal(subscriptionPosts().length, 0);
@@ -261,7 +268,7 @@ test('billing desligado: além do limite não recebe nem é cobrado; vai a outro
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   process.env.ASAAS_BILLING_ENABLED = 'false';
   await criarProfissional({ cpf: CPF }); // p1
-  await distribuirLeadModeloNovo((await criarLead()).id); // p1 usa seu grátis
+  await entregar((await criarLead()).id); // p1 usa seu grátis
   const l2 = await criarLead({ whatsapp: '11955555555' });
   const r2 = await distribuirLeadModeloNovo(l2.id);
   assert.equal(r2.distribuido, false);
@@ -281,7 +288,7 @@ test('um pedido nunca é entregue a dois profissionais; o índice parcial garant
   const lead = await criarLead();
   const r1 = await distribuirLeadModeloNovo(lead.id);
   assert.equal(r1.distribuido, true);
-  assert.equal(await prisma.leadDelivery.count({ where: { leadId: lead.id, estado: { in: ['OFERECIDO', 'AGUARDANDO_PAGAMENTO', 'ENTREGUE'] } } }), 1);
+  assert.equal(await prisma.leadDelivery.count({ where: { leadId: lead.id, estado: { in: ['ENVIANDO', 'OFERECIDO', 'AGUARDANDO_PAGAMENTO', 'ENTREGUE'] } } }), 1);
   // Já comprometido: nova tentativa não cria segunda entrega.
   const r2 = await distribuirLeadModeloNovo(lead.id);
   assert.equal(r2.distribuido, false);
@@ -303,7 +310,7 @@ test('fora da janela de 24h sem modelo pedido_disponivel: oferta não é enviada
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   process.env.OWNER_ALERT_WHATSAPP = '11988887777';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   await processarOutbox(); // envia a entrega grátis (janela fechada → template)
   const l2 = await criarLead();
   await distribuirLeadModeloNovo(l2.id); // oferta OFERECIDO
@@ -327,7 +334,7 @@ test('fora da janela de 24h sem modelo pedido_disponivel: oferta não é enviada
 test('NAO QUERO recusa a oferta e o pedido segue ao próximo apto', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF }); // p1
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   const l2 = await criarLead({ whatsapp: '11955554444' });
   await distribuirLeadModeloNovo(l2.id);
   await registrarEntrada(prisma, '5511999990001', new Date());
@@ -346,7 +353,7 @@ test('NAO QUERO recusa a oferta e o pedido segue ao próximo apto', async () => 
 test('ASSINAR com clientes grátis restantes NÃO cobra: responde com N e não emite', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '10';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id); // usou 1, restam 9
+  await entregar((await criarLead()).id); // usou 1, restam 9
   await registrarEntrada(prisma, '5511999990001', new Date());
   await webhook('ASSINAR', { id: 'a1' });
   assert.equal(subscriptionPosts().length, 0); // nada cobrado enquanto há grátis
@@ -360,6 +367,9 @@ test('ASSINAR cria assinatura mensal sem assento; pagamento torna assinante', as
   await esgotarGratis(); // só depois dos grátis a assinatura fica disponível
   await registrarEntrada(prisma, '5511999990001', new Date());
   await webhook('ASSINAR', { id: 'a1' });
+  assert.equal(subscriptionPosts().length, 0); // ASSINAR só mostra o valor e pede confirmação
+  assert.ok(textos().some(t => t.includes('CONFIRMAR ASSINATURA')));
+  await webhook('CONFIRMAR ASSINATURA', { id: 'c1' });
   assert.equal(subscriptionPosts().length, 1);
   assert.equal(await prisma.territorySeat.count(), 0); // sem vaga/assento
   const b = await prisma.billingSubscription.findFirst();
@@ -374,7 +384,7 @@ test('ASSINAR cria assinatura mensal sem assento; pagamento torna assinante', as
 test('MEUS PEDIDOS resume grátis restantes e situação, sem prometer quantidade', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '10';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id); // usa 1 grátis
+  await entregar((await criarLead()).id); // usa 1 grátis
   await registrarEntrada(prisma, '5511999990001', new Date());
   await webhook('MEUS PEDIDOS', { id: 'm1' });
   const t = textos().join('\n');
@@ -385,7 +395,7 @@ test('MEUS PEDIDOS resume grátis restantes e situação, sem prometer quantidad
 test('oferta paga sem resposta em 24h é liberada e o pedido volta à fila (próximo apto)', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   const l2 = await criarLead();
   await distribuirLeadModeloNovo(l2.id);
   const [oferta] = await entregasDoLead(l2.id);
@@ -399,7 +409,7 @@ test('oferta paga sem resposta em 24h é liberada e o pedido volta à fila (pró
 test('oferta de pedido que passou dos 7 dias é cancelada e o pedido expira', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   const l2 = await criarLead();
   await distribuirLeadModeloNovo(l2.id);
   const [oferta] = await entregasDoLead(l2.id);
@@ -415,7 +425,7 @@ test('nenhum texto ao profissional contém "exclusiv" ou "vaga"', async () => {
   await criarProfissional({ cpf: CPF });
   await registrarEntrada(prisma, '5511999990001', new Date());
   // grátis
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   await processarOutbox();
   // oferta + aceite + assinatura + comandos
   const l2 = await criarLead({ whatsapp: '11955553333' });
@@ -438,7 +448,9 @@ test('ASSINAR sem CPF pede o documento e o CPF conclui a assinatura (uma única 
   await criarProfissional({ cpf: null });
   await esgotarGratis();
   await registrarEntrada(prisma, '5511999990001', new Date());
-  await webhook('ASSINAR', { id: 'a1' });
+  await webhook('ASSINAR', { id: 'a1' }); // mostra o valor e pede CONFIRMAR ASSINATURA
+  assert.ok(textos().some(t => t.includes('CONFIRMAR ASSINATURA')));
+  await webhook('CONFIRMAR ASSINATURA', { id: 'c1' });
   assert.equal(subscriptionPosts().length, 0); // ainda não emitiu: falta CPF
   assert.ok(textos().some(t => t.includes('CPF ou CNPJ')));
   assert.equal((await prisma.billingSubscription.findFirst()).state, 'AGUARDANDO_CPF');
@@ -449,12 +461,13 @@ test('ASSINAR sem CPF pede o documento e o CPF conclui a assinatura (uma única 
   assert.ok(textos().some(t => t.includes('sandbox.asaas.com/i/sub')));
 });
 
-test('dois ASSINAR concorrentes emitem uma só assinatura', async () => {
+test('dois CONFIRMAR ASSINATURA concorrentes emitem uma só assinatura', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
   await esgotarGratis();
   await registrarEntrada(prisma, '5511999990001', new Date());
-  await Promise.all([webhook('ASSINAR', { id: 'a1' }), webhook('ASSINAR', { id: 'a2' })]);
+  await webhook('ASSINAR', { id: 'a1' }); // prepara a intenção
+  await Promise.all([webhook('CONFIRMAR ASSINATURA', { id: 'c1' }), webhook('CONFIRMAR ASSINATURA', { id: 'c2' })]);
   assert.equal(subscriptionPosts().length, 1);
   assert.equal(await prisma.billingSubscription.count(), 1);
 });
@@ -462,7 +475,7 @@ test('dois ASSINAR concorrentes emitem uma só assinatura', async () => {
 test('a oferta paga enviada não contém o telefone do cliente', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   await processarOutbox();
   const l2 = await criarLead({ whatsapp: '11955551212' });
   await distribuirLeadModeloNovo(l2.id);
@@ -474,21 +487,29 @@ test('a oferta paga enviada não contém o telefone do cliente', async () => {
   assert.equal(JSON.stringify(enviados[0].body).includes('11955551212'), false);
 });
 
-test('dois pedidos concorrentes na última vaga grátis: só um grátis é consumido', async () => {
+test('dois pedidos concorrentes na última vaga grátis: só um grátis é reservado', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
   const a = await criarLead({ whatsapp: '11955550001' });
   const b = await criarLead({ whatsapp: '11955550002' });
   await Promise.all([distribuirLeadModeloNovo(a.id), distribuirLeadModeloNovo(b.id)]);
-  // Serializado por profissional: exatamente um grátis; o outro vira oferta paga (nunca dois grátis).
-  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE' } }), 1);
-  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'PAGO', estado: 'OFERECIDO' } }), 1);
+  // Serializado por profissional (FOR UPDATE): exatamente UM grátis reservado — nunca dois. O outro
+  // pedido NÃO vira pago enquanto o grátis não confirma (continua aguardando).
+  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'GRATIS', estado: { in: ['ENVIANDO', 'ENTREGUE'] } } }), 1);
+  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'PAGO' } }), 0);
+  const emEspera = await prisma.lead.count({ where: { id: { in: [a.id, b.id] }, deliveryState: 'WAITING_PROFESSIONAL' } });
+  assert.equal(emEspera, 1);
+  // Confirmado o grátis, o segundo pedido pode então virar oferta paga.
+  await processarOutbox();
+  const pendente = await prisma.lead.findFirst({ where: { id: { in: [a.id, b.id] }, deliveryState: 'WAITING_PROFESSIONAL' } });
+  const r = await distribuirLeadModeloNovo(pendente.id);
+  assert.equal(r.tipo, 'PAGO');
 });
 
 test('oferta com Pix emitido não paga em 24h é cancelada no Asaas (DELETE) e o pedido volta à fila', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id);
+  await entregar((await criarLead()).id);
   const l2 = await criarLead();
   await distribuirLeadModeloNovo(l2.id);
   await registrarEntrada(prisma, '5511999990001', new Date());
@@ -507,9 +528,10 @@ test('oferta com Pix emitido não paga em 24h é cancelada no Asaas (DELETE) e o
 test('inadimplência pelo webhook volta à regra por cliente (oferta paga)', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
-  await distribuirLeadModeloNovo((await criarLead()).id); // esgota o único grátis
+  await entregar((await criarLead()).id); // esgota o único grátis
   await registrarEntrada(prisma, '5511999990001', new Date());
   await webhook('ASSINAR', { id: 'a1' });
+  await webhook('CONFIRMAR ASSINATURA', { id: 'c1' }); // emite a recorrência
   const sub = (overrides, event, id) => asaas.POST(new NextRequest('http://localhost/api/asaas/webhook', { method: 'POST',
     headers: { 'asaas-access-token': 'test-webhook-token' },
     body: JSON.stringify({ id, event, dateCreated: '2026-12-08 12:00:00', payment: { id: 'pay_sub', subscription: 'sub_test', customer: 'cus_test', dueDate: '2026-12-08', externalReference: 'p1', ...overrides } }) }));
@@ -522,4 +544,122 @@ test('inadimplência pelo webhook volta à regra por cliente (oferta paga)', asy
   assert.equal((await prisma.professional.findUnique({ where: { id: 'p1' } })).status, 'inadimplente');
   const r = await distribuirLeadModeloNovo((await criarLead({ whatsapp: '11955559090' })).id);
   assert.equal(r.tipo, 'PAGO');
+});
+
+// --- Rodada 4: cota confirmada, cancelamento de intenção, elegibilidade e webhook exato ---
+function delivery(id, status = 'delivered') {
+  return { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'test-phone' }, statuses: [{ id, status }],
+  } }] }] };
+}
+const { registrarEntregas } = require('../src/lib/outbox.ts');
+
+test('grátis ainda em andamento (não confirmado) NÃO libera a assinatura', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  await distribuirLeadModeloNovo((await criarLead()).id); // grátis fica ENVIANDO (não confirmado)
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await webhook('ASSINAR', { id: 'a1' });
+  assert.equal(subscriptionPosts().length, 0);
+  assert.equal(await prisma.billingSubscription.count(), 0);
+  assert.ok(textos().some(t => t.includes('1 cliente grátis'))); // tratado como grátis em andamento
+});
+
+test('callback failed de uma entrega grátis devolve a cota e o pedido à fila', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  const lead = await criarLead();
+  await distribuirLeadModeloNovo(lead.id);
+  await processarOutbox(); // envio aceito → ENVIANDO vira ENTREGUE
+  const [entrega] = await entregasDoLead(lead.id);
+  assert.equal(entrega.estado, 'ENTREGUE');
+  const job = await prisma.outboundMessage.findUnique({ where: { key: `lead:${entrega.id}` } });
+  await registrarEntregas(delivery(job.messageId, 'failed')); // a Meta falhou a entrega
+  assert.equal((await prisma.leadDelivery.findUnique({ where: { id: entrega.id } })).estado, 'CANCELADO');
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead.id } })).deliveryState, 'WAITING_PROFESSIONAL');
+  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE' } }), 0);
+});
+
+test('timeout da Meta numa entrega grátis NÃO redistribui (fica em revisão, não consome a cota ainda)', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  const lead = await criarLead();
+  await distribuirLeadModeloNovo(lead.id);
+  const [entrega] = await entregasDoLead(lead.id);
+  mode = 'message-timeout';
+  await processarOutbox();
+  const dep = await prisma.leadDelivery.findUnique({ where: { id: entrega.id } });
+  assert.equal(dep.estado, 'ENVIANDO'); // não cancela (envio ambíguo)
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead.id } })).deliveryState, 'QUEUED'); // não reexpõe
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `lead:${entrega.id}` } })).state, 'REVIEW');
+});
+
+test('CANCELAR ASSINATURA durante AGUARDANDO_CPF encerra a intenção; o CPF depois não emite', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: null });
+  await esgotarGratis();
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await webhook('ASSINAR', { id: 'a1' });
+  await webhook('CONFIRMAR ASSINATURA', { id: 'c1' }); // sem CPF → AGUARDANDO_CPF
+  assert.equal((await prisma.billingSubscription.findFirst()).state, 'AGUARDANDO_CPF');
+  await webhook('CANCELAR ASSINATURA', { id: 'x1' });
+  assert.equal(await prisma.billingSubscription.count(), 0); // intenção encerrada
+  await webhook(CPF, { id: 'cpf1' }); // CPF chega depois
+  assert.equal(subscriptionPosts().length, 0); // não emite nada
+  assert.equal(await prisma.billingSubscription.count(), 0);
+});
+
+test('cancelamento registrado durante EMITINDO é honrado ao concluir (DELETE da recorrência)', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  await esgotarGratis();
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await webhook('ASSINAR', { id: 'a1' }); // marcador AGUARDANDO_CONFIRMACAO
+  // Simula pedido de cancelamento registrado enquanto a emissão ainda não concluiu.
+  await prisma.billingSubscription.update({ where: { professionalId: 'p1' }, data: { cancellationRequestedAt: new Date() } });
+  await webhook('CONFIRMAR ASSINATURA', { id: 'c1' }); // emite e, ao concluir, honra o cancelamento
+  assert.equal(subscriptionPosts().length, 1);
+  assert.equal(calls.filter(c => c.method === 'DELETE' && c.path.includes('/subscriptions/')).length, 1);
+  assert.equal((await prisma.billingSubscription.findFirst()).state, 'CANCELLED');
+});
+
+test('pagamento pago entregue a profissional que ficou inelegível vai a revisão (não entrega)', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  process.env.OWNER_ALERT_WHATSAPP = '11988887777';
+  await criarProfissional({ cpf: CPF });
+  await entregar((await criarLead()).id);
+  const l2 = await criarLead({ whatsapp: '11955552020' });
+  await distribuirLeadModeloNovo(l2.id);
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await processarOutbox();
+  await webhook('QUERO ESTE', { id: 'q1' });
+  const [oferta] = await entregasDoLead(l2.id);
+  await prisma.professional.update({ where: { id: 'p1' }, data: { status: 'bloqueado' } }); // bloqueado após a cobrança
+  const antes = textos().length;
+  await asaasPost('PAYMENT_RECEIVED', 'pay-blocked', { id: oferta.paymentId, externalReference: oferta.id, value: 20 });
+  await processarOutbox();
+  assert.equal((await prisma.leadDelivery.findUnique({ where: { id: oferta.id } })).estado, 'AGUARDANDO_PAGAMENTO');
+  assert.equal((await prisma.leadDelivery.findUnique({ where: { id: oferta.id } })).cobrancaEstado, 'REVIEW');
+  assert.equal(textos().slice(antes).filter(t => t.includes('11955552020')).length, 0);
+  assert.ok(await prisma.outboundMessage.findFirst({ where: { key: { startsWith: 'alert:pagamento-revisao:' } } }));
+});
+
+test('webhook avulso com valor divergente não entrega: registra para conciliação', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  process.env.OWNER_ALERT_WHATSAPP = '11988887777';
+  await criarProfissional({ cpf: CPF });
+  await entregar((await criarLead()).id);
+  const l2 = await criarLead({ whatsapp: '11955553030' });
+  await distribuirLeadModeloNovo(l2.id);
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await processarOutbox();
+  await webhook('QUERO ESTE', { id: 'q1' });
+  const [oferta] = await entregasDoLead(l2.id);
+  const antes = textos().length;
+  // valor divergente (R$ 99 != R$ 20 persistidos).
+  await asaasPost('PAYMENT_RECEIVED', 'pay-divergente', { id: oferta.paymentId, externalReference: oferta.id, value: 99 });
+  await processarOutbox();
+  assert.notEqual((await prisma.leadDelivery.findUnique({ where: { id: oferta.id } })).estado, 'ENTREGUE');
+  assert.equal(textos().slice(antes).filter(t => t.includes('11955553030')).length, 0);
+  assert.ok(await prisma.outboundMessage.findFirst({ where: { key: { startsWith: 'alert:pagamento-revisao:' } } }));
 });

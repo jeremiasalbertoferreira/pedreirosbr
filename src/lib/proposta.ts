@@ -64,7 +64,10 @@ export function modeloPorClienteAtivo(env: Env = process.env): boolean {
   const override = (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase();
   if (override === "true") return true;
   if (override === "false") return false;
-  return (env.ASAAS_BILLING_ENABLED ?? "").trim().toLowerCase() === "true";
+  // Mesma condição da emissão (asaas.cobrancaAutomaticaHabilitada): billing ligado E Asaas configurado.
+  // Replicado aqui para evitar ciclo de import; assim o texto não anuncia cobrança sem o Asaas pronto.
+  return (env.ASAAS_BILLING_ENABLED ?? "").trim().toLowerCase() === "true" &&
+    !!env.ASAAS_API_KEY && ["sandbox", "production"].includes((env.ASAAS_ENV ?? "").trim());
 }
 
 /**

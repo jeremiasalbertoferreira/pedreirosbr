@@ -5,9 +5,9 @@ import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada,
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
-import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoMeusPedidos } from "../../../../lib/comandos-whatsapp";
+import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos } from "../../../../lib/comandos-whatsapp";
 import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "../../../../lib/proposta";
-import { aceitarOfertaPaga, recusarOfertaPaga, assinarModeloNovo, resumoMeusPedidos, tratarCpfModeloNovo } from "../../../../lib/modelo-novo";
+import { aceitarOfertaPaga, recusarOfertaPaga, assinarModeloNovo, confirmarAssinaturaModeloNovo, resumoMeusPedidos, tratarCpfModeloNovo } from "../../../../lib/modelo-novo";
 import { registrarEntrada } from "../../../../lib/contato-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
@@ -235,7 +235,9 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId); return; }
   const normalizado = texto.trim().toLowerCase();
   const comandoCancelamento = ehComandoCancelamento(texto);
-  if (!comandoCancelamento && await confirmarWhatsApp(de, texto)) return;
+  const comandoConfirmarAssinatura = ehComandoConfirmarAssinatura(texto);
+  // "CONFIRMAR ASSINATURA" começa com "confirmar"; não deixe a confirmação de telefone interceptá-lo.
+  if (!comandoCancelamento && !comandoConfirmarAssinatura && await confirmarWhatsApp(de, texto)) return;
   // Moderação de fotos pelo operador (APROVAR/REMOVER FOTO), só do número OWNER_ALERT_WHATSAPP.
   if (await tratarComandoModeracaoFoto(de, texto, enviarMensagemTexto)) return;
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
@@ -292,6 +294,7 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
       return;
     }
     if (ehComandoAssinar(texto)) { await enviarMensagemTexto(de, await assinarModeloNovo(profissional)); return; }
+    if (comandoConfirmarAssinatura) { await enviarMensagemTexto(de, await confirmarAssinaturaModeloNovo(profissional)); return; }
     const soNumeros = texto.replace(/\D/g, "");
     if ((soNumeros.length === 11 || soNumeros.length === 14) && texto.replace(/[\d\s.\-/]/g, "") === "") {
       const resposta = await tratarCpfModeloNovo(profissional, soNumeros);
