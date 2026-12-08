@@ -83,6 +83,17 @@ export async function processarOutbox() {
         entrega.professional.whatsapp === job.recipient && !!entrega.lead.verifiedAt && !!entrega.lead.consentAt &&
         entrega.lead.createdAt >= inicioDaJanelaDeEntrega();
       if (!ok) {
+        // Pedido venceu/perdeu consentimento antes do envio: um grátis/assinatura NÃO deve consumir a
+        // cota sem o contato chegar. Cancela a entrega (libera o pedido/cota); PAGO segue para revisão
+        // (o pagador precisa ser atendido manualmente).
+        if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
+          await prisma.$transaction([
+            prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: "ENTREGUE" }, data: { estado: "CANCELADO", entregueEm: null } }),
+            prisma.outboundMessage.delete({ where: { key: job.key } }),
+          ]);
+          processed++;
+          continue;
+        }
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }
@@ -191,14 +202,19 @@ export async function processarOutbox() {
       const temAssinanteAtivo = await cidadeTemAssinanteAtivo(prisma, lead.territorySlug);
       const profissionaisCadastrados = await prisma.professional.count({ where: { territorySlug: lead.territorySlug } });
       situacaoOperador = situacaoAvisoOperador({ profissionaisCadastrados, temAssinanteAtivo });
-      // Modelo novo: diz ao operador se o pedido já foi encaminhado a um profissional e como (grátis/pago/assinatura).
+      // Modelo novo: diz ao operador o estado real — entregue (grátis/assinante), oferta paga enviada,
+      // oferta paga ainda pendente de envio, ou sem profissional apto.
       if (!ofertaVagaCidadeHabilitada()) {
         const entrega = await prisma.leadDelivery.findFirst({
           where: { leadId: lead.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] } },
-          orderBy: { createdAt: "desc" }, select: { tipo: true },
+          orderBy: { createdAt: "desc" }, select: { tipo: true, estado: true, ofertaEnviadaEm: true },
         });
-        const comoFoi = !entrega ? null : entrega.tipo === "ASSINATURA" ? "assinante" : entrega.tipo === "GRATIS" ? "grátis" : "pago";
-        resumoOperador = `${payload.summary}${comoFoi ? ` — Encaminhado a um profissional (${comoFoi}).` : " — Sem profissional apto no momento; o pedido aguarda."}`;
+        let linha: string;
+        if (!entrega) linha = "Sem profissional apto no momento; o pedido aguarda.";
+        else if (entrega.estado === "ENTREGUE") linha = `Entregue a um profissional (${entrega.tipo === "ASSINATURA" ? "assinante" : "grátis"}).`;
+        else if (entrega.ofertaEnviadaEm) linha = "Oferta paga enviada a um profissional; aguardando QUERO ESTE/pagamento.";
+        else linha = "Oferta paga a um profissional pendente de envio.";
+        resumoOperador = `${payload.summary} — ${linha}`;
       }
     }
     const result = job.kind === "BILLING" ? await enviarAvisoFinanceiro(job.recipient, payload.action, billingCity)
@@ -215,6 +231,21 @@ export async function processarOutbox() {
       } });
       processed++;
       continue;
+    }
+    // Envio definitivo que falhou numa entrega grátis/assinatura: não consome a cota. Cancela a entrega
+    // e devolve o pedido à fila (vai a outro apto). PAGO (telefone após pagamento) fica em REVIEW —
+    // o pagador precisa receber, então o operador concilia em vez de reenfileirar.
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && !(result.ok && result.messageId)) {
+      const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId } });
+      if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
+        await prisma.$transaction([
+          prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: "ENTREGUE" }, data: { estado: "CANCELADO", entregueEm: null } }),
+          prisma.lead.updateMany({ where: { id: payload.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
+          prisma.outboundMessage.delete({ where: { key: job.key } }),
+        ]);
+        processed++;
+        continue;
+      }
     }
     await prisma.outboundMessage.update({ where: { key: job.key }, data: {
       state: result.ok && result.messageId ? "SENT" : "REVIEW", messageId: result.messageId,

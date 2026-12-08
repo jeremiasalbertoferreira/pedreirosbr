@@ -30,7 +30,7 @@ export function ehComandoPararPedidos(texto: string): boolean {
 
 const QUERO_ESTE = new Set([
   "quero este", "quero esse", "quero este pedido", "quero esse pedido",
-  "quero este cliente", "quero esse cliente", "quero o contato", "quero o cliente", "aceito", "aceitar",
+  "quero este cliente", "quero esse cliente", "quero o contato", "quero o cliente",
 ]);
 const NAO_QUERO = new Set([
   "nao quero", "nao quero este", "nao quero esse", "nao quero este pedido", "nao quero esse pedido",

@@ -15,7 +15,7 @@ import { processarUmaVez } from "../../../../lib/webhook-receipt";
 import { mensagensDoNumero, entradasDoNumero, type MensagemMeta, type EntradaMeta } from "../../../../lib/whatsapp-payload";
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
-import { canonicoWhatsApp } from "../../../../lib/public-request";
+import { canonicoWhatsApp, CONSENT_VERSION_PROFISSIONAL } from "../../../../lib/public-request";
 import { tratarComandoPerfil, tratarFotoRecebida } from "../../../../lib/perfil-publico/comandos";
 import { tratarComandoModeracaoFoto } from "../../../../lib/perfil-publico/moderacao";
 import type { MidiaImagem } from "../../../../lib/whatsapp-payload";
@@ -154,11 +154,11 @@ async function responderCliente(de: string, zap: string, normalizado: string) {
 
 type ProfissionalBasico = { id: string; verifiedAt: Date | null; status: string };
 
-/** Liga recebePedidos (idempotente). true se acabou de ligar; false se já estava ligado. */
+/** Liga recebePedidos (idempotente). true se acabou de ligar; false se já estava ligado. Grava versão/origem do aceite. */
 async function ativarRecebePedidos(professionalId: string): Promise<boolean> {
   const r = await prisma.professional.updateMany({
     where: { id: professionalId, recebePedidos: false },
-    data: { recebePedidos: true, recebePedidosEm: new Date() },
+    data: { recebePedidos: true, recebePedidosEm: new Date(), recebePedidosVersao: CONSENT_VERSION_PROFISSIONAL, recebePedidosOrigem: "whatsapp" },
   });
   return r.count > 0;
 }
@@ -224,7 +224,7 @@ async function responderModeloNovo(
     return;
   }
   await orientarUmaVezPorHora(de, "proposta-help",
-    `${primeiroNome}, ${descricaoPropostaPedreiro()} Para receber os contatos de clientes de ${cidadeLabel}, envie RECEBER PEDIDOS; para parar, PARAR PEDIDOS. Como funciona: pedreirosbr.com.br/para-pedreiros`);
+    `${primeiroNome}, ${descricaoPropostaPedreiro()} Comandos: RECEBER PEDIDOS (ativar) · PARAR PEDIDOS (pausar) · QUERO ESTE (aceitar um pedido pago) · NAO QUERO (dispensar) · ASSINAR (assinatura mensal) · MEUS PEDIDOS (sua situação). Como funciona: pedreirosbr.com.br/para-pedreiros`);
 }
 
 async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string) {

@@ -1,5 +1,10 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
-import { ofertaVagaCidadeHabilitada } from "./proposta";
+import { ofertaVagaCidadeHabilitada, pedidosGratisLimite } from "./proposta";
+
+/** Cobrança por cliente/assinatura ligada (réplica de asaas.cobrancaAutomaticaHabilitada, evitando ciclo de import). */
+function cobrancaLigada(): boolean {
+  return process.env.ASAAS_BILLING_ENABLED === "true" && !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "");
+}
 
 /**
  * Prazo em que um pedido confirmado e autorizado pode ser entregue a um
@@ -96,10 +101,20 @@ export async function recontarLeadsTerritorio(db: Db, territorySlug: string): Pr
  */
 export async function cidadeTemAssinanteAtivo(db: Db, territorySlug: string): Promise<boolean> {
   if (!ofertaVagaCidadeHabilitada()) {
-    const apto = await db.professional.findFirst({
-      where: { territorySlug, verifiedAt: { not: null }, recebePedidos: true }, select: { id: true },
+    const aptos = await db.professional.findMany({
+      where: { territorySlug, verifiedAt: { not: null }, recebePedidos: true }, select: { id: true, status: true },
     });
-    return !!apto;
+    if (!aptos.length) return false;
+    // Com a cobrança ligada, qualquer apto recebe (grátis, assinante ou oferta paga).
+    if (cobrancaLigada()) return true;
+    // Cobrança desligada: só recebe quem é assinante em dia ou ainda tem clientes grátis.
+    if (aptos.some(a => a.status === "assinante")) return true;
+    const limite = pedidosGratisLimite();
+    for (const a of aptos) {
+      const usados = await db.leadDelivery.count({ where: { professionalId: a.id, tipo: "GRATIS", estado: "ENTREGUE" } });
+      if (usados < limite) return true;
+    }
+    return false;
   }
   const seat = await db.territorySeat.findUnique({ where: { territorySlug } });
   if (!seat) return false;

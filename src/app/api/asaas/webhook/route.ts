@@ -15,7 +15,7 @@ function validDate(value: unknown): value is string {
 
 type Event = {
   id: string; event: string; dateCreated: string;
-  payment?: { id?: string; subscription?: string; customer?: string; externalReference?: string; dueDate?: string };
+  payment?: { id?: string; subscription?: string; customer?: string; externalReference?: string; dueDate?: string; value?: number };
   subscription?: { id?: string; customer?: string; externalReference?: string };
 };
 
@@ -114,7 +114,7 @@ export async function POST(req: NextRequest) {
         // Só a PRIMEIRA ativação (de um estado não contratado) liga o recebimento. Renovação após atraso
         // (inadimplente→assinante) ou pagamento de quem já é assinante NÃO mexe na preferência: uma pausa
         // por PARAR PEDIDOS é preservada através da inadimplência.
-        ...(paid && !["assinante", "inadimplente"].includes(professional.status) ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
+        ...(paid && !["assinante", "inadimplente"].includes(professional.status) ? { recebePedidos: true, recebePedidosEm: new Date(), recebePedidosVersao: "pagamento-assinatura", recebePedidosOrigem: "pagamento" } : {}),
       } });
       if (cancelled) await tx.territorySeat.deleteMany({ where: { professionalId: billing.professionalId, territorySlug: billing.territorySlug } });
       await tx.territoryEvent.create({ data: {
@@ -158,15 +158,20 @@ async function processarCobrancaAvulsa(body: Event) {
   if (!pay || typeof pay.id !== "string" || typeof pay.customer !== "string") {
     return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
   }
+  // Vínculo EXATO com uma cobrança nossa emitida: só o paymentId gravado localmente conta. Uma cobrança
+  // só encontrada por externalReference (sem paymentId gravado) exige conciliação, não entrega automática.
+  const entrega = await prisma.leadDelivery.findFirst({ where: { paymentId: pay.id } });
   const ref = typeof pay.externalReference === "string" ? pay.externalReference : null;
-  const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });
-  if (!entrega || entrega.tipo !== "PAGO") return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
-  if (entrega.customerId && entrega.customerId !== pay.customer) return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  const valorConfere = typeof pay.value !== "number" ? true : Math.round(pay.value * 100) === entrega?.valorCentavos;
+  const vinculoExato = !!entrega && entrega.tipo === "PAGO" && entrega.cobrancaEstado === "EMITIDA" &&
+    !!entrega.customerId && entrega.customerId === pay.customer && (!ref || ref === entrega.id) && valorConfere;
+  // Conta Asaas compartilhada: sem vínculo exato, é de outro sistema ou precisa de conciliação. Nunca entrega.
+  if (!vinculoExato) return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
   const paid = body.event === "PAYMENT_RECEIVED" || body.event === "PAYMENT_CONFIRMED";
   // Atraso/estorno/exclusão de cobrança avulsa: o worker (24 h) e o diagnóstico cuidam; nada a entregar aqui.
   if (!paid) return NextResponse.json({ ok: true, ignorado: "evento_nao_utilizado" });
   try {
-    await processarUmaVez("asaas", body.id, () => entregarPagamentoConfirmado(entrega.id));
+    await processarUmaVez("asaas", body.id, () => entregarPagamentoConfirmado(entrega!.id));
   } catch {
     console.error("[webhook/asaas] cobrança avulsa pendente; retry permitido");
     return NextResponse.json({ ok: false }, { status: 503 });

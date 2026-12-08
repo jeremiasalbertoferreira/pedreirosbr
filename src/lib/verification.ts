@@ -67,13 +67,14 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
       if (billing && existing!.territorySlug !== data.territorySlug) {
         response = "Seu telefone foi confirmado, mas sua cidade tem uma assinatura ou reserva vinculada. A mudança de cidade precisa de atendimento; seu cadastro atual foi preservado.";
       } else {
+        const optIn = querReceber ? { recebePedidos: true, recebePedidosEm: new Date(), recebePedidosVersao: versaoAceita, recebePedidosOrigem: "cadastro" } : {};
         await tx.professional.upsert({ where: { whatsapp }, create: {
           nome: data.nome, whatsapp, territorySlug: data.territorySlug, origem: "para-pedreiros",
           verifiedAt: new Date(), consentAt: new Date(), consentVersion: versaoAceita,
-          ...(querReceber ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
+          ...optIn,
         }, update: {
           nome: data.nome, territorySlug: data.territorySlug, verifiedAt: new Date(), consentAt: new Date(), consentVersion: versaoAceita,
-          ...(querReceber ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
+          ...optIn,
           ...(existing && ["recusado", "expirado"].includes(existing.status) ? { status: "capturado", createdAt: new Date() } : {}),
           ...(existing && existing.territorySlug !== data.territorySlug ? { createdAt: new Date(), status: "capturado" } : {}),
         } });

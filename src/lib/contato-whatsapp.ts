@@ -17,6 +17,9 @@ export const MARGEM_JANELA_MIN = 15;
  */
 export async function registrarEntrada(db: Db, whatsapp: string, quando: Date = new Date()): Promise<void> {
   if (!whatsapp) return;
+  // Relógio do remetente adiantado não pode abrir a janela: ignora instante no futuro.
+  const agora = new Date();
+  if (quando.getTime() > agora.getTime()) return;
   await db.contatoWhatsapp.upsert({
     where: { whatsapp },
     create: { whatsapp, ultimaEntradaEm: quando },
@@ -39,5 +42,7 @@ export async function janelaAberta(db: Db, whatsapp: string, agora: Date = new D
   const contato = await db.contatoWhatsapp.findUnique({ where: { whatsapp } });
   if (!contato) return false;
   const limiteMs = (24 * 60 - MARGEM_JANELA_MIN) * 60000;
-  return agora.getTime() - contato.ultimaEntradaEm.getTime() < limiteMs;
+  const decorrido = agora.getTime() - contato.ultimaEntradaEm.getTime();
+  // Registro no futuro (relógio adiantado): diferença negativa NÃO abre a janela. Fail-closed.
+  return decorrido >= 0 && decorrido < limiteMs;
 }

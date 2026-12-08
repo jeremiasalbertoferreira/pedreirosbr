@@ -339,11 +339,21 @@ test('aviso ao operador não é enviado para pedido fora do prazo ou EXPIRED', a
 
 // ---- Janela 24h: só avança; registra qualquer tipo de mensagem; sem timestamp não atualiza ----
 test('registrarEntrada só avança o instante (reenvio/lote fora de ordem não regride)', async () => {
-  const t1 = new Date('2026-12-08T12:00:00Z');
-  const t0 = new Date('2026-12-08T10:00:00Z');
+  const t1 = new Date(Date.now() - 3600000); // 1h atrás
+  const t0 = new Date(Date.now() - 7200000); // 2h atrás (mais antigo)
   await registrarEntrada(prisma, '5511900000001', t1);
   await registrarEntrada(prisma, '5511900000001', t0); // mais antigo: não regride
   assert.deepEqual((await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } })).ultimaEntradaEm, t1);
+});
+test('registrarEntrada ignora instante no futuro; janelaAberta é fail-closed com registro adiantado', async () => {
+  const futuro = new Date(Date.now() + 3600000); // relógio do remetente adiantado
+  await registrarEntrada(prisma, '5511900000001', futuro);
+  // Não gravou nada (não abre a janela com data no futuro).
+  assert.equal(await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } }), null);
+  assert.equal(await janelaAberta(prisma, '5511900000001'), false);
+  // Mesmo que um registro adiantado tenha sido persistido por outra via, a leitura é fail-closed.
+  await prisma.contatoWhatsapp.create({ data: { whatsapp: '5511900000002', ultimaEntradaEm: futuro } });
+  assert.equal(await janelaAberta(prisma, '5511900000002'), false);
 });
 test('webhook: reenvio não reabre a janela e mensagem SEM TEXTO (imagem) também registra entrada', async () => {
   const ts = Math.floor(Date.now() / 1000) - 3600; // 1h atrás

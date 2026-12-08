@@ -354,7 +354,8 @@ export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<Resu
   if (!d.lead || !d.lead.verifiedAt || !d.lead.consentAt || d.lead.createdAt < inicioDaJanelaDeEntrega()) {
     return { ok: false, motivo: "pedido_expirado", leadDeliveryId };
   }
-  const valorCentavos = precoPorClienteCentavos();
+  // Cobra o preço PERSISTIDO na oferta (o que o profissional viu), não o do ambiente agora.
+  const valorCentavos = d.valorCentavos ?? precoPorClienteCentavos();
   // Reserva durável ANTES do POST: só sai de OFERECIDO/AGUARDANDO_PAGAMENTO sem cobrança emitida.
   const claimed = await prisma.leadDelivery.updateMany({
     where: { id: leadDeliveryId, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] },
@@ -418,32 +419,51 @@ export async function gerarAssinaturaPedreiro(opts: { professionalId: string; cp
   const professional = await prisma.professional.findUniqueOrThrow({ where: { id: opts.professionalId } });
   if (!professional.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado" };
   const cpf = opts.cpf ?? professional.cpf ?? undefined;
-  if (!cpf) return { ok: false, motivo: "cpf_ausente" };
   const environment = process.env.ASAAS_ENV!;
-  try {
-    await prisma.billingSubscription.create({ data: {
-      professionalId: opts.professionalId, territorySlug: professional.territorySlug, environment,
-    } });
-  } catch (error) {
-    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
-    const existing = await prisma.billingSubscription.findUnique({ where: { professionalId: opts.professionalId } });
-    if (!existing) return { ok: false, motivo: "assinatura_requer_revisao" };
-    if (existing.environment !== environment) return { ok: false, motivo: "assinatura_requer_revisao" };
-    if (existing.state === "CANCELLED") {
-      // Quem cancelou e quer voltar precisa de uma nova recorrência: reconciliação humana (raro).
-      return { ok: false, motivo: "assinatura_requer_revisao" };
-    }
-    if (existing.state === "READY" && !existing.cancellationState && existing.subscriptionId) return linkDaAssinatura(existing.subscriptionId);
-    if (existing.state === "CREATING") {
-      // Retomar emissão pendente (ex.: ASSINAR pediu CPF antes de emitir). Segue para o POST abaixo.
-    } else {
-      return { ok: false, motivo: "assinatura_requer_revisao" };
-    }
+  const where = { professionalId: opts.professionalId };
+
+  // Decisão atômica de QUEM emite, serializada por profissional (FOR UPDATE quando a linha existe).
+  // Estados: AGUARDANDO_CPF (ASSINAR sem CPF, aguardando documento) → EMITINDO (reservado p/ o POST,
+  // mutex) → READY. Só UMA execução transiciona para EMITINDO; as demais recebem "em andamento".
+  async function decidir(): Promise<"EMITIR" | "PEDIR_CPF" | "EM_ANDAMENTO" | "REVISAO" | { link: string }> {
+    return prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT "professionalId" FROM "BillingSubscription" WHERE "professionalId" = ${opts.professionalId} FOR UPDATE`;
+      const existing = await tx.billingSubscription.findUnique({ where });
+      if (!existing) {
+        await tx.billingSubscription.create({ data: {
+          professionalId: opts.professionalId, territorySlug: professional.territorySlug, environment,
+          state: cpf ? "EMITINDO" : "AGUARDANDO_CPF",
+        } });
+        return cpf ? "EMITIR" : "PEDIR_CPF";
+      }
+      if (existing.environment !== environment) return "REVISAO";
+      if (existing.state === "READY" && !existing.cancellationState && existing.subscriptionId) return { link: existing.subscriptionId };
+      if (existing.state === "AGUARDANDO_CPF") {
+        if (!cpf) return "PEDIR_CPF";
+        await tx.billingSubscription.update({ where, data: { state: "EMITINDO" } });
+        return "EMITIR";
+      }
+      if (existing.state === "EMITINDO") return "EM_ANDAMENTO"; // outra execução está emitindo
+      // READY-sem-id, CANCELLED, REVIEW, CREATING (legado): exigem conciliação humana.
+      return "REVISAO";
+    });
   }
 
-  const where = { professionalId: opts.professionalId };
+  let decisao;
+  try { decisao = await decidir(); }
+  catch (error) {
+    // Corrida na primeira criação: a perdedora recai em "existing" e decide de novo (agora sob FOR UPDATE).
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") decisao = await decidir();
+    else throw error;
+  }
+  if (decisao === "PEDIR_CPF") return { ok: false, motivo: "cpf_ausente" };
+  if (decisao === "EM_ANDAMENTO") return { ok: false, motivo: "assinatura_em_andamento" };
+  if (decisao === "REVISAO") return { ok: false, motivo: "assinatura_requer_revisao" };
+  if (typeof decisao === "object") return linkDaAssinatura(decisao.link);
+
+  // decisao === "EMITIR": esta execução reservou a emissão (state=EMITINDO) e o cpf está presente.
   try {
-    const customerId = await obterOuCriarCustomerAsaas({ professionalId: opts.professionalId, nome: professional.nome, whatsapp: professional.whatsapp, cpf });
+    const customerId = await obterOuCriarCustomerAsaas({ professionalId: opts.professionalId, nome: professional.nome, whatsapp: professional.whatsapp, cpf: cpf! });
     await prisma.billingSubscription.update({ where, data: { customerId } });
     const previous = await asaasFetch<{ data?: { id: string }[]; hasMore?: boolean }>(
       `/subscriptions?customer=${encodeURIComponent(customerId)}`, { method: "GET" },
@@ -460,15 +480,15 @@ export async function gerarAssinaturaPedreiro(opts: { professionalId: string; cp
     return linkDaAssinatura(subscriptionId);
   } catch (error) {
     if (error instanceof Error && error.message === "asaas_http_400") {
-      // Recusa determinística dos dados (CPF/CNPJ). Nada foi emitido: desfazer a reserva CREATING
+      // Recusa determinística dos dados (CPF/CNPJ). Nada foi emitido: desfazer a reserva EMITINDO
       // e limpar o CPF para a pessoa corrigir, em vez de travar em REVIEW.
-      const removed = await prisma.billingSubscription.deleteMany({ where: { ...where, state: "CREATING", customerId: null, subscriptionId: null } });
+      const removed = await prisma.billingSubscription.deleteMany({ where: { ...where, state: "EMITINDO", subscriptionId: null } });
       if (removed.count) {
         await prisma.professional.update({ where: { id: opts.professionalId }, data: { cpf: null } }).catch(() => {});
         return { ok: false, motivo: "dados_recusados" };
       }
     }
-    await prisma.billingSubscription.update({ where, data: { state: "REVIEW" } }).catch(() => {});
+    await prisma.billingSubscription.updateMany({ where: { ...where, state: "EMITINDO" }, data: { state: "REVIEW" } }).catch(() => {});
     console.warn("[asaas] assinatura requer reconciliacao; nova emissao bloqueada");
     return { ok: false, motivo: "assinatura_requer_revisao" };
   }
