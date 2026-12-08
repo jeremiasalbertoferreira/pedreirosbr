@@ -299,10 +299,11 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
   // profissional confirmado simplesmente não gera ação (tratarFotoRecebida devolve false).
   if (media) {
-    // Imagem de PROFISSIONAL vai ao portfólio (fase 8). Se não for (cliente), e houver um escopo ativo no
-    // passo FOTOS (fase 11), a imagem é foto do pedido. Qualquer outra imagem é ignorada, como antes.
+    // Foto do cliente no passo FOTOS do escopo (fase 11) tem PRECEDÊNCIA: a imagem de um número que também é
+    // profissional não vai para o portfólio quando pertence ao pedido em curso. Sem escopo ativo no passo
+    // FOTOS, a imagem segue para o portfólio do perfil (fase 8); de quem não é nenhum dos dois, é ignorada.
+    if (await tratarFotoEscopo(de, media, mensagemId)) return;
     if (await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId)) return;
-    await tratarFotoEscopo(de, media, mensagemId);
     return;
   }
   // Áudio (onboarding por voz, fase 8): transcrito só com IA configurada; sem IA, pede texto. Encerra aqui.
@@ -337,9 +338,10 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   if (profissionais.length > 1) throw new Error("remetente_ambiguo");
   const profissional = profissionais[0];
   if (!profissional) { await responderCliente(de, zap, normalizado, texto, mensagemId); return; }
-  // O remetente também é profissional. Ainda assim, SAIR/NÃO/PARAR revoga os pedidos de cliente que
-  // este mesmo número tenha autorizado — o papel de cliente não fica preso ao cadastro profissional.
-  if (/^(sair|parar)[\s!.]*$/.test(normalizado)) { await revogarPedidosDoCliente(zap); }
+  // O remetente também é profissional. Ainda assim, SAIR/PARAR/APAGAR revoga os pedidos de cliente que
+  // este mesmo número tenha autorizado E interrompe o escopo do cliente (fase 11) — o papel de cliente não
+  // fica preso ao cadastro profissional. (SAIR/APAGAR do escopo funcionam em qualquer passo, nos dois papéis.)
+  if (/^(sair|parar|apagar)[\s!.]*$/.test(normalizado)) { await revogarPedidosDoCliente(zap); await interromperEscopo(zap); }
   const cidade = getCidade(profissional.territorySlug);
   const cidadeLabel = cidade ? `${cidade.nome}/${cidade.uf}` : profissional.territorySlug;
   const primeiroNome = profissional.nome.split(" ")[0];
@@ -400,6 +402,10 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
       const resposta = await tratarCpfModeloNovo(profissional, soNumeros);
       if (resposta) { await enviarMensagemTexto(de, resposta); return; }
     }
+    // Número de duplo papel (profissional + cliente): se nada acima era comando de profissional e este
+    // número tem um escopo de cliente ativo (fase 11), a mensagem é resposta do escopo. Não captura o opt-in
+    // "QUERO" nem a recusa (SAIR/NÃO), já tratados — só as respostas do escopo (números, PULAR, bairro, PRONTO).
+    if (!recusa && !/^quero[!.]*$/.test(normalizado) && await tratarRespostaEscopo(zap, texto, mensagemId)) return;
     await responderModeloNovo(de, profissional, cidadeLabel, primeiroNome, normalizado, recusa);
     return;
   }

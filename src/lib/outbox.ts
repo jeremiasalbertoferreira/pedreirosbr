@@ -12,7 +12,7 @@ import { elegivelParaEntrega, revisarEntregaPaga, liberarOfertaNaoEnviada } from
 import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
-import { detalhesEscopoParaProfissional, enfileirarFotosParaProfissional } from "./escopo";
+import { detalhesEscopoParaProfissional, enfileirarFotosParaProfissional, escopoInterrompido } from "./escopo";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -73,6 +73,15 @@ export async function processarOutbox() {
     if (job.kind === "TEXT" && job.key.startsWith("nominal-ask:")) {
       if (!(await janelaAberta(prisma, paraFormatoInternacional(job.recipient)))) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 3600000) } });
+        continue;
+      }
+    }
+    // Escopo do cliente (fase 11): uma pergunta/resumo pendente NÃO deve sair se o cliente cancelou (SAIR/
+    // APAGAR) ou o escopo expirou entre o enfileiramento e o envio. Descarta o job nesse caso.
+    if (job.kind === "TEXT" && job.key.startsWith("escopo:")) {
+      const leadIdEscopo = job.key.split(":")[2];
+      if (leadIdEscopo && (await escopoInterrompido(leadIdEscopo))) {
+        await prisma.outboundMessage.delete({ where: { key: job.key } });
         continue;
       }
     }
@@ -184,11 +193,23 @@ export async function processarOutbox() {
       continue;
     }
     if (job.kind === "LEAD_FOTO") {
-      // Foto do escopo do cliente (fase 11) entregue ao profissional — só é enfileirada quando o contato já
-      // foi entregue (abaixo), então aqui é só enviar a imagem. Bytes apagados (retenção/expiração) → REVIEW.
+      // Foto do escopo do cliente (fase 11). Revalida NA HORA DO ENVIO que a entrega do contato A ESTE
+      // profissional segue ENTREGUE e o pedido ainda é repassável — se o callback marcou a entrega como
+      // falha e o pedido voltou à fila (indo a outro profissional), a foto NÃO sai para o destinatário errado.
       const foto = await prisma.leadFoto.findUnique({ where: { id: String(payload.leadFotoId ?? "") } });
-      if (!foto || foto.apagadaEm || foto.bytes.length === 0) {
+      const entregaFoto = typeof payload.leadDeliveryId === "string"
+        ? await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } })
+        : null;
+      const fotoValida = !!foto && !foto.apagadaEm && foto.bytes.length > 0 && !!entregaFoto &&
+        entregaFoto.estado === "ENTREGUE" && entregaFoto.professional.whatsapp === job.recipient && podeRepassar(entregaFoto.lead);
+      if (!fotoValida) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+      // Mídia livre só sai na janela de 24 h do profissional (não há template de mídia aprovado). Fechada,
+      // adia (tenta de novo em 1 h) em vez de falhar: o telefone já foi entregue à parte, a foto espera.
+      if (!(await janelaAberta(prisma, paraFormatoInternacional(job.recipient)))) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 3600000) } });
         continue;
       }
       const legenda = `Foto enviada pelo cliente${payload.city ? ` — pedido em ${payload.city}` : ""}.`;
@@ -327,9 +348,10 @@ export async function processarOutbox() {
       const oferta = tipo === "ASSINATURA" ? "assinatura" : tipo === "PAGO" ? "paga" : tipo === "PROPRIO" ? "proprio" : "gratis";
       const slug = typeof payload.territorySlug === "string" ? payload.territorySlug : null;
       await registrarEventoNegocio({ tipo: "contato_entregue", territorySlug: slug, leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId, dados: { oferta } });
-      // Escopo (fase 11): as fotos do cliente vão ao profissional SÓ agora, junto com a entrega do contato.
+      // Escopo (fase 11): as fotos do cliente vão ao profissional SÓ agora, junto com a entrega do contato,
+      // amarradas ao leadDeliveryId para revalidação no envio.
       if (typeof payload.leadId === "string" && typeof payload.professionalId === "string") {
-        await enfileirarFotosParaProfissional(payload.leadId, payload.professionalId, job.recipient, payload.city).catch(() => {});
+        await enfileirarFotosParaProfissional(payload.leadId, payload.professionalId, payload.leadDeliveryId, job.recipient, payload.city).catch(() => {});
       }
       if (tipo === "GRATIS" || tipo === "ASSINATURA" || tipo === "PROPRIO") {
         await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: slug, leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId, dados: { oferta } });

@@ -27,6 +27,7 @@ const { iniciarEscopo, expirarEscoposAntigos } = require('../src/lib/escopo.ts')
 const { distribuirLeadModeloNovo } = require('../src/lib/modelo-novo.ts');
 const { processarOutbox } = require('../src/lib/outbox.ts');
 const { rodarRetencaoLgpd } = require('../src/lib/retencao.ts');
+const { registrarEntrada } = require('../src/lib/contato-whatsapp.ts');
 
 const CLIENTE_FROM = '5511988887777';
 const CLIENTE_ZAP = '11988887777';
@@ -46,6 +47,8 @@ beforeEach(async () => {
   await prisma.leadScope.deleteMany();
   await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
+  await prisma.photoModerationLog.deleteMany();
+  await prisma.profilePhoto.deleteMany();
   await prisma.billingPayment.deleteMany();
   await prisma.billingSubscription.deleteMany();
   await prisma.evento.deleteMany();
@@ -88,6 +91,8 @@ after(async () => {
   await prisma.leadScope.deleteMany();
   await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
+  await prisma.photoModerationLog.deleteMany();
+  await prisma.profilePhoto.deleteMany();
   await prisma.evento.deleteMany();
   await prisma.professional.deleteMany();
   await prisma.territory.deleteMany();
@@ -138,10 +143,10 @@ test('fluxo completo sem IA: perguntas numeradas, respostas gravadas e resumo co
   assert.match(q1, /1\) Até 10 m²/);
   assert.ok((await prisma.evento.findMany({ where: { tipo: 'escopo_iniciado', leadId: lead.id } })).length === 1);
 
-  await responder('2', 'm-med');
+  await responder('3', 'm-med');
   let s = await scopeDe(lead.id);
   assert.equal(s.estado, 'BAIRRO');
-  assert.equal(s.medidas, 'Entre 10 e 30 m²');
+  assert.equal(s.medidas, 'Entre 30 e 60 m²'); // coerente com os 40 m² da simulação
 
   await responder('Jardim das Flores', 'm-bairro');
   s = await scopeDe(lead.id);
@@ -161,6 +166,7 @@ test('fluxo completo sem IA: perguntas numeradas, respostas gravadas e resumo co
   const resumo = await textoDoOutbox(`escopo:fim:${lead.id}`);
   assert.match(resumo, /estimativa, não orçamento/);
   assert.match(resumo, /o valor final é combinado com o profissional/);
+  assert.match(resumo, /Pela simulação que você fez no site/); // número atribuído à simulação, não às respostas
   assert.match(resumo, /R\$ 1\.234/); // número vem da calculadora (há medidas)
   assert.match(resumo, /Jardim das Flores/);
   assert.equal((await prisma.evento.findMany({ where: { tipo: 'escopo_concluido', leadId: lead.id } })).length, 1);
@@ -260,6 +266,7 @@ test('fotos vão ao profissional SÓ junto com a entrega do contato', async () =
   // Antes de qualquer entrega: nenhuma foto foi enfileirada ao profissional.
   assert.equal(await prisma.outboundMessage.count({ where: { kind: 'LEAD_FOTO' } }), 0);
 
+  await registrarEntrada(prisma, '5511999990001', new Date()); // janela do profissional aberta (ele escreveu)
   await distribuirLeadModeloNovo(lead.id); // cria a entrega grátis + a mensagem do contato
   await processarOutbox();                 // envia o telefone → entrega confirmada → enfileira a foto
   const fotoJobs = await prisma.outboundMessage.findMany({ where: { kind: 'LEAD_FOTO' } });
@@ -314,6 +321,96 @@ test('retenção LGPD apaga as fotos do escopo e limpa os textos do pedido', asy
   const s = await scopeDe(lead.id);
   assert.equal(s.bairro, null);
   assert.equal(s.medidas, null);
+});
+
+test('número de duplo papel (profissional + cliente) responde o escopo e SAIR o interrompe', async () => {
+  await criarProfissional({ whatsapp: CLIENTE_ZAP, recebePedidos: true, status: 'capturado' });
+  const lead = await criarLead(); // mesmo número do profissional, papel de cliente
+  await iniciarEscopo(lead.id);
+  assert.equal((await scopeDe(lead.id)).estado, 'MEDIDAS');
+  await responder('3', 'dr-1'); // tratado como resposta do escopo, não como comando de profissional
+  let s = await scopeDe(lead.id);
+  assert.equal(s.estado, 'BAIRRO');
+  assert.equal(s.medidas, 'Entre 30 e 60 m²');
+  await responder('SAIR', 'dr-sair');
+  s = await scopeDe(lead.id);
+  assert.equal(s.estado, 'ABANDONADO', 'SAIR interrompe o escopo mesmo no número de duplo papel');
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead.id } })).deliveryState, 'REVOKED');
+});
+
+test('foto de duplo papel no passo FOTOS vai ao escopo, não ao portfólio', async () => {
+  process.env.PERFIL_PUBLICO_ENABLED = 'true'; // portfólio do perfil ligado por padrão
+  await criarProfissional({ whatsapp: CLIENTE_ZAP, recebePedidos: true, status: 'capturado' });
+  const lead = await criarLead();
+  await prisma.leadScope.create({ data: { leadId: lead.id, estado: 'FOTOS' } });
+  await enviarFoto('dr-foto');
+  assert.equal(await prisma.leadFoto.count({ where: { leadId: lead.id } }), 1, 'virou foto do pedido');
+  assert.equal(await prisma.profilePhoto.count(), 0, 'não foi para o portfólio do perfil');
+});
+
+test('oferta paga não leva fotos: fotos só com a entrega do contato', async () => {
+  Object.assign(process.env, { PEDIDOS_GRATIS_LIMITE: '1', ASAAS_BILLING_ENABLED: 'true', ASAAS_API_KEY: 'k', ASAAS_ENV: 'sandbox' });
+  await criarProfissional({ recebePedidos: true, whatsapp: '11999990001' });
+  // Único grátis já consumido: o próximo contato é oferta PAGA.
+  const gasto = await criarLead({ whatsapp: '11955550000' });
+  await prisma.leadDelivery.create({ data: { leadId: gasto.id, professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE', entregueEm: new Date() } });
+  const lead = await criarLead();
+  await prisma.leadScope.create({ data: { leadId: lead.id, estado: 'FOTOS' } });
+  await prisma.leadFoto.create({ data: { leadId: lead.id, codigo: 'ofoto1', bytes: Buffer.from([1, 2, 3]), largura: 10, altura: 10, tamanhoBytes: 3, ordem: 0 } });
+  const r = await distribuirLeadModeloNovo(lead.id);
+  assert.equal(r.tipo, 'PAGO');
+  const entrega = await prisma.leadDelivery.findFirst({ where: { leadId: lead.id } });
+  assert.equal(entrega.estado, 'OFERECIDO');
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'OFERTA' } }), 1);
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'LEAD_FOTO' } }), 0, 'oferta (sem telefone) não leva fotos');
+});
+
+test('foto é adiada quando a janela do profissional está fechada (sem template de mídia)', async () => {
+  await criarProfissional({ recebePedidos: true, whatsapp: '11999990001' });
+  const lead = await criarLead();
+  await prisma.leadScope.create({ data: { leadId: lead.id, estado: 'FOTOS' } });
+  await prisma.leadFoto.create({ data: { leadId: lead.id, codigo: 'wfoto1', bytes: Buffer.from([1, 2, 3]), largura: 10, altura: 10, tamanhoBytes: 3, ordem: 0 } });
+  // Sem registrarEntrada: a janela de 24 h do profissional está FECHADA.
+  await distribuirLeadModeloNovo(lead.id);
+  await processarOutbox(); // contato entregue por template → enfileira a foto
+  const job = await prisma.outboundMessage.findFirst({ where: { kind: 'LEAD_FOTO' } });
+  assert.ok(job, 'foto enfileirada após a entrega');
+  calls.length = 0;
+  await processarOutbox(); // janela fechada → adia, não envia mídia
+  const after = await prisma.outboundMessage.findUnique({ where: { key: job.key } });
+  assert.equal(after.state, 'PENDING');
+  assert.ok(after.nextAttemptAt > new Date(), 'reagendada para depois');
+  assert.ok(!calls.some(c => c.path.endsWith('/media') && c.method === 'POST'), 'não tentou enviar a imagem fora da janela');
+});
+
+test('upload de foto depois de SAIR não é gravado (escopo interrompido)', async () => {
+  const lead = await criarLead();
+  await prisma.leadScope.create({ data: { leadId: lead.id, estado: 'FOTOS' } });
+  await responder('SAIR', 'us-sair');
+  assert.equal((await scopeDe(lead.id)).estado, 'ABANDONADO');
+  await enviarFoto('us-foto'); // escopo já terminou → imagem ignorada
+  assert.equal(await prisma.leadFoto.count({ where: { leadId: lead.id } }), 0, 'nenhuma foto gravada após SAIR');
+});
+
+test('pedido sem serviço conhecido (marcador) pergunta o tipo de serviço primeiro', async () => {
+  const lead = await criarLead({ servico: 'orcamento', resultado: { summary: 'Pedido de orçamento', materials: '' } });
+  await iniciarEscopo(lead.id);
+  assert.equal((await scopeDe(lead.id)).estado, 'SERVICO');
+  const q = await textoDoOutbox(`escopo:q:${lead.id}:SERVICO`);
+  assert.match(q, /Qual serviço você precisa/);
+  await responder('1', 'sv-1');
+  const s = await scopeDe(lead.id);
+  assert.equal(s.estado, 'MEDIDAS');
+  assert.ok(s.servicoTexto, 'serviço escolhido foi gravado');
+});
+
+test('bairro com telefone/e-mail/link é sanitizado antes de guardar', async () => {
+  const lead = await criarLead();
+  await prisma.leadScope.create({ data: { leadId: lead.id, estado: 'BAIRRO' } });
+  await responder('Centro, zap 11 98888-7777, email a@b.com', 'bz-1');
+  const s = await scopeDe(lead.id);
+  assert.match(s.bairro, /Centro/);
+  assert.doesNotMatch(s.bairro, /8888|a@b\.com/, 'telefone e e-mail removidos do bairro');
 });
 
 test('ESCOPO_CLIENTE_ENABLED desligado: nenhum escopo é iniciado', async () => {

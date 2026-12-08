@@ -71,8 +71,13 @@ function recipientsDoCliente(whatsapp: string): string[] {
   return whatsapp.startsWith("55") ? [whatsapp] : [whatsapp, `55${whatsapp}`];
 }
 
-/** Anonimiza um lead e apaga as cópias do telefone nas mensagens (idempotente: pula telefone já apagado). */
-async function anonimizar(db: Db, segredo: string, lead: { id: string; whatsapp: string }): Promise<boolean> {
+/**
+ * Anonimiza um lead e apaga as cópias do telefone nas mensagens (idempotente: pula telefone já apagado).
+ * Recebe uma TRANSAÇÃO: a marcação de anonimizado (dadosApagadosEm) e TODA a limpeza (telefone, mensagens,
+ * fotos e textos do escopo) são atômicas — se algo falhar, nada fica marcado como apagado sem a limpeza,
+ * e a próxima execução refaz o lead inteiro.
+ */
+async function anonimizar(db: Prisma.TransactionClient, segredo: string, lead: { id: string; whatsapp: string }): Promise<boolean> {
   if (telefoneApagado(lead.whatsapp)) return false;
   await db.lead.update({ where: { id: lead.id }, data: {
     whatsapp: pseudonimo(segredo, lead.whatsapp), descricao: null, dadosApagadosEm: new Date(),
@@ -94,7 +99,7 @@ async function anonimizar(db: Db, segredo: string, lead: { id: string; whatsapp:
  * Executa a anonimização dos pedidos vencidos (não checa a cadência — ver rodarRetencaoLgpdSeDevido).
  * Processa em lote (até `max`); o restante é pego na próxima execução. Devolve quantos foram anonimizados.
  */
-export async function rodarRetencaoLgpd(db: Db, agora: Date = new Date(), max = 1000): Promise<number> {
+export async function rodarRetencaoLgpd(db: PrismaClient, agora: Date = new Date(), max = 1000): Promise<number> {
   const corte30 = new Date(agora.getTime() - retencaoDias() * 86400000);
   const corte90 = new Date(agora.getTime() - retencaoEntregueDias() * 86400000);
   const segredo = await segredoPseudonimo(db);
@@ -127,7 +132,8 @@ export async function rodarRetencaoLgpd(db: Db, agora: Date = new Date(), max = 
   for (const lead of [...semFinalidade, ...entregues]) {
     if (vistos.has(lead.id)) continue;
     vistos.add(lead.id);
-    if (await anonimizar(db, segredo, lead)) anonimizados++;
+    // Cada pedido é anonimizado em sua PRÓPRIA transação (atômica: marca + limpeza juntas).
+    if (await db.$transaction((tx) => anonimizar(tx, segredo, lead))) anonimizados++;
   }
   return anonimizados;
 }

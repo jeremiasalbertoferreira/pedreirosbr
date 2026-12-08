@@ -31,14 +31,16 @@ há medidas (faixa de custo calculada); sem medidas, não há número.
 - **Escopo abandonado expira em 24 h** sem atividade (worker `expirarEscoposAntigos`), sem efeito colateral.
 - **Retenção LGPD (fase 6):** as fotos e os textos livres do escopo (medidas/bairro/serviço/prazo) são
   apagados junto com a anonimização do pedido (`src/lib/retencao.ts`).
-- **Sem PII nos eventos:** `escopo_iniciado`, `escopo_concluido`, `foto_recebida` (só tipo, cidade e leadId).
+- **Sem PII nos eventos:** `escopo_iniciado`, `escopo_concluido`, `foto_recebida` gravam só o tipo do evento,
+  a cidade (`territorySlug`) e o `leadId` — nunca telefone, nome, serviço ou medida.
 
 ## IA (opcional)
 
-Com `IA_API_KEY`/`IA_API_URL` configuradas (as mesmas da fase 8), a IA tem um papel só: **extrair** de um texto
-livre qual das opções fechadas o cliente quis dizer, e redigir a parte qualitativa do resumo. Ela **nunca**
-calcula valor — a faixa de custo vem sempre das calculadoras. Sem IA (padrão), as perguntas são fechadas, com
-opções numeradas. Os testes nunca chamam a IA de verdade.
+Com `IA_API_KEY`/`IA_API_URL` configuradas (as mesmas da fase 8), a IA tem um papel só: **extrair** de um
+texto livre qual das opções fechadas o cliente quis dizer (quando ele não respondeu com o número). Ela
+**nunca** calcula valor nem escreve o número: a faixa de custo vem sempre das calculadoras e o resumo é
+determinístico (texto fixo + os dados coletados + os rótulos literais). Sem IA (padrão), as perguntas são
+fechadas, com opções numeradas, e nada de rede é chamado. Os testes nunca chamam a IA de verdade.
 
 ## Variáveis de ambiente
 
