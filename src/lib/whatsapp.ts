@@ -19,7 +19,7 @@ const GRAPH_VERSION = "v21.0";
 
 /** Tamanho máximo que aceitamos baixar de uma mídia do WhatsApp (6 MB na entrada). */
 const MAX_MIDIA_BYTES = 6 * 1024 * 1024;
-const TIPOS_MIDIA_ACEITOS = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
+const TIPOS_MIDIA_ACEITOS = ["image/jpeg", "image/png", "image/webp"];
 
 export interface ResultadoEnvio {
   ok: boolean;

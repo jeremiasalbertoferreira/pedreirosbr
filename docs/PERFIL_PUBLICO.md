@@ -30,13 +30,15 @@ Avaliações ainda não aparecem (ver "Próximos passos").
   diário e não se perde no redeploy. Flag `PORTFOLIO_ENABLED` (padrão **true**; só `false` desliga). Desligado:
   nenhuma foto aparece, a rota de imagem responde 404 e nenhum envio é aceito.
 - **Limites**: até 8 fotos publicadas por profissional; entrada até 6 MB; saída WebP com no máximo 1600 px no lado
-  maior e ~400 KB (a qualidade é reduzida se passar). Processamento com `sharp`.
+  maior e ~400 KB. Se não couber nem reduzindo a qualidade, reduzimos as dimensões (1600→…→640); se ainda assim
+  não couber, a imagem é recusada. Processamento com `sharp`.
+- **Formatos**: só **JPG, PNG e WebP**. HEIC/HEIF e AVIF são recusados (o `libvips` do build não traz o
+  decodificador HEVC; o WhatsApp normalmente já entrega JPEG) — a resposta pede o reenvio em JPG/PNG/WebP.
 - **Sem metadados**: a saída WebP não carrega EXIF/GPS (o `sharp` não copia metadados; aplicamos `rotate()` antes,
-  para respeitar a orientação, e não chamamos `withMetadata`). Só JPEG/PNG/WebP/HEIC decodificável é aceito —
-  **AVIF é recusado** (chega como `heif`+`av1`). Se não couber em ~400 KB nem reduzindo a qualidade, reduzimos as
-  dimensões; se ainda assim não couber, a imagem é recusada.
+  para respeitar a orientação, e não chamamos `withMetadata`).
 - **Idempotência e atomicidade**: cada foto de WhatsApp guarda o id da mensagem da Meta (`mensagemId`, único);
-  um retry não duplica. A gravação (foto + auditoria + aviso) e o limite de 8 ficam numa única transação.
+  um retry não duplica. A gravação (foto + auditoria + aviso) roda numa transação serializada por profissional
+  com `pg_advisory_xact_lock`, então o teto de 8 não é ultrapassado nem sob concorrência.
 - **Moderação prévia**: toda foto vai à moderação como PENDENTE e só aparece depois de APROVADA. O operador
   (`OWNER_ALERT_WHATSAPP`) é avisado pelo caminho de aviso ao operador (texto livre dentro da janela de 24 h;
   fora dela, o modelo `aviso_operador`), com um **link de prévia privada** para conferir a foto ANTES de aprovar:
@@ -44,14 +46,19 @@ Avaliações ainda não aparecem (ver "Próximos passos").
   `no-store` + `X-Robots-Tag: noindex`). Modera por WhatsApp, só do número do operador: `APROVAR FOTO <codigo>` /
   `REMOVER FOTO <codigo>`. `REMOVER FOTO` também despublica foto já aprovada. O código é curto e aleatório (nunca o
   id interno). Toda ação fica em `PhotoModerationLog` (quem, quando, sem bytes).
-- **Licença**: legenda `FOTO` ao enviar a imagem = aceite explícito da declaração (foto própria/autorizada, sem
-  rosto nem endereço de cliente), registrado em `ProfilePhoto.licencaAceitaEm`; a foto entra PENDENTE. Imagem SEM
-  legenda fica `AGUARDANDO_ACEITE` e só vai à moderação quando o pedreiro responde `SIM` à declaração curta (expira
-  em 24 h). Pela página de edição, a declaração é um checkbox obrigatório. O próprio pedreiro pode remover suas fotos.
+- **Licença (dois estados de entrada)**: a legenda **exatamente** `FOTO` ao enviar a imagem = aceite explícito da
+  declaração (foto própria/autorizada, sem rosto nem endereço de cliente); a foto entra **PENDENTE** e vai à
+  moderação. Imagem **sem** essa legenda fica **`AGUARDANDO_ACEITE`** (não vai à moderação, não conta no teto de 8)
+  e só é promovida a PENDENTE quando o pedreiro responde `SIM` à declaração curta — o SIM promove a imagem aguardando
+  mais recente. O aceite registra `licencaAceitaEm`, a versão da declaração e a origem (`legenda`|`sim`|`web`).
+  Limite de **2** imagens `AGUARDANDO_ACEITE` por profissional; as que passam de 24 h sem o SIM são apagadas pelo
+  worker interno (bytes fora do banco, auditoria preservada). Pela página de edição, a declaração é um checkbox
+  obrigatório (origem `web`). O próprio pedreiro pode remover suas fotos.
 - **Rota de imagem pública**: `/pedreiro/<slug>/foto/<codigo>` serve os bytes só se o portfólio está ligado, o
-  perfil está publicado/ativo, o slug bate e a foto está aprovada; 404 caso contrário. Cache curto com revalidação
-  obrigatória e **sem** `stale-while-revalidate` (`public, max-age=60, must-revalidate`): a remoção pela moderação
-  tem efeito rápido nas caches.
+  perfil está publicado/ativo, o slug bate, a foto está APROVADA e dentro do teto de 8; 404 caso contrário. Cache
+  `no-cache, must-revalidate` com `ETag`: o cache guarda mas **revalida com a origem em todo acesso** (que confere o
+  estado), então remoção/despublicação/flag off tiram a imagem na hora. `304` só quando o `ETag` bate e a foto ainda
+  está publicável.
 
 ## Disponibilidade (só de exibição)
 
@@ -127,8 +134,9 @@ fundação, telhado, reformas, banheiro, pintura, drywall/gesso, impermeabiliza�
   no Search Console (os perfis também são descobertos pelos links compartilhados).
 - Endereço inexistente, despublicado ou flag desligada → 404 com `noindex`.
 - Um perfil publicado só é **indexável** (entra no `/sitemap-perfis.xml` e sai do `noindex`) quando tem bio
-  preenchida e, com o portfólio ligado, ao menos 1 foto aprovada. Sem isso, a página é servida mas com `noindex`,
-  e o sitemap não a lista (limiar coerente entre página e sitemap).
+  preenchida **e ao menos 1 foto aprovada** (limiar único, sempre). Sem isso, a página é servida mas com `noindex`
+  e o sitemap não a lista. **Com `PORTFOLIO_ENABLED=false` nenhum perfil tem foto aprovada visível, então todos os
+  perfis ficam `noindex` e o `/sitemap-perfis.xml` fica vazio** — é o comportamento esperado do kill-switch.
 
 ## Banco
 

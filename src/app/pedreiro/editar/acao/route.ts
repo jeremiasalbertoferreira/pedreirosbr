@@ -3,6 +3,7 @@ import { COOKIE_SESSAO, sessaoAtual } from "../../../../lib/perfil-publico/sessa
 import { perfilPublicoHabilitado, portfolioHabilitado } from "../../../../lib/perfil-publico/config";
 import { limitar } from "../../../../lib/public-request";
 import { lerCorpoLimitado } from "../../../../lib/webhook-security";
+import { SITE_URL } from "../../../../oficios";
 import {
   salvarBio, salvarServicos, salvarDisponibilidade, definirPublicacao,
   adicionarFotoUpload, removerFotoDoPerfil, type ResultadoAcao,
@@ -15,8 +16,9 @@ const MAX_UPLOAD_BYTES = 6 * 1024 * 1024;
 // Teto do corpo multipart inteiro: 6 MB da imagem + margem para o envelope (campos, limites, headers).
 const MAX_CORPO_BYTES = MAX_UPLOAD_BYTES + 256 * 1024;
 
-function voltar(req: NextRequest, ok: boolean, mensagem: string): NextResponse {
-  const u = new URL("/pedreiro/editar", req.url);
+function voltar(ok: boolean, mensagem: string): NextResponse {
+  // Origem pública canônica (SITE_URL), nunca req.url: no standalone req.url vaza 0.0.0.0:3000 no Location.
+  const u = new URL("/pedreiro/editar", SITE_URL);
   u.searchParams.set(ok ? "ok" : "erro", mensagem.slice(0, 180));
   return NextResponse.redirect(u, 303);
 }
@@ -39,11 +41,11 @@ export async function POST(req: NextRequest) {
 
   const cookie = req.cookies.get(COOKIE_SESSAO)?.value;
   const sessao = await sessaoAtual(cookie);
-  if (!sessao) return voltar(req, false, "Sua sessão expirou. Envie EDITAR PERFIL de novo pelo WhatsApp para pegar um link.");
+  if (!sessao) return voltar(false, "Sua sessão expirou. Envie EDITAR PERFIL de novo pelo WhatsApp para pegar um link.");
 
   // Limite de requisições por sessão/profissional (RequestLimit): barra flood de ações.
   if (!(await limitar(`edit:${sessao.professionalId}`, 60, 10))) {
-    return voltar(req, false, "Muitas alterações seguidas. Espere alguns minutos e tente de novo.");
+    return voltar(false, "Muitas alterações seguidas. Espere alguns minutos e tente de novo.");
   }
 
   // Limite do corpo lido em STREAMING, antes de materializar o multipart: corpo acima de 6 MB + margem
@@ -62,7 +64,7 @@ export async function POST(req: NextRequest) {
       body: new Uint8Array(raw),
     }).formData();
   } catch {
-    return voltar(req, false, "Não consegui ler o formulário.");
+    return voltar(false, "Não consegui ler o formulário.");
   }
   // Double-submit: o token do formulário tem de bater com o da sessão.
   if (String(form.get("csrf") ?? "") !== sessao.csrf) {
@@ -104,5 +106,5 @@ export async function POST(req: NextRequest) {
     default:
       r = { ok: false, mensagem: "Ação não reconhecida." };
   }
-  return voltar(req, r.ok, r.mensagem);
+  return voltar(r.ok, r.mensagem);
 }

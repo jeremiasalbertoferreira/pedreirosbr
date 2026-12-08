@@ -8,7 +8,7 @@ import { gerarSlugPerfil } from "./slug";
 import { STATUS_SEM_PERFIL, urlPerfil } from "./dados";
 import { interpretarData, interpretarDias, nomesDias, formatarDataDisponivel } from "./disponibilidade";
 import { criarLinkEdicao } from "./sessao";
-import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDoPerfil, removerFoto, MAX_FOTOS_PUBLICADAS, type MotivoRecusa } from "./fotos";
+import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDoPerfil, removerFoto, MAX_FOTOS_PUBLICADAS, type MotivoRecusaExtra } from "./fotos";
 import { baixarMidiaWhatsApp } from "../whatsapp";
 import type { MidiaImagem } from "../whatsapp-payload";
 
@@ -329,24 +329,27 @@ export async function tratarComandoPerfil(
   return true;
 }
 
-function mensagemRecusaFoto(motivo: MotivoRecusa): string {
+function mensagemRecusaFoto(motivo: MotivoRecusaExtra): string {
   switch (motivo) {
     case "limite":
       return `Você já tem o máximo de ${MAX_FOTOS_PUBLICADAS} fotos no perfil. Remova uma com REMOVER FOTO antes de enviar outra (veja os códigos em FOTOS).`;
+    case "aguardando_cheio":
+      return "Você já tem imagens aguardando sua confirmação. Responda SIM para publicá-las (ou aguarde) antes de enviar outra.";
     case "muito_grande":
       return "Essa imagem é muito grande (acima de 6 MB). Envie uma versão menor.";
     case "formato_invalido":
     case "ilegivel":
     case "vazia":
-      return "Não consegui ler essa imagem. Envie uma foto em JPG, PNG, WebP ou HEIC.";
+      return "Não consegui ler essa imagem. Envie uma foto em JPG, PNG ou WebP.";
     default:
       return "Não consegui guardar essa foto agora. Tente de novo em alguns minutos.";
   }
 }
 
-/** A legenda conta como aceite explícito da licença só quando é "FOTO" (com ou sem acento/variações). */
+/** A legenda conta como aceite explícito da licença só quando é exatamente "FOTO" (evita aceite por engano). */
 function legendaEhAceite(caption: string): boolean {
-  return /\bfotos?\b/.test((caption ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase());
+  const n = normalizarComando(caption ?? "");
+  return n === "foto" || n === "fotos";
 }
 
 const DECLARACAO_CURTA =

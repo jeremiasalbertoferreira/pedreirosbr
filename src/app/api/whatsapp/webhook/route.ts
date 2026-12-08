@@ -228,9 +228,10 @@ async function responderModeloNovo(
 
 async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string) {
   // Imagem recebida: só interessa como foto do portfólio de quem já publicou o perfil. A legenda (texto)
-  // com FOTO conta como aceite da licença; sem ela, a foto fica aguardando o SIM. tratarFotoRecebida
-  // ignora (devolve false) quando o portfólio está desligado ou o remetente não é profissional confirmado.
-  if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId); return; }
+  // com FOTO conta como aceite da licença; sem ela, a foto fica aguardando o SIM. Se tratarFotoRecebida
+  // não cuidar (portfólio desligado ou remetente não é profissional confirmado — ex.: cliente respondendo
+  // com imagem), seguimos para o fluxo de texto, que dá a orientação de atendimento.
+  if (media && (await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId))) return;
   const normalizado = texto.trim().toLowerCase();
   const comandoCancelamento = ehComandoCancelamento(texto);
   if (!comandoCancelamento && await confirmarWhatsApp(de, texto)) return;

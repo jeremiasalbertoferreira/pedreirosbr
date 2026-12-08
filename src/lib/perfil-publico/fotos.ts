@@ -26,11 +26,19 @@ export const MAX_LADO = 1600; // px no lado maior
 const LADOS_TENTATIVA = [1600, 1280, 1024, 800, 640]; // reduz dimensão se não couber em 400 KB
 const QUALIDADE_INICIAL = 82;
 const QUALIDADE_MINIMA = 40;
-const ACEITE_VALIDADE_MS = 24 * 60 * 60 * 1000; // AGUARDANDO_ACEITE expira em 24 h
+export const ACEITE_VALIDADE_MS = 24 * 60 * 60 * 1000; // AGUARDANDO_ACEITE expira em 24 h
 const PREVIEW_VALIDADE_MS = 72 * 60 * 60 * 1000; // prévia ao operador vale 72 h
+export const MAX_AGUARDANDO_ACEITE = 2; // imagens sem aceite por profissional (evita acúmulo no banco)
+/** Versão da declaração de licença aceita ao publicar uma foto. Muda quando o texto da declaração muda. */
+export const DECLARACAO_VERSAO = "2026-12-08";
+const LOCK_NAMESPACE = 727412; // namespace do advisory lock por profissional (fotos)
 
-/** Só estes formatos decodificáveis são aceitos. HEIC é relatado como "heif"; AVIF também, mas com av1. */
-const FORMATOS_ACEITOS = ["jpeg", "png", "webp", "heif"];
+/**
+ * Só estes formatos são aceitos. HEIC/HEIF e AVIF (ambos relatados como "heif" pelo sharp) ficam de fora:
+ * o libvips do build não traz o decodificador HEVC, então não dá para garantir a decodificação. O WhatsApp
+ * normalmente já entrega a imagem como JPEG.
+ */
+const FORMATOS_ACEITOS = ["jpeg", "png", "webp"];
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -50,17 +58,14 @@ export async function processarImagem(input: Buffer): Promise<ResultadoProcessam
   if (input.length > MAX_ENTRADA_BYTES) return { ok: false, motivo: "muito_grande" };
 
   let formato: string | undefined;
-  let compressao: string | undefined;
   try {
     const meta = await sharp(input, { limitInputPixels: 50_000_000 }).metadata();
     formato = meta.format;
-    compressao = meta.compression; // "av1" = AVIF; "hevc" = HEIC
   } catch {
     return { ok: false, motivo: "ilegivel" };
   }
+  // HEIC/HEIF e AVIF chegam como "heif" e não entram na lista: recusados (sem decodificador HEVC no build).
   if (!formato || !FORMATOS_ACEITOS.includes(formato)) return { ok: false, motivo: "formato_invalido" };
-  // AVIF chega como heif com compressão av1 — recusamos (mantemos só JPEG/PNG/WebP/HEIC).
-  if (formato === "heif" && compressao === "av1") return { ok: false, motivo: "formato_invalido" };
 
   try {
     for (const lado of LADOS_TENTATIVA) {
@@ -107,9 +112,16 @@ export async function contarFotosPublicadas(professionalId: string): Promise<num
   return prisma.profilePhoto.count({ where: { professionalId, status: { in: ["PENDENTE", "APROVADA"] } } });
 }
 
+export type MotivoRecusaExtra = MotivoRecusa | "aguardando_cheio";
 export type ResultadoAdicao =
   | { ok: true; codigo: string; status: "PENDENTE" | "AGUARDANDO_ACEITE"; jaExistia?: boolean }
-  | { ok: false; motivo: MotivoRecusa };
+  | { ok: false; motivo: MotivoRecusaExtra };
+
+/** Serializa, por profissional, as decisões de limite/gravação (evita ultrapassar o teto em concorrência). */
+async function travarProfissional(tx: Prisma.TransactionClient, professionalId: string): Promise<void> {
+  // Chave bigint = namespace (bits altos) + hashtext do id (int4 nos bits baixos), via forma de 1 argumento.
+  await tx.$executeRaw`SELECT pg_advisory_xact_lock((${LOCK_NAMESPACE}::bigint << 32) | (hashtext(${professionalId})::bigint & x'ffffffff'::bigint))`;
+}
 
 /** Enfileira (na mesma transação) o aviso ao operador, com link de prévia privada da foto. */
 async function enfileirarAvisoFoto(tx: Prisma.TransactionClient, codigo: string, token: string): Promise<void> {
@@ -133,7 +145,7 @@ async function enfileirarAvisoFoto(tx: Prisma.TransactionClient, codigo: string,
 export async function registrarFoto(
   professionalId: string,
   input: Buffer,
-  opts: { origem: "whatsapp" | "upload"; mensagemId?: string; exigeAceite?: boolean },
+  opts: { origem: "whatsapp" | "upload"; mensagemId?: string; exigeAceite?: boolean; licencaOrigem?: "legenda" | "web" },
 ): Promise<ResultadoAdicao> {
   if (!portfolioAtivo()) return { ok: false, motivo: "desligado" };
   if (opts.mensagemId) {
@@ -149,6 +161,12 @@ export async function registrarFoto(
     const token = exigeAceite ? null : randomBytes(24).toString("hex");
     try {
       const res = await prisma.$transaction(async (tx) => {
+        // Lock por profissional: a contagem e a gravação ficam serializadas (teto não é ultrapassado).
+        await travarProfissional(tx, professionalId);
+        if (exigeAceite) {
+          const aguardando = await tx.profilePhoto.count({ where: { professionalId, status: "AGUARDANDO_ACEITE" } });
+          if (aguardando >= MAX_AGUARDANDO_ACEITE) return { aguardandoCheio: true as const };
+        }
         const publicadas = await tx.profilePhoto.count({ where: { professionalId, status: { in: ["PENDENTE", "APROVADA"] } } });
         if (!exigeAceite && publicadas >= MAX_FOTOS_PUBLICADAS) return { limite: true as const };
         await tx.profilePhoto.create({
@@ -158,6 +176,8 @@ export async function registrarFoto(
             bytes: proc.bytes, contentType: proc.contentType, largura: proc.largura, altura: proc.altura,
             tamanhoBytes: proc.tamanho, ordem: publicadas, origem: opts.origem,
             licencaAceitaEm: exigeAceite ? null : new Date(),
+            licencaVersao: exigeAceite ? null : DECLARACAO_VERSAO,
+            licencaOrigem: exigeAceite ? null : (opts.licencaOrigem ?? (opts.origem === "upload" ? "web" : "legenda")),
             previewTokenHash: token ? sha(token) : null,
             previewTokenExpiraEm: token ? new Date(Date.now() + PREVIEW_VALIDADE_MS) : null,
           },
@@ -166,6 +186,7 @@ export async function registrarFoto(
         if (!exigeAceite && token) await enfileirarAvisoFoto(tx, codigo, token);
         return { ok: true as const };
       });
+      if ("aguardandoCheio" in res) return { ok: false, motivo: "aguardando_cheio" };
       if ("limite" in res) return { ok: false, motivo: "limite" };
       return { ok: true, codigo, status: exigeAceite ? "AGUARDANDO_ACEITE" : "PENDENTE" };
     } catch (e) {
@@ -203,12 +224,13 @@ export async function aceitarLicencaFoto(professionalId: string): Promise<{ ok: 
   if (!foto) return { ok: false, motivo: "nenhuma" };
   const token = randomBytes(24).toString("hex");
   const res = await prisma.$transaction(async (tx) => {
+    await travarProfissional(tx, professionalId);
     const publicadas = await tx.profilePhoto.count({ where: { professionalId, status: { in: ["PENDENTE", "APROVADA"] } } });
     if (publicadas >= MAX_FOTOS_PUBLICADAS) return { limite: true as const };
     const upd = await tx.profilePhoto.updateMany({
       where: { id: foto.id, status: "AGUARDANDO_ACEITE" },
       data: {
-        status: "PENDENTE", licencaAceitaEm: new Date(), ordem: publicadas,
+        status: "PENDENTE", licencaAceitaEm: new Date(), licencaVersao: DECLARACAO_VERSAO, licencaOrigem: "sim", ordem: publicadas,
         previewTokenHash: sha(token), previewTokenExpiraEm: new Date(Date.now() + PREVIEW_VALIDADE_MS),
       },
     });
@@ -278,19 +300,42 @@ export async function listarFotosDoPerfil(professionalId: string): Promise<FotoE
  * Bytes de uma foto para servir pela rota PÚBLICA. Só devolve se o portfólio está ativo, o perfil
  * está publicado e ativo, o slug bate e a foto está APROVADA. Em qualquer outro caso devolve null (404).
  */
-export async function buscarFotoParaServir(slug: string, codigo: string): Promise<{ bytes: Buffer; contentType: string } | null> {
+export async function buscarFotoParaServir(slug: string, codigo: string): Promise<{ bytes: Buffer; contentType: string; etag: string } | null> {
   if (!portfolioAtivo()) return null;
   const foto = await prisma.profilePhoto.findUnique({
     where: { codigo },
     select: {
-      status: true, bytes: true, contentType: true,
+      status: true, bytes: true, contentType: true, ordem: true, professionalId: true, updatedAt: true,
       professional: { select: { slug: true, perfilPublicoOptIn: true, verifiedAt: true, status: true } },
     },
   });
   if (!foto || foto.status !== "APROVADA") return null;
   const p = foto.professional;
   if (!p || p.slug !== slug || !p.perfilPublicoOptIn || !p.verifiedAt || STATUS_SEM_PERFIL.includes(p.status)) return null;
-  return { bytes: Buffer.from(foto.bytes), contentType: foto.contentType };
+  // Defesa adicional ao teto: só serve se a foto está entre as MAX_FOTOS_PUBLICADAS aprovadas mais antigas.
+  const posicao = await prisma.profilePhoto.count({ where: { professionalId: foto.professionalId, status: "APROVADA", ordem: { lt: foto.ordem } } });
+  if (posicao >= MAX_FOTOS_PUBLICADAS) return null;
+  const etag = `"${sha(`${codigo}:${foto.updatedAt.getTime()}:${foto.bytes.length}`).slice(0, 32)}"`;
+  return { bytes: Buffer.from(foto.bytes), contentType: foto.contentType, etag };
+}
+
+/**
+ * Reaping das imagens AGUARDANDO_ACEITE vencidas (mais de 24 h sem o SIM): apaga os bytes do banco
+ * e registra EXPIRADA na auditoria. Chamado pelo worker interno. Devolve quantas foram removidas.
+ */
+export async function limparAguardandoExpiradas(): Promise<number> {
+  const limite = new Date(Date.now() - ACEITE_VALIDADE_MS);
+  const vencidas = await prisma.profilePhoto.findMany({
+    where: { status: "AGUARDANDO_ACEITE", criadaEm: { lt: limite } },
+    select: { id: true, codigo: true, professionalId: true },
+    take: 500,
+  });
+  if (!vencidas.length) return 0;
+  await prisma.photoModerationLog.createMany({
+    data: vencidas.map((f) => ({ photoCodigo: f.codigo, professionalId: f.professionalId, acao: "EXPIRADA", ator: "sistema" })),
+  });
+  const r = await prisma.profilePhoto.deleteMany({ where: { id: { in: vencidas.map((f) => f.id) } } });
+  return r.count;
 }
 
 /**

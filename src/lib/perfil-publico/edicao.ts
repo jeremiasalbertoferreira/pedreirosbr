@@ -10,7 +10,7 @@ import { STATUS_SEM_PERFIL } from "./dados";
 import { limparBio, BIO_MIN } from "./comandos";
 import { nomesServicosPerfil, SERVICOS_PERFIL } from "./servicos";
 import { interpretarData, interpretarDias, nomesDias, DIAS_SEMANA } from "./disponibilidade";
-import { adicionarFotoPendente, listarFotosDoPerfil, removerFoto, type FotoEdicao, type MotivoRecusa } from "./fotos";
+import { adicionarFotoPendente, listarFotosDoPerfil, removerFoto, type FotoEdicao, type MotivoRecusaExtra } from "./fotos";
 
 export type DadosEdicao = {
   professionalId: string;
@@ -117,12 +117,12 @@ export async function definirPublicacao(professionalId: string, publicar: boolea
   return OK("Perfil despublicado (saiu do ar).");
 }
 
-function mensagemRecusa(motivo: MotivoRecusa): string {
+function mensagemRecusa(motivo: MotivoRecusaExtra): string {
   switch (motivo) {
     case "limite": return "Você já tem o máximo de fotos no perfil. Remova uma antes de enviar outra.";
     case "muito_grande": return "A imagem passou de 6 MB. Envie uma versão menor.";
     case "desligado": return "O envio de fotos está indisponível no momento.";
-    default: return "Não consegui ler essa imagem. Envie uma foto em JPG, PNG, WebP ou HEIC.";
+    default: return "Não consegui ler essa imagem. Envie uma foto em JPG, PNG ou WebP.";
   }
 }
 

@@ -177,11 +177,10 @@ test('o próprio pedreiro remove as fotos dele; não remove de outro', async () 
 });
 
 // ---------- Rota de imagem pública ----------
-async function statusImagem(slug, codigo) {
-  const resp = await imagemRoute.GET(new Request('https://pedreirosbr.com.br/pedreiro/' + slug + '/foto/' + codigo), { params: Promise.resolve({ slug, codigo }) });
-  return resp;
+async function statusImagem(slug, codigo, headers) {
+  return imagemRoute.GET(new Request('https://pedreirosbr.com.br/pedreiro/' + slug + '/foto/' + codigo, { headers: headers || {} }), { params: Promise.resolve({ slug, codigo }) });
 }
-test('rota pública: 404 pendente/removida/inexistente/portfólio off; 200 só aprovada com cache curto', async () => {
+test('rota pública: 404 pendente/removida/inexistente/portfólio off; 200 só aprovada; no-cache + ETag; revogação após 200', async () => {
   await criarPro();
   const add = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
   assert.equal((await statusImagem(PRO.slug, add.codigo)).status, 404, 'pendente');
@@ -189,11 +188,21 @@ test('rota pública: 404 pendente/removida/inexistente/portfólio off; 200 só a
   await fotos.aprovarFoto(add.codigo, 'operador');
   const ok = await statusImagem(PRO.slug, add.codigo);
   assert.equal(ok.status, 200);
-  assert.match(ok.headers.get('cache-control'), /must-revalidate/);
+  assert.match(ok.headers.get('cache-control'), /no-cache/);
   assert.doesNotMatch(ok.headers.get('cache-control'), /stale-while-revalidate/);
-  assert.equal(await (await statusImagem('outro-slug99', add.codigo)).status, 404);
+  const etag = ok.headers.get('etag');
+  assert.ok(etag, 'tem ETag');
+  // Revalidação: If-None-Match com o mesmo ETag → 304.
+  assert.equal((await statusImagem(PRO.slug, add.codigo, { 'if-none-match': etag })).status, 304);
+  assert.equal((await statusImagem('outro-slug99', add.codigo)).status, 404);
+  // Revogação após 200: remover a foto faz a origem devolver 404 mesmo com o ETag conhecido.
+  await fotos.removerFoto(add.codigo, { ator: 'operador' });
+  assert.equal((await statusImagem(PRO.slug, add.codigo, { 'if-none-match': etag })).status, 404);
+  // Portfólio off também derruba na hora.
+  const add2 = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
+  await fotos.aprovarFoto(add2.codigo, 'operador');
   process.env.PORTFOLIO_ENABLED = 'false';
-  assert.equal((await statusImagem(PRO.slug, add.codigo)).status, 404);
+  assert.equal((await statusImagem(PRO.slug, add2.codigo)).status, 404);
   delete process.env.PORTFOLIO_ENABLED;
 });
 
@@ -422,4 +431,83 @@ test('moderação: comando é lido com tolerância; só número do operador', ()
   assert.deepEqual(lerComandoModeracao('APROVAR FOTO abc23'), { acao: 'aprovar', codigo: 'abc23' });
   assert.deepEqual(lerComandoModeracao('remover foto XyZ99'), { acao: 'remover', codigo: 'xyz99' });
   assert.equal(lerComandoModeracao('aprovar foto'), null);
+});
+
+// ---------- Teto de 8 sob concorrência (advisory lock) ----------
+test('teto de 8 sob concorrência: só uma foto ocupa a última vaga', async () => {
+  await criarPro();
+  for (let i = 0; i < 7; i++) await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
+  const [a, b] = await Promise.all([
+    fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false }),
+    fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false }),
+  ]);
+  assert.equal([a, b].filter((r) => r.ok).length, 1, 'só uma ocupa a 8ª vaga');
+  assert.equal([a, b].filter((r) => !r.ok && r.motivo === 'limite').length, 1);
+  assert.equal(await prisma.profilePhoto.count({ where: { professionalId: PRO.id, status: { in: ['PENDENTE', 'APROVADA'] } } }), 8);
+});
+
+// ---------- AGUARDANDO_ACEITE: teto de 2 e reaping ----------
+test('AGUARDANDO_ACEITE: teto de 2 por profissional e remoção física após 24h', async () => {
+  await criarPro();
+  assert.equal((await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: true })).status, 'AGUARDANDO_ACEITE');
+  assert.equal((await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: true })).status, 'AGUARDANDO_ACEITE');
+  assert.equal((await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: true })).motivo, 'aguardando_cheio');
+  await prisma.profilePhoto.updateMany({ where: { status: 'AGUARDANDO_ACEITE' }, data: { criadaEm: new Date(Date.now() - 25 * 3600000) } });
+  assert.equal(await fotos.limparAguardandoExpiradas(), 2);
+  assert.equal(await prisma.profilePhoto.count({ where: { status: 'AGUARDANDO_ACEITE' } }), 0);
+  assert.equal(await prisma.photoModerationLog.count({ where: { acao: 'EXPIRADA' } }), 2);
+});
+
+// ---------- Licença: legenda exata, origem/versão, SIM mais recente ----------
+test('licença: legenda que não é exatamente FOTO não vira aceite; FOTO registra origem/versão', async () => {
+  await criarPro();
+  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async () => {}, 'essa não é foto de cliente', 'wamid.neg');
+  assert.equal((await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.neg' } })).status, 'AGUARDANDO_ACEITE');
+  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async () => {}, 'FOTO', 'wamid.ok');
+  const g = await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.ok' } });
+  assert.equal(g.status, 'PENDENTE');
+  assert.equal(g.licencaOrigem, 'legenda');
+  assert.equal(g.licencaVersao, fotos.DECLARACAO_VERSAO);
+});
+
+test('SIM vincula ao aguardando mais recente e registra origem sim', async () => {
+  await criarPro();
+  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async () => {}, '', 'wamid.a');
+  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async () => {}, '', 'wamid.b');
+  // Garante ordem determinística de "mais recente".
+  await prisma.profilePhoto.updateMany({ where: { mensagemId: 'wamid.a' }, data: { criadaEm: new Date(Date.now() - 60000) } });
+  assert.equal(await tratarComandoPerfil('5511988887777', 'SIM', async () => {}), true);
+  const b = await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.b' } });
+  const a = await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.a' } });
+  assert.equal(b.status, 'PENDENTE');
+  assert.equal(b.licencaOrigem, 'sim');
+  assert.equal(a.status, 'AGUARDANDO_ACEITE', 'só a mais recente foi promovida');
+});
+
+// ---------- Disponibilidade: preservar ano ----------
+test('disponibilidade: editar só os dias preserva o ano salvo', async () => {
+  await criarPro();
+  const ano = new Date().getFullYear();
+  assert.equal((await edicao.salvarDisponibilidade(PRO.id, `05/01/${ano}`, 'seg')).ok, true);
+  assert.equal((await prisma.professional.findUnique({ where: { id: PRO.id } })).disponivelAPartirDe.getFullYear(), ano);
+  // Reenvia a data COM ano (como a página prefilla) ao mudar só os dias: ano preservado.
+  assert.equal((await edicao.salvarDisponibilidade(PRO.id, `05/01/${ano}`, 'seg,ter')).ok, true);
+  assert.equal((await prisma.professional.findUnique({ where: { id: PRO.id } })).disponivelAPartirDe.getFullYear(), ano);
+});
+
+// ---------- Redirects canônicos (standalone) ----------
+test('redirects usam origem canônica (sem 0.0.0.0/localhost no Location)', async () => {
+  await criarPro();
+  const token = new URL(await criarLinkEdicao(PRO.id, PRO.whatsapp)).searchParams.get('t');
+  // Simula o host interno do container standalone atrás do proxy.
+  const r = await entrarRoute.GET(new NextRequest('https://0.0.0.0:3000/pedreiro/editar/entrar?t=' + token));
+  const loc = r.headers.get('location');
+  assert.match(loc, /^https:\/\/pedreirosbr\.com\.br\/pedreiro\/editar/);
+  assert.doesNotMatch(loc, /0\.0\.0\.0|localhost/);
+  // A rota de ação também: sessão ausente volta para a página pela origem canônica.
+  const s = await consumirLinkEdicao(new URL(await criarLinkEdicao(PRO.id, PRO.whatsapp)).searchParams.get('t'));
+  void s;
+  const r2 = await acaoRoute.POST(new NextRequest('https://0.0.0.0:3000/pedreiro/editar/acao', { method: 'POST', headers: { origin: 'https://pedreirosbr.com.br', 'content-type': 'application/x-www-form-urlencoded' }, body: 'acao=bio' }));
+  assert.equal(r2.status, 303);
+  assert.match(r2.headers.get('location'), /^https:\/\/pedreirosbr\.com\.br\//);
 });

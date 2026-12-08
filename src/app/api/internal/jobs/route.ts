@@ -6,6 +6,7 @@ import { distribuirLead } from "../../../../lib/distribuicao";
 import { expirarConvites, notificarFilaCidade } from "../../../../lib/fila";
 import { processarInadimplencia } from "../../../../lib/asaas";
 import { inicioDaJanelaDeEntrega, expirarPedidosAntigos } from "../../../../lib/pedidos";
+import { limparAguardandoExpiradas } from "../../../../lib/perfil-publico/fotos";
 
 export async function POST(req: NextRequest) {
   if (!segredoIgual(req.headers.get("authorization"), process.env.INTERNAL_JOB_TOKEN ? `Bearer ${process.env.INTERNAL_JOB_TOKEN}` : undefined)) return NextResponse.json({ ok: false }, { status: 403 });
@@ -24,6 +25,8 @@ export async function POST(req: NextRequest) {
     await prisma.messageDelivery.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 30 * 86400000) } } });
     // Janela de 24h: registro de contato sem utilidade (mais de 2 dias) é apagado. Guarda só número e instante.
     await prisma.contatoWhatsapp.deleteMany({ where: { ultimaEntradaEm: { lt: new Date(Date.now() - 2 * 86400000) } } });
+    // Fotos aguardando aceite (sem o SIM) por mais de 24h: apaga os bytes do banco, mantém a auditoria.
+    await limparAguardandoExpiradas();
     // Pedido que nunca foi confirmado pelo WhatsApp não tem finalidade: o telefone é apagado em 7 dias.
     await prisma.lead.deleteMany({ where: { verifiedAt: null, createdAt: { lt: new Date(Date.now() - 7 * 86400000) } } });
     // Medição de origem/cliques: sem identificador, mas não precisa ficar para sempre. Guardada por 13 meses.

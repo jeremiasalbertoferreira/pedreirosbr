@@ -153,6 +153,8 @@ model ProfilePhoto {
   // Licença declarada no envio: foto própria/autorizada, sem rostos nem endereço identificável de cliente.
   // Nula enquanto a foto está AGUARDANDO_ACEITE (imagem de WhatsApp sem legenda, à espera do SIM).
   licencaAceitaEm DateTime?
+  licencaVersao   String? // versão da declaração aceita
+  licencaOrigem   String? // "legenda" | "sim" | "web" — como o aceite foi dado
   criadaEm       DateTime     @default(now())
   moderadaEm     DateTime?
   moderadaPor    String? // "operador" | "pedreiro"

@@ -4,7 +4,6 @@ import { cookies } from "next/headers";
 import { COOKIE_SESSAO, sessaoAtual } from "../../../lib/perfil-publico/sessao";
 import { perfilPublicoHabilitado, portfolioHabilitado } from "../../../lib/perfil-publico/config";
 import { carregarEdicao } from "../../../lib/perfil-publico/edicao";
-import { formatarDataDisponivel } from "../../../lib/perfil-publico/disponibilidade";
 import { urlPerfil } from "../../../lib/perfil-publico/dados";
 
 // Página de uso logado, sempre dinâmica e nunca indexada.
@@ -61,7 +60,10 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
   }
 
   const csrf = sessao.csrf;
-  const dataAtual = dados.disponivelAPartirDe ? formatarDataDisponivel(dados.disponivelAPartirDe) : "";
+  // Pré-preenche a data COM o ano (dd/mm/aaaa): ao salvar só os dias, o ano salvo é preservado
+  // (sem o ano, uma data passada seria empurrada para o ano seguinte).
+  const d = dados.disponivelAPartirDe;
+  const dataAtual = d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}` : "";
   const diasAtual = dados.diasAtendimento.join(",");
   const portfolioOn = portfolioHabilitado();
 
@@ -163,8 +165,8 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
             <input type="hidden" name="csrf" value={csrf} />
             <input type="hidden" name="acao" value="foto" />
             <label className="block text-sm font-semibold text-ink">
-              Enviar uma foto (JPG, PNG, WebP ou HEIC, até 6 MB)
-              <input type="file" name="foto" accept="image/jpeg,image/png,image/webp,image/heic,image/heif" className={`${CAMPO} mt-1`} />
+              Enviar uma foto (JPG, PNG ou WebP, até 6 MB)
+              <input type="file" name="foto" accept="image/jpeg,image/png,image/webp" className={`${CAMPO} mt-1`} />
             </label>
             <label className="flex items-start gap-2 text-sm text-ink">
               <input type="checkbox" name="licenca" value="on" className="mt-1 h-4 w-4" />
