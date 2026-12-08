@@ -10,6 +10,9 @@ import { expirarOfertasPagas, expirarEntregasVencidas } from "../../../../lib/mo
 import { limparAguardandoExpiradas } from "../../../../lib/perfil-publico/fotos";
 import { carregarDisjuntor } from "../../../../lib/disjuntor";
 import { rodarRetencaoLgpdSeDevido } from "../../../../lib/retencao";
+import { carregarQualidadeWhatsapp, monitorarQualidadeWhatsappSeDevido } from "../../../../lib/metricas/whatsapp-qualidade";
+import { perguntarFechamentosDevidos } from "../../../../lib/metricas/fechamento";
+import { processarAlertasSeDevido } from "../../../../lib/metricas/alertas";
 
 /** Limite de segurança de pedidos distribuídos por execução do worker. */
 function maxDistribuicaoPorExecucao(): number {
@@ -23,6 +26,9 @@ export async function POST(req: NextRequest) {
     // Disjuntor da cobrança (fase 6): recarrega o estado do SystemState para o cache do processo antes de
     // qualquer decisão de emissão desta execução.
     await carregarDisjuntor(prisma);
+    // Qualidade do WhatsApp (fase 7): recarrega o estado de suspensão de mensagens não transacionais
+    // (RED/flag) antes de qualquer envio iniciado pela empresa (D+14, convites) nesta execução.
+    await carregarQualidadeWhatsapp(prisma);
     await processarInadimplencia();
     // Modelo novo: libera ofertas paradas (24 h) e cancela ofertas de pedidos já vencidos (7 dias).
     await expirarOfertasPagas();
@@ -50,6 +56,8 @@ export async function POST(req: NextRequest) {
     const result = await processarOutbox();
     await prisma.requestLimit.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     await prisma.verificationRequest.deleteMany({ where: { expiresAt: { lt: new Date(Date.now() - 86400000) } } });
+    // Sessões do painel do operador (fase 7) expiradas: sem utilidade, apaga.
+    await prisma.painelSession.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     await prisma.messageDelivery.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 30 * 86400000) } } });
     // Janela de 24h: registro de contato sem utilidade (mais de 2 dias) é apagado. Guarda só número e instante.
     await prisma.contatoWhatsapp.deleteMany({ where: { ultimaEntradaEm: { lt: new Date(Date.now() - 2 * 86400000) } } });
@@ -61,6 +69,13 @@ export async function POST(req: NextRequest) {
     await prisma.eventoTrafego.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 395 * 86400000) } } });
     // Retenção LGPD (fase 6): no máximo 1x/dia, anonimiza o telefone/descrição de pedidos sem finalidade.
     await rodarRetencaoLgpdSeDevido(prisma);
+    // Fase 7 — medição de verdade:
+    // 1) Monitor de qualidade do WhatsApp (1x/dia): consulta a Graph API e avisa o operador na mudança.
+    await monitorarQualidadeWhatsappSeDevido(prisma);
+    // 2) Pergunta D+14 "fechou?" às entregas que completaram 14 dias (não transacional: respeita o disjuntor).
+    await perguntarFechamentosDevidos(prisma);
+    // 3) Alertas automáticos do painel ("kills"), 1x/dia, só na mudança de estado.
+    await processarAlertasSeDevido(prisma);
     // Mensagens já enviadas/entregues podem carregar o telefone do cliente (payload/recipient): apaga as
     // terminais antigas para a cópia não sobreviver indefinidamente. Ativas (PENDING/SENDING) ficam; REVIEW
     // fica por mais tempo (precisa de conferência) e depois também sai.

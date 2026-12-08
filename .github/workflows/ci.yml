@@ -77,6 +77,10 @@ jobs:
         run: npm run test:legal
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes de medição (funil/Evento, painel, alertas, D+14, CTA, qualidade WhatsApp — fase 7)
+        run: npm run test:metricas
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

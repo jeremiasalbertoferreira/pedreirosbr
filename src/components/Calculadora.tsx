@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import type { ServicoCalc } from "../oficios/types";
 import type { UFData } from "../lib/data/ufs";
@@ -12,7 +12,7 @@ import { brlFmt } from "../lib/format";
 import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import { materiaisDoServico } from "../lib/monetizacao/materiais";
 import { MateriaisParaObra } from "./MateriaisParaObra";
-import { registrarTrafego } from "../lib/monetizacao/cliente";
+import { registrarTrafego, registrarEventoFunil } from "../lib/monetizacao/cliente";
 
 
 const inputCls =
@@ -40,6 +40,10 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
   const [resultado, setResultado] = useState<ResultadoCalc | null>(null);
   const [calculando, setCalculando] = useState(false);
   const [erro, setErro] = useState("");
+  // CTA "Pedir orçamento a um pedreiro com este cálculo" (fase 7): abre o pedido JÁ PREENCHIDO (serviço,
+  // medidas, cidade se conhecida) e só pede WhatsApp + cidade (se faltar) + o aceite v2. Nada de refazer form.
+  const [ctaAtivo, setCtaAtivo] = useState(false);
+  const capturaRef = useRef<HTMLDivElement>(null);
 
   const cidadesDaUF = useMemo(() => cidades.filter((c) => c.uf === ufSel), [cidades, ufSel]);
   const ufData = ufs.find((u) => u.uf === ufSel) ?? ufs[0];
@@ -56,6 +60,7 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
     const r: ResultadoCalc = calcularServico(servico, valores as ValoresCalc, ufData);
     setResultado(r);
     setCalculando(false);
+    setCtaAtivo(false);
     fetch("/api/evento", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -67,6 +72,15 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
     }).catch(() => {});
     // Medição de origem (só com aceite, sem as medidas digitadas): mostra em que página a calculadora é usada.
     registrarTrafego({ tipo: "calculo", calculadora: servico.slug });
+    // Funil (fase 7): cálculo concluído (calculadora + cidade). Só com aceite de cookies.
+    registrarEventoFunil("calculo_concluido", { territorySlug: territorio.slug, calculadora: servico.slug });
+  }
+
+  function pedirOrcamentoCta() {
+    setCtaAtivo(true);
+    registrarEventoFunil("cta_pedido_clique", { territorySlug: territorio.slug, calculadora: servico.slug });
+    // Leva o cliente direto ao pedido já preenchido (só falta WhatsApp e, se for o caso, a cidade).
+    requestAnimationFrame(() => capturaRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }));
   }
 
   return (
@@ -162,13 +176,23 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
             </ul>
             <Link href="/metodologia" className="mt-3 inline-block text-sm font-semibold text-accent-dark underline">Metodologia completa</Link>
           </details>
-          <WhatsappCapture
-            servico={servico}
-            territorio={territorio}
-            cidadesDaUF={cidadesDaUF}
-            resumo={resumoDoResultado(servico, territorio.nome, resultado)}
-            valores={valores as ValoresCalc}
-          />
+          <button
+            onClick={pedirOrcamentoCta}
+            className="mt-6 w-full rounded-xl border-2 border-green-700 bg-green-700 px-6 py-4 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#14532d] transition hover:translate-y-0.5 hover:shadow-none"
+          >
+            Pedir orçamento a um pedreiro com este cálculo
+          </button>
+          <p className="mt-2 text-center text-xs text-ink-soft">Seu cálculo já vai junto. Você só confirma o WhatsApp. Sem garantia de contratação.</p>
+          <div ref={capturaRef}>
+            <WhatsappCapture
+              servico={servico}
+              territorio={territorio}
+              cidadesDaUF={cidadesDaUF}
+              resumo={resumoDoResultado(servico, territorio.nome, resultado)}
+              valores={valores as ValoresCalc}
+              origem={ctaAtivo ? "calculadora_cta" : "calculadora"}
+            />
+          </div>
         </div>
       )}
     </div>

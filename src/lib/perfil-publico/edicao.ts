@@ -7,6 +7,7 @@
  */
 import { prisma } from "../db";
 import { STATUS_SEM_PERFIL } from "./dados";
+import { registrarEventoNegocio } from "../metricas/eventos";
 import { limparBio, BIO_MIN } from "./comandos";
 import { nomesServicosPerfil, SERVICOS_PERFIL } from "./servicos";
 import { interpretarData, interpretarDias, nomesDias, DIAS_SEMANA } from "./disponibilidade";
@@ -105,12 +106,14 @@ export async function salvarDisponibilidade(professionalId: string, dataTexto: s
 
 export async function definirPublicacao(professionalId: string, publicar: boolean): Promise<ResultadoAcao> {
   if (publicar) {
-    await prisma.professional.updateMany({
+    const r = await prisma.professional.updateMany({
       where: { id: professionalId, perfilPublicoOptIn: false, slug: { not: null } },
       data: { perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date() },
     });
-    const p = await prisma.professional.findUnique({ where: { id: professionalId }, select: { slug: true, perfilPublicoOptIn: true } });
+    const p = await prisma.professional.findUnique({ where: { id: professionalId }, select: { slug: true, perfilPublicoOptIn: true, territorySlug: true } });
     if (!p?.slug) return ERRO("Publique o perfil primeiro pelo WhatsApp (PUBLICAR PERFIL): o endereço é criado por lá.");
+    // Funil (fase 7): só na transição de oculto → no ar (não em re-publicação).
+    if (r.count) await registrarEventoNegocio({ tipo: "perfil_publicado", territorySlug: p.territorySlug, professionalId });
     return OK("Perfil publicado.");
   }
   await prisma.professional.update({ where: { id: professionalId }, data: { perfilPublicoOptIn: false, perfilPublicoOptInEm: null } });

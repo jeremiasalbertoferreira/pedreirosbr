@@ -273,6 +273,25 @@ export async function enviarAvisoOperadorFoto(zap: string, codigo: string, previ
   return enviarTemplate(zap, aviso.template, aviso.parametros);
 }
 
+/** Nome do modelo da pergunta D+14 "fechou?" (fase 7). SEM padrão: vazio = não envia fora da janela. */
+export function nomeModeloFechamento(): string | undefined {
+  const nome = (process.env.WHATSAPP_TEMPLATE_FECHAMENTO ?? "").trim();
+  return nome || undefined;
+}
+
+/**
+ * Pergunta D+14 "fechou?" pelo modelo aprovado WHATSAPP_TEMPLATE_FECHAMENTO (fora da janela de 24 h).
+ * Vazio = não configurado: não envia. Variáveis: {{1}} serviço, {{2}} bairro/cidade.
+ */
+export async function enviarFechamentoTemplate(zap: string, servico: string, cidade: string): Promise<ResultadoEnvio> {
+  const template = nomeModeloFechamento();
+  if (!template) return { ok: false, motivo: "modelo_fechamento_ausente" };
+  return enviarTemplate(zap, template, [
+    { type: "text", text: servico.slice(0, 200) },
+    { type: "text", text: cidade.slice(0, 200) },
+  ]);
+}
+
 export type ResultadoMidia =
   | { ok: true; bytes: Buffer; contentType: string }
   | { ok: false; motivo: string };

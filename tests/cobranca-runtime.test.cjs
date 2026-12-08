@@ -18,6 +18,8 @@ const PAGINAS_COBRANCA = [
   'src/app/termos/page.tsx',
   'src/app/quanto-cobrar/page.tsx',
   'src/app/pedreiro-em/[cidade]/page.tsx',
+  // Painel do operador (fase 7): usa reaisDeCentavos para exibir receita/ticket em tempo real; é dinâmico.
+  'src/app/admin/painel/page.tsx',
 ];
 
 function arquivos(dir, filtro, acc = []) {

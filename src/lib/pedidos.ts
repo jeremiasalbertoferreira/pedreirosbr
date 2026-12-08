@@ -1,6 +1,7 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { ofertaVagaCidadeHabilitada, pedidosGratisLimite } from "./proposta";
 import { disjuntorPausado } from "./disjuntor";
+import { registrarEventoNegocio } from "./metricas/eventos";
 
 /** Cobrança por cliente/assinatura ligada (réplica de asaas.cobrancaAutomaticaHabilitada, evitando ciclo de import). */
 function cobrancaLigada(): boolean {
@@ -80,10 +81,16 @@ export async function contarSoCopia(db: Db, territorySlug: string, opts: { dias:
  * ninguém; continua contando como pedido válido no histórico. Idempotente. Devolve quantos marcou.
  */
 export async function expirarPedidosAntigos(db: Db): Promise<number> {
+  // Captura os ids que vão expirar para o funil (fase 7), antes de marcá-los — sem PII.
+  const vencidos = await db.lead.findMany({
+    where: { deliveryState: "WAITING_PROFESSIONAL", createdAt: { lt: inicioDaJanelaDeEntrega() } },
+    select: { id: true, territorySlug: true },
+  });
   const r = await db.lead.updateMany({
     where: { deliveryState: "WAITING_PROFESSIONAL", createdAt: { lt: inicioDaJanelaDeEntrega() } },
     data: { deliveryState: "EXPIRED" },
   });
+  for (const l of vencidos) await registrarEventoNegocio({ tipo: "pedido_expirado", territorySlug: l.territorySlug, leadId: l.id });
   return r.count;
 }
 

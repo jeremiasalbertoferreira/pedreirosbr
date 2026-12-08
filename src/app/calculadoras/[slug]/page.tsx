@@ -152,7 +152,7 @@ function PaginaQuantidade({ calc }: { calc: CalcQuantidade }) {
         <p className="mt-2 text-neutral-600">{calc.intro}</p>
       </div>
 
-      <CalculadoraQuantidade slug={calc.slug} siteUrl={SITE_URL} afiliados={afiliados} />
+      <CalculadoraQuantidade slug={calc.slug} siteUrl={SITE_URL} afiliados={afiliados} ufs={UFS} cidades={CIDADES} />
 
       <section className="rounded-xl bg-white p-6">
         <h2 className="text-lg font-bold text-neutral-900">Como a conta é feita</h2>
