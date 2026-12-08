@@ -20,6 +20,9 @@ const PAGINAS_COBRANCA = [
   'src/app/pedreiro-em/[cidade]/page.tsx',
   // Painel do operador (fase 7): usa reaisDeCentavos para exibir receita/ticket em tempo real; é dinâmico.
   'src/app/admin/painel/page.tsx',
+  // Ferramentas do pedreiro (fase 10): área logada que mostra a oferta do Pro só com a cobrança ativa.
+  'src/app/pedreiro/editar/page.tsx',
+  'src/app/pedreiro/editar/orcamento/page.tsx',
 ];
 
 function arquivos(dir, filtro, acc = []) {

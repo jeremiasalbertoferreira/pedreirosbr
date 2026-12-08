@@ -1,0 +1,36 @@
+import { NextRequest, NextResponse } from "next/server";
+import sharp from "sharp";
+import { buscarPerfilPublico } from "../../../../lib/perfil-publico/dados";
+import { svgCartaoAnuncio } from "../../../../lib/perfil-publico/anuncio";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/**
+ * Cartão (imagem PNG) do anúncio pronto do pedreiro (fase 10): nome, ofícios e cidade. NUNCA o telefone.
+ * Gerado no servidor a partir de um SVG determinístico (sem rede), rasterizado com sharp. Só para perfil
+ * PUBLICADO; caso contrário, 404. noindex via X-Robots-Tag.
+ */
+export async function GET(_req: NextRequest, { params }: { params: Promise<{ slug: string }> }) {
+  const { slug } = await params;
+  const p = await buscarPerfilPublico(slug);
+  if (!p) return NextResponse.json({ ok: false }, { status: 404 });
+  const svg = svgCartaoAnuncio({
+    nome: p.nome,
+    oficios: p.oficios.length ? p.oficios : [p.oficio],
+    cidade: p.cidade ? `${p.cidade.nome}/${p.cidade.uf}` : null,
+  });
+  try {
+    const png = await sharp(Buffer.from(svg)).png().toBuffer();
+    return new NextResponse(new Uint8Array(png), {
+      status: 200,
+      headers: {
+        "Content-Type": "image/png",
+        "Cache-Control": "public, max-age=300",
+        "X-Robots-Tag": "noindex, nofollow",
+      },
+    });
+  } catch {
+    return NextResponse.json({ ok: false }, { status: 500 });
+  }
+}

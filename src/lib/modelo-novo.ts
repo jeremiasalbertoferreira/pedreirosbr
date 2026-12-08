@@ -271,9 +271,13 @@ async function distribuirNominal(lead: Lead): Promise<ResultadoDistribuicao> {
   // comprometerEntrega devolveu null. Distinga ESPERA TEMPORÁRIA (grátis em andamento, teto diário, corrida)
   // de INDISPONIBILIDADE que exige consultar o cliente: nomeado não-assinante, com os grátis já esgotados e
   // a cobrança desligada, nunca vai receber este pedido — então pergunta ao cliente em vez de girar à toa.
-  const bsub = await prisma.billingSubscription.findUnique({ where: { professionalId: pref!.id }, select: { state: true, activePaymentId: true, cancellationState: true } });
-  const confirmados = await prisma.leadDelivery.count({ where: { professionalId: pref!.id, tipo: "GRATIS", estado: "ENTREGUE" } });
-  const semCaminho = !assinanteEmDia(pref!.status, bsub) && confirmados >= pedidosGratisLimite() && !cobrancaAutomaticaHabilitada();
+  // Contato PRÓPRIO (fase 10): o caminho de entrega NÃO depende de grátis/assinatura/cobrança — o nomeado
+  // sempre pode receber (é um contato que ele trouxe). Um null aqui é só corrida transacional: o worker
+  // tenta de novo; nunca é "sem caminho" que justifique perguntar a outro profissional.
+  const ehProprio = lead.origem === "link_pedreiro";
+  const bsub = ehProprio ? null : await prisma.billingSubscription.findUnique({ where: { professionalId: pref!.id }, select: { state: true, activePaymentId: true, cancellationState: true } });
+  const confirmados = ehProprio ? 0 : await prisma.leadDelivery.count({ where: { professionalId: pref!.id, tipo: "GRATIS", estado: "ENTREGUE" } });
+  const semCaminho = !ehProprio && !assinanteEmDia(pref!.status, bsub) && confirmados >= pedidosGratisLimite() && !cobrancaAutomaticaHabilitada();
   if (semCaminho) {
     await perguntarFallbackAoCliente(lead, pref!.nome);
     return { distribuido: false, motivo: "nominal_sem_apto" };
@@ -367,23 +371,29 @@ export async function responderFallbackNominal(
  */
 async function comprometerEntrega(
   lead: Lead, prof: { id: string; whatsapp: string; status: string },
-): Promise<"GRATIS" | "ASSINATURA" | "PAGO" | null> {
+): Promise<"GRATIS" | "ASSINATURA" | "PAGO" | "PROPRIO" | null> {
   const city = labelCidade(lead.territorySlug);
   const { summary, servico, data } = resumoDoPedido(lead);
   const servicoComData = `${servico} (pedido de ${data})`; // data em TODA oferta
   const limite = pedidosGratisLimite();
   const billing = cobrancaAutomaticaHabilitada();
+  // Contato PRÓPRIO (fase 10): o pedido nasceu do link pessoal /ir do próprio profissional (origem
+  // link_pedreiro) e vai a ELE. Entrega o telefone (ENVIANDO) como um contato que ELE trouxe: NUNCA cobra,
+  // NÃO consome os grátis (tipo PROPRIO, fora do medidor) e fica livre do teto diário. Só vale para o dono
+  // do link; depois de LIBERADO (cliente disse SIM ao fallback) os outros profissionais seguem o medidor normal.
+  const ehProprio = lead.origem === "link_pedreiro" && lead.preferredProfessionalId === prof.id;
   try {
     return await prisma.$transaction(async tx => {
       // Serializa as decisões de entrega deste profissional: a recontagem de grátis abaixo é confiável.
       await tx.$queryRaw`SELECT id FROM "Professional" WHERE id = ${prof.id} FOR UPDATE`;
       // Decide o tipo com os contadores de grátis recontados sob trava (reservados = ENVIANDO+ENTREGUE;
       // confirmados = ENTREGUE) e o estado da assinatura relido (ciclo pago e não cancelado).
-      const billingAtual = await tx.billingSubscription.findUnique({ where: { professionalId: prof.id }, select: { state: true, activePaymentId: true, cancellationState: true } });
-      let tipo: "GRATIS" | "ASSINATURA" | "PAGO";
+      const billingAtual = ehProprio ? null : await tx.billingSubscription.findUnique({ where: { professionalId: prof.id }, select: { state: true, activePaymentId: true, cancellationState: true } });
+      let tipo: "GRATIS" | "ASSINATURA" | "PAGO" | "PROPRIO";
       let estado: "ENVIANDO" | "OFERECIDO";
       let reservadosAntes = 0;
-      if (assinanteEmDia(prof.status, billingAtual)) { tipo = "ASSINATURA"; estado = "ENVIANDO"; }
+      if (ehProprio) { tipo = "PROPRIO"; estado = "ENVIANDO"; }
+      else if (assinanteEmDia(prof.status, billingAtual)) { tipo = "ASSINATURA"; estado = "ENVIANDO"; }
       else {
         reservadosAntes = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: "GRATIS", estado: { in: ["ENVIANDO", "ENTREGUE"] } } });
         const confirmados = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: "GRATIS", estado: "ENTREGUE" } });
@@ -394,8 +404,9 @@ async function comprometerEntrega(
       // Teto diário (fase 9) sob a MESMA trava por profissional: vale para a ENTREGA de telefone
       // (grátis/assinatura, estado ENVIANDO). Conta confirmadas nas últimas 24 h MAIS as em voo (ENVIANDO,
       // ainda não confirmadas) — assim um lote concorrente não ultrapassa o teto reservando além da conta.
-      // A OFERTA paga (sem telefone) não entra no teto. Estourou → não entrega agora; o pedido espera.
-      if (estado === "ENVIANDO") {
+      // A OFERTA paga (sem telefone) não entra no teto. O contato PRÓPRIO também não: é um contato do próprio
+      // profissional, não algo que a gente empurra. Estourou → não entrega agora; o pedido espera.
+      if (estado === "ENVIANDO" && !ehProprio) {
         const entregues24h = await tx.leadDelivery.count({ where: { professionalId: prof.id, estado: "ENTREGUE", entregueEm: { gte: new Date(Date.now() - 86400000) } } });
         const emVoo = await tx.leadDelivery.count({ where: { professionalId: prof.id, estado: "ENVIANDO" } });
         if (entregues24h + emVoo >= tetoDiario()) return null;
@@ -415,7 +426,9 @@ async function comprometerEntrega(
         // Grátis/assinatura: a entrega vira ENTREGUE só quando a Meta confirmar o envio (outbox).
         const nota = tipo === "GRATIS"
           ? notaGratis(reservadosAntes + 1, limite)
-          : "Você é assinante: este contato não tem custo por cliente.";
+          : tipo === "PROPRIO"
+            ? "Este é um contato que VOCÊ trouxe pelo seu link pessoal — é grátis e não consome os seus clientes grátis."
+            : "Você é assinante: este contato não tem custo por cliente.";
         await tx.outboundMessage.create({ data: {
           key: `lead:${entrega.id}`, recipient: prof.whatsapp, kind: "LEAD",
           // territorySlug + tipo no payload: o evento contato_entregue (e oferta_enviada grátis/assinatura)

@@ -2,7 +2,7 @@ import { randomBytes, createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { CONSENT_VERSION, canonicoWhatsApp, normalizarWhatsApp } from "./public-request";
-import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "./proposta";
+import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada, ofertaProTexto } from "./proposta";
 import { getOficioAtivo } from "../oficios";
 import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, recontarLeadsTerritorio } from "./pedidos";
 import { distribuirLeadModeloNovo } from "./modelo-novo";
@@ -86,6 +86,10 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           ...(existing && existing.territorySlug !== data.territorySlug ? { createdAt: new Date(), status: "capturado" } : {}),
         } });
         const proposta = descricaoPropostaPedreiro();
+        // Oferta do Pro (fase 10): só entra quando a cobrança está ATIVA (ofertaProTexto devolve "" caso
+        // contrário — pausada/implantação não oferece). Sem urgência falsa; o comando ASSINAR já existe.
+        const pro = ofertaProTexto();
+        const proLinha = pro ? ` ${pro}` : "";
         // Onboarding do perfil (fase 8): o pedreiro monta o perfil aqui pelo WhatsApp (texto ou áudio),
         // vê a prévia e só publica com PUBLICAR. Mostramos o exemplo de como fica.
         const montarPerfil =
@@ -93,8 +97,8 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           "(pode mandar um ÁUDIO ou escrever começando com BIO:), e mande até 3 fotos de obra. Veja como fica: " +
           "pedreirosbr.com.br/pedreiro/exemplo. Quando gostar, envie PREVIA para ver o seu e PUBLICAR PERFIL para colocar no ar.";
         response = querReceber
-          ? `Cadastro confirmado no PedreirosBR, ${primeiroNome}! ${montarPerfil} Você marcou que quer receber os contatos de clientes da sua cidade. ${proposta} Para parar quando quiser, envie PARAR PEDIDOS.`
-          : `Cadastro confirmado no PedreirosBR, ${primeiroNome}! ${montarPerfil} Quando quiser receber os contatos de clientes, envie RECEBER PEDIDOS. ${proposta}`;
+          ? `Cadastro confirmado no PedreirosBR, ${primeiroNome}! ${montarPerfil} Você marcou que quer receber os contatos de clientes da sua cidade. ${proposta}${proLinha} Para parar quando quiser, envie PARAR PEDIDOS.`
+          : `Cadastro confirmado no PedreirosBR, ${primeiroNome}! ${montarPerfil} Quando quiser receber os contatos de clientes, envie RECEBER PEDIDOS. ${proposta}${proLinha}`;
       }
     } else {
       const lead = await tx.lead.findUniqueOrThrow({ where: { id: data.leadId } });

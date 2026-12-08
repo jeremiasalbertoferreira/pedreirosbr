@@ -5,6 +5,8 @@ import { COOKIE_SESSAO, sessaoAtual } from "../../../lib/perfil-publico/sessao";
 import { perfilPublicoHabilitado, portfolioHabilitado } from "../../../lib/perfil-publico/config";
 import { carregarEdicao } from "../../../lib/perfil-publico/edicao";
 import { urlPerfil } from "../../../lib/perfil-publico/dados";
+import { urlLinkPessoal, urlCartaoAnuncio } from "../../../lib/perfil-publico/anuncio";
+import { ofertaProTexto } from "../../../lib/proposta";
 
 // Página de uso logado, sempre dinâmica e nunca indexada.
 export const dynamic = "force-dynamic";
@@ -66,6 +68,7 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
   const dataAtual = d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}` : "";
   const diasAtual = dados.diasAtendimento.join(",");
   const portfolioOn = portfolioHabilitado();
+  const ofertaPro = ofertaProTexto();
 
   return (
     <div className={container}>
@@ -175,6 +178,35 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
             <button type="submit" className={BOTAO}>Enviar foto</button>
           </form>
           <p className="mt-3 text-xs text-ink-soft">As fotos passam por conferência antes de aparecer no seu perfil.</p>
+        </section>
+      )}
+
+      {/* Orçamento em PDF */}
+      <section className={CARTAO}>
+        <h2 className="font-display text-xl font-black text-ink">Orçamento em PDF</h2>
+        <p className="mt-1 text-sm text-ink-soft">Monte um orçamento com o seu nome: as quantidades e materiais vêm das calculadoras; você digita a mão de obra e os valores.</p>
+        <Link href="/pedreiro/editar/orcamento" className={`${BOTAO} mt-3`}>Gerar orçamento em PDF</Link>
+      </section>
+
+      {/* Seu link pessoal (só com perfil publicado) */}
+      {dados.publicado && dados.slug && (
+        <section className={CARTAO}>
+          <h2 className="font-display text-xl font-black text-ink">Seu link pessoal</h2>
+          <p className="mt-1 text-sm text-ink-soft">Divulgue onde quiser (Status, grupos, bio). Quem pedir orçamento por ele chega direto a você, de graça, e não gasta seus clientes grátis.</p>
+          <p className="mt-3 break-all rounded-xl bg-paper p-3 text-ink">{urlLinkPessoal(dados.slug)}</p>
+          <p className="mt-3 text-sm text-ink-soft">
+            Imagem para o Status (sem seu telefone):{" "}
+            <a className="underline" href={urlCartaoAnuncio(dados.slug)} target="_blank" rel="noopener noreferrer">baixar cartão</a>
+          </p>
+          <p className="mt-1 text-sm text-ink-soft">Pelo WhatsApp, envie <strong>MEU LINK</strong> para receber o link e um texto pronto para compartilhar.</p>
+        </section>
+      )}
+
+      {/* Oferta do Pro (só com a cobrança ativa) */}
+      {ofertaPro && (
+        <section className={`${CARTAO} border-accent/30 bg-accent-soft`}>
+          <h2 className="font-display text-xl font-black text-ink">PedreirosBR Pro</h2>
+          <p className="mt-2 text-ink">{ofertaPro}</p>
         </section>
       )}
 
