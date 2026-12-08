@@ -165,8 +165,9 @@ async function processarCobrancaAvulsa(body: Event) {
   const paid = body.event === "PAYMENT_RECEIVED" || body.event === "PAYMENT_CONFIRMED";
   if (!paid) return NextResponse.json({ ok: true, ignorado: "evento_nao_utilizado" }); // atraso/estorno: worker/diagnóstico cuidam
   // Vínculo EXATO para entregar: cobrança emitida, paymentId/cliente/valor conferindo.
-  const valorConfere = typeof pay.value !== "number" ? true : Math.round(pay.value * 100) === entrega.valorCentavos;
-  const vinculoExato = entrega.cobrancaEstado === "EMITIDA" && entrega.paymentId === pay.id &&
+  // Estrito (conta compartilhada): valor PRESENTE e igual ao persistido, e externalReference igual ao id da entrega.
+  const valorConfere = typeof pay.value === "number" && entrega.valorCentavos != null && Math.round(pay.value * 100) === entrega.valorCentavos;
+  const vinculoExato = entrega.cobrancaEstado === "EMITIDA" && entrega.paymentId === pay.id && ref === entrega.id &&
     !!entrega.customerId && entrega.customerId === pay.customer && valorConfere &&
     entrega.environment === process.env.ASAAS_ENV; // conta compartilhada: ambiente precisa bater
   try {

@@ -354,6 +354,9 @@ export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<Resu
   if (!d || d.tipo !== "PAGO") return { ok: false, motivo: "oferta_invalida", leadDeliveryId };
   if (d.cobrancaEstado === "EMITIDA" && d.paymentId) return linkDaCobrancaAvulsa(d.paymentId, leadDeliveryId);
   if (d.cobrancaEstado === "REVIEW") return { ok: false, motivo: "cobranca_requer_revisao", leadDeliveryId };
+  // Garantia do dono: nunca cobrar enquanto restarem clientes grátis (a cota pode ter voltado, ex.:
+  // callback failed de uma entrega grátis depois de a oferta paga sair). Reconta NA EMISSÃO.
+  if (await gratisConfirmados(d.professionalId) < pedidosGratisLimite()) return { ok: false, motivo: "ainda_tem_gratis", leadDeliveryId };
   const prof = d.professional;
   if (!prof.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado", leadDeliveryId };
   if (!prof.cpf) return { ok: false, motivo: "cpf_ausente", leadDeliveryId };
@@ -471,6 +474,8 @@ export async function emitirAssinaturaPedreiro(opts: { professionalId: string; c
   if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada" };
   const professional = await prisma.professional.findUniqueOrThrow({ where: { id: opts.professionalId } });
   if (!professional.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado" };
+  // Garantia do dono: reconta a cota NA EMISSÃO (pode ter voltado entre ASSINAR e a confirmação/CPF).
+  if (await gratisConfirmados(opts.professionalId) < pedidosGratisLimite()) return { ok: false, motivo: "ainda_tem_gratis" };
   const cpf = opts.cpf ?? professional.cpf ?? undefined;
   const environment = process.env.ASAAS_ENV!;
   const where = { professionalId: opts.professionalId };

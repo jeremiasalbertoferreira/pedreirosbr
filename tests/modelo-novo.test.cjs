@@ -217,8 +217,8 @@ test('pagamento confirmado entrega o telefone uma vez; evento repetido não reen
   await webhook('QUERO ESTE', { id: 'q1' });
   const [oferta] = await entregasDoLead(l2.id);
   const antes = textos().length;
-  await asaasPost('PAYMENT_RECEIVED', 'pay-confirm-1', { id: oferta.paymentId, externalReference: oferta.id });
-  await asaasPost('PAYMENT_RECEIVED', 'pay-confirm-1', { id: oferta.paymentId, externalReference: oferta.id }); // repetido
+  await asaasPost('PAYMENT_RECEIVED', 'pay-confirm-1', { id: oferta.paymentId, externalReference: oferta.id, value: 20 });
+  await asaasPost('PAYMENT_RECEIVED', 'pay-confirm-1', { id: oferta.paymentId, externalReference: oferta.id, value: 20 }); // repetido
   await processarOutbox();
   assert.equal((await prisma.leadDelivery.findUnique({ where: { id: oferta.id } })).estado, 'ENTREGUE');
   const comTelefone = textos().slice(antes).filter(t => t.includes('11955559999'));
@@ -239,7 +239,7 @@ test('pagamento de oferta de pedido vencido não entrega e vai para revisão/est
   // O pedido vence antes do pagamento.
   await prisma.lead.update({ where: { id: l2.id }, data: { createdAt: new Date(Date.now() - 9 * 86400000) } });
   const antes = textos().length;
-  await asaasPost('PAYMENT_RECEIVED', 'pay-expired', { id: oferta.paymentId, externalReference: oferta.id });
+  await asaasPost('PAYMENT_RECEIVED', 'pay-expired', { id: oferta.paymentId, externalReference: oferta.id, value: 20 });
   await processarOutbox();
   const dep = await prisma.leadDelivery.findUnique({ where: { id: oferta.id } });
   assert.notEqual(dep.estado, 'ENTREGUE');
@@ -662,4 +662,43 @@ test('webhook avulso com valor divergente não entrega: registra para conciliaç
   assert.notEqual((await prisma.leadDelivery.findUnique({ where: { id: oferta.id } })).estado, 'ENTREGUE');
   assert.equal(textos().slice(antes).filter(t => t.includes('11955553030')).length, 0);
   assert.ok(await prisma.outboundMessage.findFirst({ where: { key: { startsWith: 'alert:pagamento-revisao:' } } }));
+});
+
+test('webhook avulso sem valor ou com externalReference diferente não entrega (vínculo estrito)', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  process.env.OWNER_ALERT_WHATSAPP = '11988887777';
+  await criarProfissional({ cpf: CPF });
+  await entregar((await criarLead()).id);
+  const l2 = await criarLead({ whatsapp: '11955554040' });
+  await distribuirLeadModeloNovo(l2.id);
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await processarOutbox();
+  await webhook('QUERO ESTE', { id: 'q1' });
+  const [oferta] = await entregasDoLead(l2.id);
+  assert.equal(oferta.cobrancaEstado, 'EMITIDA');
+  const antes = textos().length;
+  await asaasPost('PAYMENT_RECEIVED', 'pay-sem-valor', { id: oferta.paymentId, externalReference: oferta.id });
+  await asaasPost('PAYMENT_RECEIVED', 'pay-ref-errada', { id: oferta.paymentId, externalReference: 'outra-coisa', value: 20 });
+  await processarOutbox();
+  assert.notEqual((await prisma.leadDelivery.findUnique({ where: { id: oferta.id } })).estado, 'ENTREGUE');
+  assert.equal(textos().slice(antes).filter(t => t.includes('11955554040')).length, 0);
+});
+
+test('cota grátis que volta depois da oferta: QUERO ESTE não cobra e CONFIRMAR ASSINATURA não emite', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  const l1 = await criarLead();
+  await entregar(l1.id);
+  const l2 = await criarLead();
+  await distribuirLeadModeloNovo(l2.id);
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await processarOutbox();
+  await webhook('ASSINAR', { id: 'a1' });
+  // A entrega grátis falha depois (callback failed): a cota volta.
+  await prisma.leadDelivery.updateMany({ where: { leadId: l1.id }, data: { estado: 'CANCELADO' } });
+  await webhook('QUERO ESTE', { id: 'q1' });
+  await webhook('CONFIRMAR ASSINATURA', { id: 'c1' });
+  assert.equal(paymentPosts().length, 0);
+  assert.equal(subscriptionPosts().length, 0);
+  assert.ok(textos().some(t => t.includes('nada foi cobrado')));
 });

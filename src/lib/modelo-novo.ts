@@ -324,6 +324,11 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   if (cobranca.ok && cobranca.link) {
     return `Fechado, ${primeiroNome}! Para receber o telefone deste cliente de ${cidade} (${textoPrecoPorCliente()}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato por aqui. A cobrança vale por 24 h; sem pagamento, ela é cancelada e o pedido segue para outro profissional. Para dispensar agora, responda NAO QUERO. 🧱`;
   }
+  if (cobranca.motivo === "ainda_tem_gratis") {
+    // A cota grátis voltou (ex.: uma entrega grátis falhou): não cobra; o pedido volta à distribuição.
+    await liberarOferta(oferta.id, oferta.leadId, "CANCELADO");
+    return `${primeiroNome}, você ainda tem clientes grátis, então nada foi cobrado. Este pedido volta para a distribuição e pode chegar a você sem custo.`;
+  }
   if (cobranca.motivo === "pedido_expirado") {
     await liberarOferta(oferta.id, oferta.leadId, "EXPIRADO");
     return `${primeiroNome}, este pedido de ${cidade} expirou e não está mais disponível. Nada foi cobrado.`;
@@ -386,6 +391,10 @@ export async function confirmarAssinaturaModeloNovo(professional: Professional):
     return `${primeiroNome}, a assinatura ainda não está disponível por aqui. Nada foi cobrado.`;
   }
   const r = await emitirAssinaturaPedreiro({ professionalId: professional.id, cpf: professional.cpf ?? undefined });
+  if (r.motivo === "ainda_tem_gratis") {
+    const restantes = await gratisRestantes(professional.id);
+    return `${primeiroNome}, você ainda tem ${restantes} clientes grátis. A assinatura fica disponível quando eles acabarem; nada foi cobrado.`;
+  }
   if (r.motivo === "sem_intencao") {
     return `${primeiroNome}, envie ASSINAR primeiro para ver o valor e confirmar.`;
   }
