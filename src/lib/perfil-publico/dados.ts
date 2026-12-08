@@ -1,9 +1,11 @@
 import { prisma } from "../db";
 import { getCidade } from "../data/cidades";
 import { SITE_URL } from "../../oficios";
-import { perfilPublicoHabilitado } from "./config";
+import { perfilPublicoHabilitado, portfolioHabilitado } from "./config";
 import { nomesServicosPerfil } from "./servicos";
 import { slugPerfilValido } from "./slug";
+import { listarFotosAprovadas, type FotoGaleria } from "./fotos";
+import { disponibilidadeVisivel, formatarDataDisponivel, nomesDias } from "./disponibilidade";
 
 /** Status em que o cadastro não está mais ativo: o perfil some, mesmo com opt-in. */
 export const STATUS_SEM_PERFIL = ["recusado", "expirado"];
@@ -16,6 +18,14 @@ export const FILTRO_PERFIL_PUBLICO = {
   status: { notIn: STATUS_SEM_PERFIL },
 } as const;
 
+export type DisponibilidadePublica = {
+  /** "dd/mm" (ou "dd/mm/aaaa" se não for o ano corrente); null se o pedreiro não informou data. */
+  aPartirDe: string | null;
+  /** Dias da semana atendidos, por extenso e em ordem. */
+  dias: string[];
+  atualizadoEm: Date;
+};
+
 export type PerfilPublico = {
   slug: string;
   nome: string;
@@ -23,8 +33,14 @@ export type PerfilPublico = {
   cidade: { slug: string; nome: string; uf: string } | null;
   bio: string | null;
   servicos: string[];
+  /** Fotos APROVADAS do portfólio (vazio se o portfólio estiver desligado). */
+  fotos: FotoGaleria[];
+  /** Disponibilidade só de exibição; null se não informada ou com mais de 30 dias sem atualização. */
+  disponibilidade: DisponibilidadePublica | null;
   /** Só preenchido se o pedreiro escolheu mostrar o WhatsApp (perfilWhatsappPublico). */
   whatsappUrl: string | null;
+  /** O perfil só é indexável (sitemap + sem noindex) com bio e, se o portfólio estiver ligado, ao menos 1 foto aprovada. */
+  indexavel: boolean;
   publicadoEm: Date | null;
   atualizadoEm: Date;
 };
@@ -50,36 +66,68 @@ export async function buscarPerfilPublico(slug: string): Promise<PerfilPublico |
   const p = await prisma.professional.findFirst({
     where: { ...FILTRO_PERFIL_PUBLICO, slug },
     select: {
-      slug: true, nome: true, oficio: true, territorySlug: true, perfilBio: true, perfilServicos: true,
+      id: true, slug: true, nome: true, oficio: true, territorySlug: true, perfilBio: true, perfilServicos: true,
       perfilWhatsappPublico: true, whatsapp: true, perfilPublicoOptInEm: true, updatedAt: true,
+      disponivelAPartirDe: true, diasAtendimento: true, disponibilidadeAtualizadaEm: true,
     },
   });
   if (!p?.slug) return null;
   const cidade = getCidade(p.territorySlug);
+  const bio = p.perfilBio?.trim() || null;
+  const fotos = await listarFotosAprovadas(p.id);
+  const dispVisivel = disponibilidadeVisivel(p.disponibilidadeAtualizadaEm);
+  const temDisp = dispVisivel && !!(p.disponivelAPartirDe || p.diasAtendimento.length);
   return {
     slug: p.slug,
     nome: p.nome.trim(),
     oficio: p.oficio,
     cidade: cidade ? { slug: cidade.slug, nome: cidade.nome, uf: cidade.uf } : null,
-    bio: p.perfilBio?.trim() || null,
+    bio,
     servicos: nomesServicosPerfil(p.perfilServicos),
+    fotos,
+    disponibilidade: temDisp
+      ? {
+          aPartirDe: p.disponivelAPartirDe ? formatarDataDisponivel(p.disponivelAPartirDe) : null,
+          dias: nomesDias(p.diasAtendimento),
+          atualizadoEm: p.disponibilidadeAtualizadaEm!,
+        }
+      : null,
     whatsappUrl: p.perfilWhatsappPublico ? linkWhatsAppProfissional(p.whatsapp) : null,
+    // Indexável SEMPRE exige bio + ao menos 1 foto aprovada. Com o portfólio desligado não há foto
+    // aprovada visível (listarFotosAprovadas devolve vazio), então o perfil fica noindex.
+    indexavel: !!bio && fotos.length >= 1,
     publicadoEm: p.perfilPublicoOptInEm,
     atualizadoEm: p.updatedAt,
   };
 }
 
-/** Endereços para o sitemap: só perfis publicados, e só com a flag ligada (senão lista vazia, sem banco). */
+/**
+ * Endereços para o sitemap: só perfis publicados E indexáveis (bio preenchida e, com o portfólio
+ * ligado, ao menos 1 foto aprovada), coerente com o noindex da página. Lista vazia com a flag
+ * desligada (sem banco) ou banco indisponível.
+ */
 export async function listarPerfisPublicosSitemap(): Promise<{ slug: string; atualizadoEm: Date }[]> {
   if (!perfilPublicoHabilitado()) return [];
+  // Com o portfólio desligado nenhum perfil é indexável (exige foto aprovada): sitemap vazio, coerente
+  // com o noindex da página.
+  if (!portfolioHabilitado()) return [];
   try {
     const rows = await prisma.professional.findMany({
       where: FILTRO_PERFIL_PUBLICO,
-      select: { slug: true, updatedAt: true },
+      select: { id: true, slug: true, updatedAt: true, perfilBio: true },
       orderBy: { updatedAt: "desc" },
       take: 5000,
     });
-    return rows.filter((r) => r.slug && slugPerfilValido(r.slug)).map((r) => ({ slug: r.slug!, atualizadoEm: r.updatedAt }));
+    const comBio = rows.filter((r) => r.slug && slugPerfilValido(r.slug) && !!r.perfilBio?.trim());
+    const ids = comBio.map((r) => r.id);
+    const comFoto = new Set(
+      (await prisma.profilePhoto.findMany({
+        where: { professionalId: { in: ids }, status: "APROVADA" },
+        select: { professionalId: true },
+        distinct: ["professionalId"],
+      })).map((x) => x.professionalId),
+    );
+    return comBio.filter((r) => comFoto.has(r.id)).map((r) => ({ slug: r.slug!, atualizadoEm: r.updatedAt }));
   } catch {
     // Banco indisponível: o sitemap de perfis sai vazio em vez de erro.
     return [];

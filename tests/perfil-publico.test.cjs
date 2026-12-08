@@ -23,6 +23,7 @@ const casa = (row, where) => Object.entries(where).every(([k, v]) => {
   }
   return (row[k] ?? null) === (v ?? null);
 });
+const fotosLinhas = [];
 const fakePrisma = {
   professional: {
     findFirst: async ({ where }) => linhas.find(r => casa(r, where)) ?? null,
@@ -40,6 +41,11 @@ const fakePrisma = {
       return { count: alvo.length };
     },
   },
+  // Portfólio: só o necessário para a galeria e o sitemap (fotos aprovadas por profissional).
+  profilePhoto: {
+    findMany: async ({ where }) => fotosLinhas.filter(r => casa(r, where)),
+    count: async ({ where }) => fotosLinhas.filter(r => casa(r, where)).length,
+  },
 };
 const dbPath = require.resolve('../src/lib/db.ts');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { prisma: fakePrisma } };
@@ -55,7 +61,10 @@ function pedreiro(extra = {}) {
     oficio: 'pedreiro', status: 'capturado', verifiedAt: new Date(), perfilPublicoOptIn: false, perfilPublicoOptInEm: null,
     perfilWhatsappPublico: false, perfilBio: null, perfilServicos: [], updatedAt: new Date(), ...extra };
 }
-function reset(rows = []) { linhas.length = 0; linhas.push(...rows); }
+function reset(rows = []) { linhas.length = 0; linhas.push(...rows); fotosLinhas.length = 0; }
+function fotoAprovada(professionalId, codigo) {
+  return { id: 'f-' + codigo, professionalId, codigo, status: 'APROVADA', largura: 1200, altura: 900, ordem: 0, criadaEm: new Date() };
+}
 
 test('flag: desligada por padrão; só "true" liga', () => {
   assert.equal(perfilPublicoHabilitado({}), false);
@@ -121,8 +130,10 @@ test('flag ligada: só perfil publicado, confirmado e ativo; WhatsApp só com es
       pedreiro({ id: 'p2', whatsapp: '34911112222', slug: 'maria-xyz34', perfilPublicoOptIn: false }),
       pedreiro({ id: 'p3', whatsapp: '34911113333', slug: 'pedro-xyz35', perfilPublicoOptIn: true, status: 'recusado' }),
       pedreiro({ id: 'p4', whatsapp: '34911114444', slug: 'ana-xyz356', perfilPublicoOptIn: true, verifiedAt: null }),
-      pedreiro({ id: 'p5', whatsapp: '34911115555', slug: 'bia-xyz357', perfilPublicoOptIn: true, perfilWhatsappPublico: true }),
+      pedreiro({ id: 'p5', whatsapp: '34911115555', slug: 'bia-xyz357', perfilPublicoOptIn: true, perfilWhatsappPublico: true, perfilBio: 'Muros e calçadas.' }),
     ]);
+    // Indexável = bio + ao menos 1 foto aprovada (portfólio ligado por padrão): joao e bia entram no sitemap.
+    fotosLinhas.push(fotoAprovada('p1', 'joaofoto1'), fotoAprovada('p5', 'biafoto1'));
     const p = await buscarPerfilPublico('joao-abc23');
     assert.equal(p.nome, 'João da Silva');
     assert.equal(p.cidade.nome, 'Uberlândia');

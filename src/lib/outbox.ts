@@ -1,9 +1,10 @@
 import { prisma } from "./db";
 import type { OutboundMessage } from "@prisma/client";
-import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
-import { situacaoAvisoOperador, type SituacaoCidadeOperador } from "./aviso-operador";
+import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
+import { situacaoAvisoOperador, textoAvisoFotoLivre, type SituacaoCidadeOperador } from "./aviso-operador";
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
+import { janelaAberta } from "./contato-whatsapp";
 import { cidadeTemAssinanteAtivo, inicioDaJanelaDeEntrega } from "./pedidos";
 import { ofertaVagaCidadeHabilitada } from "./proposta";
 
@@ -82,6 +83,23 @@ export async function processarOutbox() {
     }
     let telefoneDoPedido = "";
     let situacaoOperador: SituacaoCidadeOperador | undefined;
+    let resultadoFoto: ResultadoEnvio | undefined;
+    if (job.kind === "ALERT_FOTO") {
+      // Aviso ao operador sobre uma foto nova para moderar. Só sai para o número configurado.
+      const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+      const codigo = String(payload.codigo ?? "");
+      if (!operador || operador !== normalizarWhatsApp(job.recipient) || !/^[a-z0-9]{4,16}$/.test(codigo)) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+      // Dentro da janela de 24h do operador, texto livre; fora dela, o modelo aprovado. O link de prévia
+      // (privado, no-store/noindex) vai na mensagem para o operador conferir a foto antes de decidir.
+      const previewUrl = typeof payload.previewUrl === "string" ? payload.previewUrl : undefined;
+      const aberta = await janelaAberta(prisma, paraFormatoInternacional(operador));
+      resultadoFoto = aberta
+        ? await enviarMensagemTexto(operador, textoAvisoFotoLivre(codigo, previewUrl))
+        : await enviarAvisoOperadorFoto(operador, codigo, previewUrl);
+    }
     if (job.kind === "ALERT") {
       // Aviso interno ao operador sobre pedido autorizado. O telefone do cliente é lido
       // na hora do envio e só segue para o número configurado como operador.
@@ -101,6 +119,7 @@ export async function processarOutbox() {
       situacaoOperador = situacaoAvisoOperador({ profissionaisCadastrados, temAssinanteAtivo });
     }
     const result = job.kind === "BILLING" ? await enviarAvisoFinanceiro(job.recipient, payload.action, billingCity)
+      : job.kind === "ALERT_FOTO" ? resultadoFoto!
       : job.kind === "ALERT" ? await enviarAvisoOperador(job.recipient, payload.city, payload.summary, telefoneDoPedido, situacaoOperador!)
       : job.kind === "TEXT" ? await enviarMensagemTexto(job.recipient, payload.text)
       : job.kind === "LEAD" ? await enviarNovoLead(job.recipient, payload.city, payload.summary, payload.phone)

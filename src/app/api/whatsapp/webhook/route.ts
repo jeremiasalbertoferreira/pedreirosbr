@@ -15,7 +15,9 @@ import { mensagensDoNumero, entradasDoNumero, type MensagemMeta, type EntradaMet
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
 import { canonicoWhatsApp } from "../../../../lib/public-request";
-import { tratarComandoPerfil } from "../../../../lib/perfil-publico/comandos";
+import { tratarComandoPerfil, tratarFotoRecebida } from "../../../../lib/perfil-publico/comandos";
+import { tratarComandoModeracaoFoto } from "../../../../lib/perfil-publico/moderacao";
+import type { MidiaImagem } from "../../../../lib/whatsapp-payload";
 import { createHash } from "node:crypto";
 
 export const runtime = "nodejs";
@@ -84,10 +86,13 @@ export async function POST(req: NextRequest) {
     // Janela de 24h: registramos a entrada de QUALQUER mensagem recebida (texto, imagem, áudio…),
     // só número e instante, nunca o conteúdo. Usamos o timestamp da Meta; sem timestamp válido não
     // atualizamos (não reabrimos a janela com o relógio de processamento). registrarEntrada só avança.
-    for (const e of entradas) if (e.timestamp) await registrarEntrada(prisma, e.from, new Date(e.timestamp * 1000));
-    // Comandos continuam só em texto.
+    // Gravamos sob a forma canônica internacional (55 + DDD + 9 + número) — a mesma chave usada na
+    // consulta da janela (outbox) — para a Meta entregar com ou sem o nono dígito dar no mesmo registro.
+    for (const e of entradas) if (e.timestamp) await registrarEntrada(prisma, `55${canonicoWhatsApp(e.from.slice(2))}`, new Date(e.timestamp * 1000));
+    // A janela de 24h já foi registrada acima (entradas, com o timestamp da Meta). Aqui só processamos
+    // as respostas: comandos em texto e, na fase 2, imagem de foto (media id) tratada por processarResposta.
     for (const m of mensagens) {
-      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body));
+      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined, m.id));
     }
     await processarOutbox();
   } catch {
@@ -221,10 +226,17 @@ async function responderModeloNovo(
     `${primeiroNome}, ${descricaoPropostaPedreiro()} Para receber os contatos de clientes de ${cidadeLabel}, envie RECEBER PEDIDOS; para parar, PARAR PEDIDOS. Como funciona: pedreirosbr.com.br/para-pedreiros`);
 }
 
-async function processarResposta(de: string, texto: string) {
+async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string) {
+  // Imagem SEMPRE encerra aqui: a legenda nunca é interpretada como comando de texto (só a palavra FOTO,
+  // tratada dentro de tratarFotoRecebida, vale como aceite de licença). Assim uma legenda "CANCELAR
+  // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
+  // profissional confirmado simplesmente não gera ação (tratarFotoRecebida devolve false).
+  if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId); return; }
   const normalizado = texto.trim().toLowerCase();
   const comandoCancelamento = ehComandoCancelamento(texto);
   if (!comandoCancelamento && await confirmarWhatsApp(de, texto)) return;
+  // Moderação de fotos pelo operador (APROVAR/REMOVER FOTO), só do número OWNER_ALERT_WHATSAPP.
+  if (await tratarComandoModeracaoFoto(de, texto, enviarMensagemTexto)) return;
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
   // A Meta pode identificar o mesmo celular sem o nono dígito; o cadastro guarda a forma canônica.
   const zap = canonicoWhatsApp(nacional);

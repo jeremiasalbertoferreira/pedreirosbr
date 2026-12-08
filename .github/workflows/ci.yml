@@ -61,6 +61,10 @@ jobs:
         run: npm run test:quantidades
       - name: Testes do perfil público do pedreiro
         run: npm run test:perfil
+      - name: Testes do portfólio e disponibilidade do perfil (fase 2)
+        run: npm run test:portfolio
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Testes da fase 1 (proposta, trava da oferta antiga, opt-in, expiração, janela 24h)
         run: npm run test:fase1
       - name: Build de produção

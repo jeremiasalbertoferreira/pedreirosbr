@@ -12,6 +12,7 @@
     "test:quantidades": "node --test tests/quantidades.test.cjs",
     "test:monetizacao": "node --test tests/monetizacao.test.cjs",
     "test:perfil": "node --test tests/perfil-publico.test.cjs",
+    "test:portfolio": "node --test tests/portfolio.test.cjs",
     "test:fase1": "node --test tests/fase1.test.cjs"
   },
   "dependencies": {
@@ -19,7 +20,8 @@
     "jspdf": "^4.2.1",
     "next": "16.4.6",
     "react": "19.2.4",
-    "react-dom": "19.2.4"
+    "react-dom": "19.2.4",
+    "sharp": "0.35.5"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4",

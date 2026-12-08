@@ -239,6 +239,35 @@ Outros valores de `{{1}}` e `{{4}}`, conforme a cidade no momento do envio:
 Env var opcional: `WHATSAPP_TEMPLATE_ALERT` (default `aviso_operador`).
 Cadastre e aprove este modelo na Meta antes de publicar a versão que o utiliza.
 
+> Este modelo é só para **pedido de cliente** (lead). O aviso de **foto de perfil** para moderar usa um
+> modelo próprio (abaixo) — nunca reutilize `aviso_operador` para foto, pois o corpo dele afirma que um
+> cliente autorizou compartilhar contato, o que é falso num aviso de foto.
+
+### Modelo `aviso_operador_foto` (moderação de fotos do perfil, fase 2)
+
+- **Nome:** `aviso_operador_foto`
+- **Categoria:** Utilidade (Utility)
+- **Idioma:** Português (BR)
+- **Corpo:**
+
+```
+Aviso ao operador — PedreirosBR.
+
+{{1}}
+
+{{2}}
+
+{{3}}
+```
+
+- `{{1}}` → `Nova foto de perfil para moderar.`
+- `{{2}}` → `Foto abc123 aguardando moderação.`
+- `{{3}}` → `Prévia: https://pedreirosbr.com.br/pedreiro/foto-previa/abc123?t=... — depois APROVAR FOTO abc123 ou REMOVER FOTO abc123.`
+
+Sem telefone de cliente e sem afirmar consentimento algum. Env var opcional: `WHATSAPP_TEMPLATE_ALERT_FOTO`
+(default `aviso_operador_foto`). Enquanto ele não estiver aprovado na Meta, o aviso de foto **fora** da janela
+de 24 h fica em revisão na outbox; o aviso **dentro** da janela é texto livre e não depende deste modelo.
+
 ## 9. Webhook — receber o "QUERO" do pedreiro
 
 Para o ciclo fechar (convite → resposta → interessado), cadastre o webhook:

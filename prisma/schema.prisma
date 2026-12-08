@@ -121,6 +121,69 @@ model Professional {
   perfilWhatsappPublico Boolean  @default(false) // botão "Chamar no WhatsApp" na página pública; escolha separada
   perfilBio             String?
   perfilServicos        String[] @default([])
+  // Disponibilidade só de EXIBIÇÃO (fase 2). Não influencia a distribuição de pedidos.
+  // A página oculta a disponibilidade se disponibilidadeAtualizadaEm tiver mais de 30 dias.
+  disponivelAPartirDe         DateTime? // data a partir da qual o pedreiro diz atender (só a data)
+  diasAtendimento             String[]  @default([]) // ["seg","ter","qua","qui","sex","sab","dom"]
+  disponibilidadeAtualizadaEm DateTime?
+  fotos                       ProfilePhoto[]
+}
+
+/// Foto de obra do portfólio do perfil (fase 2). Bytes JÁ PROCESSADOS (WebP, sem EXIF/GPS).
+/// Entra como PENDENTE e só aparece na página pública depois de APROVADA pelo operador.
+/// Guardada no próprio Postgres: entra no backup cifrado diário e não se perde no redeploy.
+model ProfilePhoto {
+  id             String       @id @default(cuid())
+  professionalId String
+  professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  codigo         String       @unique // código curto aleatório para moderação; nunca o id interno
+  status         String       @default("PENDENTE") // AGUARDANDO_ACEITE | PENDENTE | APROVADA | REMOVIDA
+  // Idempotência: id da mensagem da Meta que trouxe a foto (único). Upload pela página fica nulo.
+  mensagemId     String?      @unique
+  // Prévia privada para o operador moderar antes de aprovar: só o hash do token fica no banco (validade 72 h).
+  previewTokenHash     String?
+  previewTokenExpiraEm DateTime?
+  bytes          Bytes // imagem processada (WebP, <= ~400 KB)
+  contentType    String       @default("image/webp")
+  largura        Int
+  altura         Int
+  tamanhoBytes   Int
+  ordem          Int          @default(0)
+  origem         String // "whatsapp" | "upload"
+  // Licença declarada no envio: foto própria/autorizada, sem rostos nem endereço identificável de cliente.
+  // Nula enquanto a foto está AGUARDANDO_ACEITE (imagem de WhatsApp sem legenda, à espera do SIM).
+  licencaAceitaEm DateTime?
+  licencaVersao   String? // versão da declaração aceita
+  licencaOrigem   String? // "legenda" | "sim" | "web" — como o aceite foi dado
+  criadaEm       DateTime     @default(now())
+  moderadaEm     DateTime?
+  moderadaPor    String? // "operador" | "pedreiro"
+  updatedAt      DateTime     @updatedAt
+
+  @@index([professionalId, status])
+}
+
+/// Registro de moderação de fotos (quem, quando, qual ação). NUNCA guarda os bytes da imagem.
+model PhotoModerationLog {
+  id             String   @id @default(cuid())
+  photoCodigo    String
+  professionalId String
+  acao           String // "ENVIADA" | "APROVADA" | "REMOVIDA"
+  ator           String // "operador" | "pedreiro" | "sistema"
+  criadoEm       DateTime @default(now())
+
+  @@index([photoCodigo, criadoEm])
+}
+
+/// Sessão curta de edição do perfil por link mágico (fase 2). Só o hash do cookie é guardado.
+model PerfilEditSession {
+  tokenHash      String   @id
+  professionalId String
+  csrfToken      String
+  expiresAt      DateTime
+  createdAt      DateTime @default(now())
+
+  @@index([professionalId])
 }
 
 model VerificationRequest {

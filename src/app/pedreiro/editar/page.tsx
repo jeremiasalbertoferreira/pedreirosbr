@@ -1,0 +1,192 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+import { cookies } from "next/headers";
+import { COOKIE_SESSAO, sessaoAtual } from "../../../lib/perfil-publico/sessao";
+import { perfilPublicoHabilitado, portfolioHabilitado } from "../../../lib/perfil-publico/config";
+import { carregarEdicao } from "../../../lib/perfil-publico/edicao";
+import { urlPerfil } from "../../../lib/perfil-publico/dados";
+
+// Página de uso logado, sempre dinâmica e nunca indexada.
+export const dynamic = "force-dynamic";
+export const metadata: Metadata = { title: { absolute: "Editar perfil | PedreirosBR" }, robots: { index: false, follow: false } };
+
+const CARTAO = "rounded-2xl border border-ink/10 bg-white p-5 sm:p-7";
+const BOTAO = "inline-flex min-h-11 items-center justify-center rounded-xl bg-accent px-5 py-2.5 font-display font-bold text-white hover:bg-accent-dark";
+const CAMPO = "w-full rounded-xl border border-ink/20 bg-paper p-3 text-ink";
+
+function Aviso({ ok, texto }: { ok: boolean; texto: string }) {
+  return (
+    <div className={`rounded-xl border p-3 text-sm ${ok ? "border-green-300 bg-green-50 text-green-900" : "border-orange-300 bg-accent-soft text-ink"}`}>
+      {texto}
+    </div>
+  );
+}
+
+export default async function EditarPerfilPage({ searchParams }: { searchParams: Promise<{ ok?: string; erro?: string }> }) {
+  const sp = await searchParams;
+  const container = "mx-auto max-w-2xl space-y-5 py-6 sm:py-10";
+
+  if (!perfilPublicoHabilitado()) {
+    return (
+      <div className={container}>
+        <div className={CARTAO}><p className="text-ink-soft">A edição de perfil está indisponível no momento.</p></div>
+      </div>
+    );
+  }
+
+  const cookieStore = await cookies();
+  const sessao = await sessaoAtual(cookieStore.get(COOKIE_SESSAO)?.value);
+  if (!sessao) {
+    return (
+      <div className={container}>
+        <header className={CARTAO}>
+          <h1 className="font-display text-2xl font-black text-ink">Editar seu perfil</h1>
+          <p className="mt-2 text-ink-soft">
+            {sp.erro ?? "Para editar seu perfil, envie EDITAR PERFIL pelo WhatsApp cadastrado. Você recebe um link que abre esta página por 2 horas."}
+          </p>
+          <p className="mt-3 text-sm text-ink-soft">O link vale por 30 minutos e é de uso único — por segurança, não é possível entrar sem ele.</p>
+        </header>
+      </div>
+    );
+  }
+
+  const dados = await carregarEdicao(sessao.professionalId);
+  if (!dados) {
+    return (
+      <div className={container}>
+        <div className={CARTAO}><p className="text-ink-soft">Seu cadastro não está ativo. Cadastre-se de novo em <Link className="underline" href="/para-pedreiros">para-pedreiros</Link>.</p></div>
+      </div>
+    );
+  }
+
+  const csrf = sessao.csrf;
+  // Pré-preenche a data COM o ano (dd/mm/aaaa): ao salvar só os dias, o ano salvo é preservado
+  // (sem o ano, uma data passada seria empurrada para o ano seguinte).
+  const d = dados.disponivelAPartirDe;
+  const dataAtual = d ? `${String(d.getDate()).padStart(2, "0")}/${String(d.getMonth() + 1).padStart(2, "0")}/${d.getFullYear()}` : "";
+  const diasAtual = dados.diasAtendimento.join(",");
+  const portfolioOn = portfolioHabilitado();
+
+  return (
+    <div className={container}>
+      <header className={CARTAO}>
+        <h1 className="font-display text-2xl font-black text-ink">Editar o perfil de {dados.nome}</h1>
+        <p className="mt-2 text-ink-soft">
+          {dados.publicado && dados.slug
+            ? <>Seu perfil está no ar: <a className="underline" href={urlPerfil(dados.slug)} target="_blank" rel="noopener noreferrer">{urlPerfil(dados.slug)}</a></>
+            : "Seu perfil ainda não está publicado."}
+        </p>
+        <form action="/pedreiro/editar/sair" method="post" className="mt-3">
+          <button type="submit" className="text-sm font-semibold text-ink-soft underline">Sair</button>
+        </form>
+      </header>
+
+      {sp.ok && <Aviso ok texto={sp.ok} />}
+      {sp.erro && <Aviso ok={false} texto={sp.erro} />}
+
+      {/* Apresentação */}
+      <section className={CARTAO}>
+        <h2 className="font-display text-xl font-black text-ink">Apresentação</h2>
+        <form action="/pedreiro/editar/acao" method="post" className="mt-3 space-y-3">
+          <input type="hidden" name="csrf" value={csrf} />
+          <input type="hidden" name="acao" value="bio" />
+          <textarea name="bio" rows={5} maxLength={600} defaultValue={dados.bio ?? ""} className={CAMPO}
+            placeholder="Conte sua experiência (ex.: faço reboco e alvenaria há 15 anos). De 20 a 600 caracteres, sem telefone, e-mail ou links." />
+          <button type="submit" className={BOTAO}>Salvar apresentação</button>
+        </form>
+      </section>
+
+      {/* Serviços */}
+      <section className={CARTAO}>
+        <h2 className="font-display text-xl font-black text-ink">Serviços</h2>
+        <form action="/pedreiro/editar/acao" method="post" className="mt-3 space-y-3">
+          <input type="hidden" name="csrf" value={csrf} />
+          <input type="hidden" name="acao" value="servicos" />
+          <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            {dados.catalogoServicos.map((s) => (
+              <li key={s.id}>
+                <label className="flex items-center gap-2 text-ink">
+                  <input type="checkbox" name="servicos" value={s.id} defaultChecked={dados.servicosIds.includes(s.id)} className="h-4 w-4" />
+                  {s.nome}
+                </label>
+              </li>
+            ))}
+          </ul>
+          <button type="submit" className={BOTAO}>Salvar serviços</button>
+        </form>
+      </section>
+
+      {/* Disponibilidade */}
+      <section className={CARTAO}>
+        <h2 className="font-display text-xl font-black text-ink">Disponibilidade</h2>
+        <p className="mt-1 text-sm text-ink-soft">Só para exibição no perfil. Some depois de 30 dias sem atualizar.</p>
+        <form action="/pedreiro/editar/acao" method="post" className="mt-3 space-y-3">
+          <input type="hidden" name="csrf" value={csrf} />
+          <input type="hidden" name="acao" value="disponibilidade" />
+          <label className="block text-sm font-semibold text-ink">
+            Disponível a partir de (dia/mês)
+            <input type="text" name="data" defaultValue={dataAtual} placeholder="ex.: 15/03" className={`${CAMPO} mt-1`} />
+          </label>
+          <label className="block text-sm font-semibold text-ink">
+            Dias de atendimento
+            <input type="text" name="dias" defaultValue={diasAtual} placeholder="ex.: seg,ter,qua,qui,sex" className={`${CAMPO} mt-1`} />
+          </label>
+          <button type="submit" className={BOTAO}>Salvar disponibilidade</button>
+        </form>
+      </section>
+
+      {/* Fotos */}
+      {portfolioOn && (
+        <section className={CARTAO}>
+          <h2 className="font-display text-xl font-black text-ink">Fotos de obras</h2>
+          {dados.fotos.length > 0 ? (
+            <ul className="mt-3 grid grid-cols-2 gap-3 sm:grid-cols-3">
+              {dados.fotos.map((f) => (
+                <li key={f.codigo} className="overflow-hidden rounded-xl border border-ink/10 bg-paper-deep p-2">
+                  {f.status === "APROVADA" && dados.slug ? (
+                    // eslint-disable-next-line @next/next/no-img-element -- imagem servida por rota própria
+                    <img src={`${urlPerfil(dados.slug)}/foto/${f.codigo}`} alt="Foto de obra" width={f.largura} height={f.altura} className="h-32 w-full rounded-lg object-cover" />
+                  ) : (
+                    <div className="flex h-32 w-full items-center justify-center rounded-lg bg-accent-soft text-center text-xs text-ink-soft">Em conferência</div>
+                  )}
+                  <form action="/pedreiro/editar/acao" method="post" className="mt-2">
+                    <input type="hidden" name="csrf" value={csrf} />
+                    <input type="hidden" name="acao" value="remover-foto" />
+                    <input type="hidden" name="codigo" value={f.codigo} />
+                    <button type="submit" className="text-sm font-semibold text-red-700 underline">Remover</button>
+                  </form>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-2 text-ink-soft">Você ainda não enviou fotos.</p>
+          )}
+          <form action="/pedreiro/editar/acao" method="post" encType="multipart/form-data" className="mt-4 space-y-3 border-t border-ink/10 pt-4">
+            <input type="hidden" name="csrf" value={csrf} />
+            <input type="hidden" name="acao" value="foto" />
+            <label className="block text-sm font-semibold text-ink">
+              Enviar uma foto (JPG, PNG ou WebP, até 6 MB)
+              <input type="file" name="foto" accept="image/jpeg,image/png,image/webp" className={`${CAMPO} mt-1`} />
+            </label>
+            <label className="flex items-start gap-2 text-sm text-ink">
+              <input type="checkbox" name="licenca" value="on" className="mt-1 h-4 w-4" />
+              Declaro que a foto é minha ou tenho autorização para usá-la e que ela não mostra rosto nem endereço que identifique um cliente.
+            </label>
+            <button type="submit" className={BOTAO}>Enviar foto</button>
+          </form>
+          <p className="mt-3 text-xs text-ink-soft">As fotos passam por conferência antes de aparecer no seu perfil.</p>
+        </section>
+      )}
+
+      {/* Publicação */}
+      <section className={CARTAO}>
+        <h2 className="font-display text-xl font-black text-ink">Publicação</h2>
+        <form action="/pedreiro/editar/acao" method="post" className="mt-3">
+          <input type="hidden" name="csrf" value={csrf} />
+          <input type="hidden" name="acao" value={dados.publicado ? "despublicar" : "publicar"} />
+          <button type="submit" className={BOTAO}>{dados.publicado ? "Despublicar (tirar do ar)" : "Publicar perfil"}</button>
+        </form>
+      </section>
+    </div>
+  );
+}
