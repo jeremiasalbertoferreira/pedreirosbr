@@ -29,6 +29,9 @@ const { perguntarFechamentosDevidos } = require('../src/lib/metricas/fechamento.
 const { processarAlertas } = require('../src/lib/metricas/alertas.ts');
 const { monitorarQualidadeWhatsapp, carregarQualidadeWhatsapp, mensagensNaoTransacionaisSuspensas } = require('../src/lib/metricas/whatsapp-qualidade.ts');
 const { criarLinkPainel, consumirLinkPainel, sessaoPainelValida } = require('../src/lib/metricas/painel-sessao.ts');
+const { resumoPainel } = require('../src/lib/metricas/consultas.ts');
+const { QUANTIDADES, padroes } = require('../src/lib/quantidades/index.ts');
+const asaas = require('../src/app/api/asaas/webhook/route.ts');
 
 let calls, graphState;
 function json(data) { return new Response(JSON.stringify(data), { status: 200 }); }
@@ -99,6 +102,13 @@ function postLead(body) {
   return leadRoute.POST(new NextRequest('http://localhost/api/lead', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }));
 }
+function asaasAvulso(event, id, overrides = {}) {
+  const body = { id, event, dateCreated: '2026-12-08 12:00:00', payment: { id: 'pay_x', customer: 'cus_test', ...overrides } };
+  return asaas.POST(new NextRequest('http://localhost/api/asaas/webhook', { method: 'POST',
+    headers: { 'asaas-access-token': 'test-webhook-token' }, body: JSON.stringify(body) }));
+}
+// Abre a janela de 24h do operador (para os avisos de texto livre poderem ser enfileirados).
+const abrirJanelaOperador = () => registrarEntrada(prisma, '5511988887777', new Date());
 async function criarProfissional(extra = {}) {
   return prisma.professional.create({ data: {
     id: extra.id || 'p1', nome: extra.nome || 'João Silva', whatsapp: extra.whatsapp || '11999990001',
@@ -106,6 +116,17 @@ async function criarProfissional(extra = {}) {
     recebePedidos: extra.recebePedidos !== undefined ? extra.recebePedidos : true, recebePedidosEm: new Date(), cpf: extra.cpf || null,
   } });
 }
+let leadSeq = 0;
+function criarLead(extra = {}) {
+  leadSeq++;
+  return prisma.lead.create({ data: {
+    whatsapp: extra.whatsapp || ('1195555' + (2000 + leadSeq)), territorySlug: 'sao-paulo-sp', servico: 'reboco',
+    origem: 'calculadora', verifiedAt: new Date(), consentAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL',
+    resultado: { summary: 'Reboco de parede' }, ...extra,
+  } });
+}
+const entregasDoLead = (leadId) => prisma.leadDelivery.findMany({ where: { leadId } });
+async function entregar(leadId) { const r = await distribuirLeadModeloNovo(leadId); await processarOutbox(); return r; }
 const textos = () => calls.filter(c => c.path.endsWith('/messages') && c.body?.type === 'text').map(c => c.body.text.body);
 const templates = () => calls.filter(c => c.path.endsWith('/messages') && c.body?.type === 'template').map(c => c.body.template);
 const eventos = (tipo) => prisma.evento.findMany({ where: tipo ? { tipo } : {} });
@@ -240,6 +261,7 @@ test('Painel: sessão inválida não vale; link é de uso único; só o operador
 });
 
 test('Monitor: RED suspende só as mensagens não transacionais (D+14), mantendo entrega de contato', async () => {
+  await abrirJanelaOperador(); // janela aberta → o aviso de texto livre pode ser enfileirado
   graphState.quality = 'RED';
   await monitorarQualidadeWhatsapp(prisma);
   assert.equal(mensagensNaoTransacionaisSuspensas(), true);
@@ -272,6 +294,7 @@ test('Alertas: dispara uma vez na mudança, respeita o mínimo de amostra, não 
 
   // Atinge o mínimo de cadastros com 0 publicado: dispara uma vez.
   for (let i = 5; i < 20; i++) await criarProfissional({ id: 'a' + i, whatsapp: '119000000' + (10 + i), recebePedidos: false });
+  await abrirJanelaOperador(); // janela aberta → o aviso de texto livre pode ser enfileirado
   const r2 = await processarAlertas(prisma);
   assert.equal(r2.ativados.includes('publicacao'), true, 'dispara ao cruzar o limiar');
   assert.ok((await avisosOperador()).some(t => t.includes('Publicação de perfis baixa')), 'operador avisado uma vez');
@@ -279,4 +302,80 @@ test('Alertas: dispara uma vez na mudança, respeita o mínimo de amostra, não 
   // Não repete: segunda avaliação sem mudança não reativa.
   const r3 = await processarAlertas(prisma);
   assert.equal(r3.ativados.includes('publicacao'), false, 'não repete sem mudança de estado');
+});
+
+test('entrega grátis grava contato_entregue NA CIDADE certa; mediana até o aceite é calculada', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF }); // p1
+  // 1º grátis: entregue → contato_entregue com a cidade do pedido (fluxo dominante).
+  const l1 = await criarLead();
+  await entregar(l1.id);
+  const entregues = await eventos('contato_entregue');
+  assert.equal(entregues.length, 1);
+  assert.equal(entregues[0].territorySlug, 'sao-paulo-sp', 'contato_entregue grátis precisa da cidade');
+  assert.equal(entregues[0].dados.oferta, 'gratis');
+
+  // 2º pedido → oferta paga. Envia a oferta (janela aberta) e aceita (QUERO ESTE) → par envio↔aceite.
+  const l2 = await criarLead();
+  await distribuirLeadModeloNovo(l2.id);
+  await registrarEntrada(prisma, '5511999990001', new Date()); // janela do profissional
+  await processarOutbox(); // envia a OFERTA → grava oferta_enviada (paga) com deliveryId
+  const [oferta] = await entregasDoLead(l2.id);
+  const enviadas = await eventos('oferta_enviada');
+  assert.ok(enviadas.some(e => e.deliveryId === oferta.id && e.dados.oferta === 'paga'), 'oferta_enviada paga precisa do deliveryId');
+  await webhook('QUERO ESTE', { id: 'q-med', from: '5511999990001' });
+  const aceites = await eventos('oferta_aceita');
+  assert.ok(aceites.some(e => e.deliveryId === oferta.id), 'oferta_aceita precisa do mesmo deliveryId');
+
+  // Painel: a mediana "até o aceite" (par envio↔aceite por deliveryId) deixa de ser nula; a cidade tem entrega.
+  const r = await resumoPainel(prisma, 30);
+  assert.notEqual(r.total.medianaAceiteSeg, null, 'mediana até o aceite deve existir');
+  const sp = r.cidades.find(c => c.cidade === 'sao-paulo-sp');
+  assert.ok(sp && sp.entregas >= 1, 'a cidade real precisa contabilizar a entrega');
+  assert.equal(r.cidades.find(c => c.cidade === '_sem_cidade'), undefined, 'nenhuma entrega cai em (sem cidade)');
+});
+
+test('CTA exige aceite v2 e cidade; calculadora de quantidade também abre o pedido pré-preenchido', async () => {
+  // CTA sem consentimento → recusado (não vira pedido pelo CTA).
+  const semAceite = await postLead({ servico: 'reboco', territorySlug: 'sao-paulo-sp', uf: 'SP', whatsapp: '11955558881',
+    valores: { area: 40, acabamento: 'liso' }, quoteConsent: false, origem: 'calculadora_cta', consentVersion: '2026-12-09' });
+  assert.equal(semAceite.status, 400);
+  // CTA com aceite + cidade → cria o pedido com origem calculadora_cta e consentimento v2.
+  const comAceite = await postLead({ servico: 'reboco', territorySlug: 'sao-paulo-sp', uf: 'SP', whatsapp: '11955558882',
+    valores: { area: 40, acabamento: 'liso' }, quoteConsent: true, origem: 'calculadora_cta', consentVersion: '2026-12-09' });
+  assert.equal((await comAceite.json()).ok, true);
+  const leadCta = await prisma.lead.findFirst({ where: { whatsapp: '11955558882' } });
+  assert.equal(leadCta.origem, 'calculadora_cta');
+  assert.equal(leadCta.consentVersion, '2026-12-09');
+  assert.ok(leadCta.consentAt);
+
+  // Calculadora de QUANTIDADE: CTA abre o pedido; o servidor refaz a conta e cria o lead.
+  const q = QUANTIDADES[0];
+  const rq = await postLead({ tipoCalc: 'quantidade', quantidadeSlug: q.slug, territorySlug: 'sao-paulo-sp', uf: 'SP',
+    whatsapp: '11955558883', valores: padroes(q), quoteConsent: true, origem: 'calculadora_cta', consentVersion: '2026-12-09' });
+  assert.equal((await rq.json()).ok, true);
+  const leadQ = await prisma.lead.findFirst({ where: { whatsapp: '11955558883' } });
+  assert.equal(leadQ.servico, q.slug);
+  assert.equal(leadQ.origem, 'calculadora_cta');
+  assert.ok((leadQ.resultado || {}).summary, 'o resultado da quantidade fica pré-preenchido no pedido');
+});
+
+test('receita (pagamento_confirmado) é gravada UMA vez por pagamento, mesmo com CONFIRMED + RECEIVED', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  await entregar((await criarLead()).id); // consome o grátis
+  const l2 = await criarLead();
+  await distribuirLeadModeloNovo(l2.id);
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await processarOutbox();            // envia a oferta paga
+  await webhook('QUERO ESTE', { id: 'q-rev', from: '5511999990001' }); // emite a cobrança (pay_x)
+  const [oferta] = await entregasDoLead(l2.id);
+  assert.equal(oferta.cobrancaEstado, 'EMITIDA');
+  const valor = oferta.valorCentavos;
+  // Dois webhooks do MESMO pagamento (ids diferentes): CONFIRMED depois RECEIVED.
+  await asaasAvulso('PAYMENT_CONFIRMED', 'wh-1', { externalReference: oferta.id, value: valor / 100 });
+  await asaasAvulso('PAYMENT_RECEIVED', 'wh-2', { externalReference: oferta.id, value: valor / 100 });
+  const receita = await eventos('pagamento_confirmado');
+  assert.equal(receita.length, 1, 'receita contada uma única vez por pagamento');
+  assert.equal(receita[0].valorCentavos, valor);
 });

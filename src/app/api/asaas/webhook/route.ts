@@ -96,7 +96,13 @@ export async function POST(req: NextRequest) {
         });
         // NFS-e (fase 6): registra a pendência de TODA fatura paga, idempotente (paymentId único), antes
         // dos early-returns de ciclo — mesmo um ciclo antigo pago precisa de nota. Não altera a entrega.
-        if (paid) await registrarNotaFiscal(tx, { origem: "MENSALIDADE", paymentId: eventObjectId, valorCentavos: billing.valorCentavos ?? assinaturaValorCentavos(), professionalId: billing.professionalId });
+        if (paid) {
+          const valorMensal = billing.valorCentavos ?? assinaturaValorCentavos();
+          const novaNota = await registrarNotaFiscal(tx, { origem: "MENSALIDADE", paymentId: eventObjectId, valorCentavos: valorMensal, professionalId: billing.professionalId });
+          // Funil (fase 7): receita por paymentId, UMA vez (a nota só nasce uma vez por fatura), antes dos
+          // early-returns de ciclo — um ciclo antigo pago também entra na receita. Independe da entrega.
+          if (novaNota) eventosFunil.push({ tipo: "pagamento_confirmado", territorySlug: billing.territorySlug, professionalId: billing.professionalId, valorCentavos: valorMensal, dados: { oferta: "assinatura" } });
+        }
         // Compare ciclos pelo vencimento, não pelo horário de chegada/confirmação.
         if (billing.latestPaymentDueDate && dueDate < billing.latestPaymentDueDate) return;
         if (billing.latestPaymentDueDate === dueDate && billing.latestPaymentId && billing.latestPaymentId !== object.id) throw new Error("duas_faturas_mesmo_ciclo");
@@ -128,9 +134,9 @@ export async function POST(req: NextRequest) {
         territorySlug: billing.territorySlug, tipo: "profissional",
         meta: { acao: cancelled ? "assinatura_cancelada" : paid ? "virou_assinante" : overdue ? "mensalidade_atrasada" : "pagamento_estornado", eventId: body.id, subscriptionId },
       } });
-      // Funil de negócio (fase 7): assinatura cancelada e mensalidade confirmada. Sem PII.
+      // Funil de negócio (fase 7): assinatura cancelada. A receita (pagamento_confirmado) já foi
+      // registrada acima, por paymentId, uma única vez.
       if (cancelled) eventosFunil.push({ tipo: "assinatura_cancelada", territorySlug: billing.territorySlug, professionalId: billing.professionalId });
-      if (paid) eventosFunil.push({ tipo: "pagamento_confirmado", territorySlug: billing.territorySlug, professionalId: billing.professionalId, valorCentavos: billing.valorCentavos ?? assinaturaValorCentavos(), dados: { oferta: "assinatura" } });
       if (cancelled || (paid && professional.status !== "assinante")) {
         const city = getCidade(billing.territorySlug);
         const label = city ? `${city.nome}/${city.uf}` : billing.territorySlug;
@@ -190,7 +196,13 @@ async function processarCobrancaAvulsa(body: Event) {
       // NFS-e (fase 6): com vínculo exato o dinheiro entrou de fato — registra a pendência da nota mesmo que
       // a entrega vá a revisão (pedido vencido/revogado). Idempotente por paymentId. Não altera a entrega.
       if (vinculoExato && entrega.valorCentavos != null) {
-        await registrarNotaFiscal(prisma, { origem: "PAGAMENTO_AVULSO", paymentId: payId, valorCentavos: entrega.valorCentavos, professionalId: entrega.professionalId });
+        const novaNota = await registrarNotaFiscal(prisma, { origem: "PAGAMENTO_AVULSO", paymentId: payId, valorCentavos: entrega.valorCentavos, professionalId: entrega.professionalId });
+        // Funil (fase 7): receita do contato por paymentId, UMA vez (a nota só nasce uma vez), INDEPENDENTE
+        // de o telefone ser entregue — um Pix pago cujo pedido venceu vai a revisão, mas o dinheiro entrou.
+        if (novaNota) {
+          const lead = await prisma.lead.findUnique({ where: { id: entrega.leadId }, select: { territorySlug: true } });
+          await registrarEventoNegocio({ tipo: "pagamento_confirmado", territorySlug: lead?.territorySlug ?? null, leadId: entrega.leadId, professionalId: entrega.professionalId, deliveryId: entrega.id, valorCentavos: entrega.valorCentavos, dados: { oferta: "paga" } });
+        }
       }
       return vinculoExato ? entregarPagamentoConfirmado(entrega.id) : registrarPagamentoParaConciliacao(entrega.id);
     });

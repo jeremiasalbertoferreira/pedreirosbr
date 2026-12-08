@@ -47,6 +47,10 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
   // Textos dos alertas ativos (recalcula a avaliação só para o texto; leitura, sem efeitos).
   const avaliacao = await avaliarAlertas(prisma).catch(() => []);
   const textoAlerta = new Map(avaliacao.map(a => [a.chave, a.texto]));
+  // Estado EFETIVO da cobrança: inclui a pausa dura pelo ambiente (COBRANCA_DISJUNTOR_PAUSADA), que o
+  // estado persistido (SystemState) não reflete. Mesma regra do /api/internal/operations.
+  const envPausa = process.env.COBRANCA_DISJUNTOR_PAUSADA === "true";
+  const pausadoEfetivo = !!disjuntor?.pausado || envPausa;
 
   const cols: { k: keyof MetricasCidade; t: string; fmt?: (m: MetricasCidade) => string }[] = [
     { k: "calculos", t: "Cálculos" },
@@ -90,10 +94,11 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
 
       {/* Estado de travas e qualidade */}
       <section className="grid gap-3 sm:grid-cols-3">
-        <div className={`rounded-xl border p-4 ${disjuntor?.pausado ? "border-red-300 bg-red-50" : "border-green-300 bg-green-50"}`}>
+        <div className={`rounded-xl border p-4 ${pausadoEfetivo ? "border-red-300 bg-red-50" : "border-green-300 bg-green-50"}`}>
           <p className="text-xs font-semibold uppercase text-neutral-500">Cobrança</p>
-          <p className="mt-1 font-bold text-neutral-900">{disjuntor?.pausado ? "PAUSADA" : "Ativa"}</p>
-          {disjuntor?.pausado && disjuntor.por && <p className="text-xs text-neutral-600">por {disjuntor.por} em {disjuntor.em?.slice(0, 16)}</p>}
+          <p className="mt-1 font-bold text-neutral-900">{pausadoEfetivo ? "PAUSADA" : "Ativa"}</p>
+          {envPausa && <p className="text-xs text-neutral-600">pausa dura pelo ambiente (COBRANCA_DISJUNTOR_PAUSADA)</p>}
+          {!envPausa && disjuntor?.pausado && disjuntor.por && <p className="text-xs text-neutral-600">por {disjuntor.por} em {disjuntor.em?.slice(0, 16)}</p>}
         </div>
         <div className={`rounded-xl border p-4 ${qualidade.suspenso ? "border-red-300 bg-red-50" : qualidade.qualidade?.qualidade === "YELLOW" ? "border-yellow-300 bg-yellow-50" : "border-green-300 bg-green-50"}`}>
           <p className="text-xs font-semibold uppercase text-neutral-500">Qualidade WhatsApp</p>

@@ -184,16 +184,13 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
           </button>
           <p className="mt-2 text-center text-xs text-ink-soft">Seu cálculo já vai junto. Você só confirma o WhatsApp. Sem garantia de contratação.</p>
           <div ref={capturaRef}>
-            {/* key muda ao acionar o CTA: remonta a captura já com a autorização marcada (cidade conhecida). */}
             <WhatsappCapture
-              key={ctaAtivo ? "cta" : "normal"}
               servico={servico}
               territorio={territorio}
               cidadesDaUF={cidadesDaUF}
               resumo={resumoDoResultado(servico, territorio.nome, resultado)}
               valores={valores as ValoresCalc}
               origem={ctaAtivo ? "calculadora_cta" : "calculadora"}
-              preMarcarAutorizacao={ctaAtivo}
             />
           </div>
         </div>

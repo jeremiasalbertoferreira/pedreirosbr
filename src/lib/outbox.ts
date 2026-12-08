@@ -146,6 +146,11 @@ export async function processarOutbox() {
         : await enviarPedidoDisponivel(job.recipient, payload.city, payload.servico, payload.preco, textoAssinaturaMensal());
       if (resultadoOferta.ok && resultadoOferta.messageId) {
         await prisma.leadDelivery.update({ where: { id: payload.leadDeliveryId }, data: { ofertaEnviadaEm: new Date() } }).catch(() => {});
+        // Funil (fase 7): a oferta PAGA foi efetivamente enviada (sem telefone). Grava com deliveryId e
+        // cidade — base do "tempo até o aceite" (pareado com oferta_aceita por deliveryId no painel).
+        await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: entrega.lead.territorySlug,
+          leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId,
+          dados: { oferta: "paga", servico: entrega.lead.servico } });
       }
       await prisma.outboundMessage.update({ where: { key: job.key }, data: {
         state: resultadoOferta.ok && resultadoOferta.messageId ? "SENT" : "REVIEW", messageId: resultadoOferta.messageId,
@@ -267,9 +272,17 @@ export async function processarOutbox() {
     // Envio aceito pela Meta (id presente): grátis/assinatura CONFIRMA a entrega (ENVIANDO → ENTREGUE).
     // Só agora a cota é consumida. PAGO já estava ENTREGUE desde o pagamento.
     if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && result.ok && result.messageId) {
-      const conf = await prisma.leadDelivery.updateMany({ where: { id: payload.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
-      // Funil (fase 7): contato entregue (grátis/assinatura). PAGO já registrou ao confirmar o pagamento.
-      if (conf.count) await registrarEventoNegocio({ tipo: "contato_entregue", leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId });
+      await prisma.leadDelivery.updateMany({ where: { id: payload.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
+      // Funil (fase 7): o telefone foi EFETIVAMENTE enviado. Grava contato_entregue (todos os tipos) COM
+      // cidade e deliveryId — é o fluxo dominante (grátis). Para grátis/assinatura, a mensagem é a própria
+      // oferta: grava também oferta_enviada. PAGO já teve oferta_enviada no envio da OFERTA.
+      const tipo = typeof payload.tipo === "string" ? payload.tipo : undefined;
+      const oferta = tipo === "ASSINATURA" ? "assinatura" : tipo === "PAGO" ? "paga" : "gratis";
+      const slug = typeof payload.territorySlug === "string" ? payload.territorySlug : null;
+      await registrarEventoNegocio({ tipo: "contato_entregue", territorySlug: slug, leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId, dados: { oferta } });
+      if (tipo === "GRATIS" || tipo === "ASSINATURA") {
+        await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: slug, leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId, dados: { oferta } });
+      }
     }
     await prisma.outboundMessage.update({ where: { key: job.key }, data: {
       state: result.ok && result.messageId ? "SENT" : "REVIEW", messageId: result.messageId,
@@ -296,9 +309,9 @@ async function reconciliarEntrega(messageId: string) {
         // devolve o pedido à fila; PAGO fica em REVIEW (o pagador precisa ser atendido).
         const entrega = await tx.leadDelivery.findUnique({ where: { id: p.leadDeliveryId } });
         if (delivered) {
-          const conf = await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
+          await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
           await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: true, deliveryState: "DELIVERED" } });
-          if (conf.count) await registrarEventoNegocio({ tipo: "contato_entregue", leadId: p.leadId, professionalId: entrega?.professionalId ?? null, deliveryId: p.leadDeliveryId });
+          // contato_entregue já é gravado no momento do ENVIO (acima, com cidade e deliveryId); não repetir aqui.
         } else if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
           await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } });
           await tx.lead.updateMany({ where: { id: p.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } });

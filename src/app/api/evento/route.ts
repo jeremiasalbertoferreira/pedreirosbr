@@ -34,7 +34,9 @@ export async function POST(req: NextRequest) {
       if (!await limitarPorIp(req, "evento-funil", 240)) return NextResponse.json({ ok: false }, { status: 429 });
       const slugs = new Set([...getOficioAtivo().servicos, ...QUANTIDADES].map(s => s.slug));
       const calc = typeof body.calculadora === "string" && slugs.has(body.calculadora) ? body.calculadora : undefined;
-      const slug = typeof territorySlug === "string" && /^[a-z0-9\-/]{1,120}$/.test(territorySlug) ? territorySlug : null;
+      // SÓ aceita cidade do catálogo ou "uf-<uf>": nunca texto livre (evita telefone/CPF chegarem ao painel).
+      const slug = typeof territorySlug === "string" &&
+        (getCidade(territorySlug) || UFS.some(u => `uf-${u.uf.toLowerCase()}` === territorySlug)) ? territorySlug : null;
       await registrarEventoNegocio({ tipo, territorySlug: slug, dados: calc ? { calculadora: calc } : undefined });
       return NextResponse.json({ ok: true });
     }

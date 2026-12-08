@@ -24,6 +24,17 @@ export function fechamentoDias(env: Env = process.env): number {
   return Number.isInteger(n) && n >= 1 && n <= 180 ? n : 14;
 }
 
+/**
+ * Idade MÁXIMA (dias desde a entrega) ainda elegível para a pergunta D+14. Entregas mais antigas que isso
+ * (ex.: histórico anterior ao recurso) NÃO são perguntadas — evita disparo em massa sobre o histórico e que
+ * um lote antigo ocupe todas as rodadas para sempre. Padrão 45; precisa ser > FECHAMENTO_DIAS.
+ */
+export function fechamentoMaxDias(env: Env = process.env): number {
+  const n = Number(env.FECHAMENTO_MAX_DIAS ?? "45");
+  const base = fechamentoDias(env);
+  return Number.isInteger(n) && n > base && n <= 3650 ? n : Math.max(45, base + 1);
+}
+
 function labelCidade(territorySlug: string): string {
   const c = getCidade(territorySlug);
   return c ? `${c.nome}/${c.uf}` : territorySlug;
@@ -67,17 +78,24 @@ export async function perguntarFechamentosDevidos(db: PrismaClient, agora: Date 
   if (!whatsappConfigurado()) return 0;
   // Mensagem não transacional: não sai com o WhatsApp em RED (ou flag do operador). Tenta no próximo tick.
   if (mensagensNaoTransacionaisSuspensas()) return 0;
-  const corte = new Date(agora.getTime() - fechamentoDias() * 86400000);
+  const corte = new Date(agora.getTime() - fechamentoDias() * 86400000);          // já completou D+14
+  const corteMax = new Date(agora.getTime() - fechamentoMaxDias() * 86400000);    // não é histórico antigo
   const devidas = await db.leadDelivery.findMany({
     where: {
-      estado: "ENTREGUE", entregueEm: { lt: corte },
+      estado: "ENTREGUE", entregueEm: { lt: corte, gte: corteMax },
       OR: [{ fechamentoEstado: null }, { fechamentoEstado: "PENDENTE" }],
+      // UMA pergunta aberta por profissional: não pergunta a quem já tem uma PERGUNTADO aguardando resposta
+      // (assim a resposta FECHOU/NAO/AINDA é atribuída sem ambiguidade à única pergunta aberta dele).
+      professional: { entregas: { none: { fechamentoEstado: "PERGUNTADO" } } },
     },
     include: { lead: true, professional: true }, take: max, orderBy: { entregueEm: "asc" },
   });
   const temModelo = !!nomeModeloFechamento();
+  // Um profissional pode ter várias entregas devidas; pergunta só UMA por rodada por profissional.
+  const jaPerguntados = new Set<string>();
   let enviadas = 0;
   for (const d of devidas) {
+    if (jaPerguntados.has(d.professionalId)) continue;
     const servico = (d.lead.resultado as { summary?: string } | null)?.summary ?? d.lead.servico;
     const cidade = labelCidade(d.lead.territorySlug);
     const aberta = await janelaAberta(db, paraFormatoInternacional(d.professional.whatsapp), agora);
@@ -86,18 +104,24 @@ export async function perguntarFechamentosDevidos(db: PrismaClient, agora: Date 
       await db.leadDelivery.updateMany({ where: { id: d.id, fechamentoEstado: null }, data: { fechamentoEstado: "PENDENTE" } });
       continue;
     }
+    // RESERVA ATÔMICA ANTES do envio: marca PERGUNTADO condicionalmente (null/PENDENTE). Se dois workers
+    // concorrerem, só um reclama (count > 0). Sem a reserva, os dois enviariam.
+    const reservou = await db.leadDelivery.updateMany({
+      where: { id: d.id, OR: [{ fechamentoEstado: null }, { fechamentoEstado: "PENDENTE" }] },
+      data: { fechamentoEstado: "PERGUNTADO", fechamentoPerguntadoEm: agora },
+    });
+    if (!reservou.count) continue; // outro worker já reclamou esta entrega
+    jaPerguntados.add(d.professionalId);
     const r = aberta
       ? await enviarMensagemTexto(d.professional.whatsapp, textoPergunta(servico, cidade))
       : await enviarFechamentoTemplate(d.professional.whatsapp, servico, cidade);
     if (r.ok) {
-      // Uma pergunta por entrega: só marca PERGUNTADO a partir de null/PENDENTE (NULL não casa com notIn no SQL).
-      const marcou = await db.leadDelivery.updateMany({
-        where: { id: d.id, OR: [{ fechamentoEstado: null }, { fechamentoEstado: "PENDENTE" }] },
-        data: { fechamentoEstado: "PERGUNTADO", fechamentoPerguntadoEm: agora },
-      });
-      if (marcou.count) enviadas++;
+      enviadas++;
+    } else {
+      // Envio falhou após a reserva: devolve a PENDENTE para tentar de novo (não fica PERGUNTADO sem mensagem).
+      await db.leadDelivery.updateMany({ where: { id: d.id, fechamentoEstado: "PERGUNTADO" }, data: { fechamentoEstado: "PENDENTE", fechamentoPerguntadoEm: null } });
+      jaPerguntados.delete(d.professionalId);
     }
-    // Falha de envio: deixa como está (null/PENDENTE) para a próxima rodada; nunca marca PERGUNTADO à toa.
   }
   return enviadas;
 }

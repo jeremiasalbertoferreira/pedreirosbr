@@ -42,7 +42,10 @@ Navegador (só com aceite de cookies — reaproveita `/api/evento`):
 
 ## Definições e fórmulas
 
-- **cálculo→pedido** = `pedido_criado` / `calculo_concluido`. Mede quantos cálculos viram pedido.
+- **cálculo→pedido** = `pedido_criado` / `calculo_concluido`. Mede quantos cálculos viram pedido (um
+  "pedido" é um envio do formulário — lead criado, incluindo quem pediu só a cópia). Ressalva de medição:
+  `calculo_concluido` só é gravado com aceite de cookies, então o denominador é um piso; a taxa tende a ser
+  conservadora (erra para cima), o que torna o alerta cálculo→pedido menos propenso a falso positivo.
 - **pedido consentido** = contagem de `pedido_consentido` (o dono autorizou o repasse). Nem todo pedido
   verificado é consentido (pode ter pedido só a cópia do orçamento).
 - **atendimento** = (pedidos consentidos cujo lead teve `contato_entregue`) / (pedidos consentidos). É a
@@ -51,9 +54,13 @@ Navegador (só com aceite de cookies — reaproveita `/api/evento`):
   aceite**.
 - **RPP_lead** (receita por pedido consentido) = receita de contato (soma de `pagamento_confirmado` com
   `dados.oferta = paga`, em centavos) / pedidos consentidos.
-- **ARPU_total** = receita total (soma de `pagamento_confirmado`, avulso + mensalidade) / profissionais
-  (base de quem poderia pagar). No painel aparece como **Receita** por cidade; o ARPU é a receita dividida
-  pela base de profissionais da leitura.
+- **ARPU_total** = receita total (soma de `pagamento_confirmado`, avulso + mensalidade, da janela) /
+  **base de profissionais ativos** (profissional com `verifiedAt`, `recebePedidos = true` e ≥1 ação em 30
+  dias — a mesma coluna **Ativos** do painel, fonte `Professional` + eventos com `professionalId`). No
+  painel aparece a **Receita** e os **Ativos** por cidade; o ARPU é receita / ativos daquela leitura.
+  Receita é gravada por `paymentId` UMA vez (via a criação idempotente da `NotaFiscal`), independentemente
+  do ciclo da assinatura e de o telefone ter sido ou não entregue — um Pix pago cujo pedido venceu entra
+  na receita mesmo indo a revisão.
 - **ativos** = profissional verificado, com `recebePedidos` ligado e ≥1 ação (evento com `professionalId`)
   nos últimos 30 dias. Coluna **Ativos**.
 - **publicação** = perfis publicados (`perfilPublicoOptIn = true`) / profissionais cadastrados. Coluna

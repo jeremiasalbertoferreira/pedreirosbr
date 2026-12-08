@@ -9,7 +9,10 @@
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { normalizarWhatsApp } from "../public-request";
+import { paraFormatoInternacional } from "../whatsapp";
+import { janelaAberta } from "../contato-whatsapp";
 import { getCidade } from "../data/cidades";
+import { FILTRO_PERFIL_PUBLICO } from "../perfil-publico/dados";
 import { lerLimiares, type Limiares } from "./limiares";
 import { resumoPainel } from "./consultas";
 
@@ -46,11 +49,13 @@ export async function avaliarAlertas(db: PrismaClient, env: Env = process.env, a
       `Conversão cálculo→pedido baixa: ${(taxa * 100).toFixed(1)}% em ${calc} cálculos (mínimo ${(L.calcPedidoMin * 100).toFixed(1)}%).` });
   }
 
-  // --- Profissionais (estado atual).
+  // --- Profissionais (estado atual). "cadastros" = cadastros confirmados (telefone verificado).
+  // Publicação e Pro usam o FILTRO público REAL (opt-in + verificado + slug + status ativo), não só o opt-in,
+  // e o Pro conta assinantes QUE TÊM perfil publicado — populações comparáveis.
   const [cadastrados, publicados, assinantes] = await Promise.all([
-    db.professional.count(),
-    db.professional.count({ where: { perfilPublicoOptIn: true } }),
-    db.professional.count({ where: { status: "assinante" } }),
+    db.professional.count({ where: { verifiedAt: { not: null } } }),
+    db.professional.count({ where: FILTRO_PERFIL_PUBLICO }),
+    db.professional.count({ where: { ...FILTRO_PERFIL_PUBLICO, status: "assinante" } }),
   ]);
   // publicação
   {
@@ -143,7 +148,9 @@ export async function processarAlertas(db: PrismaClient, env: Env = process.env,
 
   if (ativados.length) {
     const operador = normalizarWhatsApp(env.OWNER_ALERT_WHATSAPP);
-    if (operador) {
+    // Alerta é mensagem iniciada pela empresa e NÃO transacional: o painel SEMPRE guarda o estado (acima);
+    // o texto livre ao operador só é enfileirado se a janela de 24 h dele estiver aberta.
+    if (operador && await janelaAberta(db, paraFormatoInternacional(operador), agora)) {
       const textos = alertas.filter(a => ativados.includes(a.chave)).map(a => `• ${a.texto}`);
       const dia = agora.toISOString().slice(0, 10);
       await db.outboundMessage.createMany({ skipDuplicates: true, data: [{

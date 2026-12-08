@@ -15,7 +15,8 @@
  */
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { normalizarWhatsApp } from "../public-request";
-import { whatsappConfigurado } from "../whatsapp";
+import { whatsappConfigurado, paraFormatoInternacional } from "../whatsapp";
+import { janelaAberta } from "../contato-whatsapp";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 type Env = Record<string, string | undefined>;
@@ -113,6 +114,9 @@ async function grafo(path: string, token: string): Promise<unknown | null> {
 async function avisarOperador(db: Db, chave: string, texto: string) {
   const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
   if (!operador) return;
+  // Mensagem INICIADA pela empresa e NÃO transacional: fora da janela de 24 h a Meta recusa texto livre.
+  // Só enfileira se a janela do operador estiver aberta; caso contrário o painel é o registro durável.
+  if (!(await janelaAberta(db, paraFormatoInternacional(operador)))) return;
   await db.outboundMessage.createMany({ skipDuplicates: true, data: [{
     key: chave, recipient: operador, kind: "TEXT", payload: { text: texto },
   }] }).catch(() => {});
@@ -121,6 +125,27 @@ async function avisarOperador(db: Db, chave: string, texto: string) {
 /** Resumo curto dos modelos problemáticos (PAUSED/DISABLED/REJECTED). */
 function modelosProblema(modelos: EstadoModelo[]): EstadoModelo[] {
   return modelos.filter(m => ["PAUSED", "DISABLED", "REJECTED"].includes((m.status ?? "").toUpperCase()));
+}
+
+type ModeloApi = { name?: string; status?: string; category?: string };
+
+/** Busca TODOS os modelos da WABA seguindo a paginação (paging.next), com teto de páginas. Null se falhar. */
+async function buscarModelos(token: string): Promise<ModeloApi[] | null> {
+  let url = `https://graph.facebook.com/${GRAPH_VERSION}/${wabaId()}/message_templates?fields=name,status,category&limit=200`;
+  const todos: ModeloApi[] = [];
+  for (let pagina = 0; pagina < 20 && url; pagina++) {
+    try {
+      const resp = await fetch(url, { method: "GET", signal: AbortSignal.timeout(10_000), headers: { Authorization: `Bearer ${token}` } });
+      if (!resp.ok) return pagina === 0 ? null : todos; // 1ª página falhou: não apaga o estado; páginas seguintes: usa o que veio
+      const data = await resp.json().catch(() => null) as { data?: ModeloApi[]; paging?: { next?: string } } | null;
+      if (!data) return pagina === 0 ? null : todos;
+      for (const m of data.data ?? []) todos.push(m);
+      url = typeof data.paging?.next === "string" ? data.paging.next : "";
+    } catch {
+      return pagina === 0 ? null : todos;
+    }
+  }
+  return todos;
 }
 
 /**
@@ -135,9 +160,9 @@ export async function monitorarQualidadeWhatsapp(db: Db, agora: Date = new Date(
   // 1) Número: qualidade, tier e status.
   const numero = await grafo(`${phoneId}?fields=quality_rating,messaging_limit_tier,status`, token) as
     { quality_rating?: string; messaging_limit_tier?: string; status?: string } | null;
-  // 2) Modelos da WABA.
-  const tpl = await grafo(`${wabaId()}/message_templates?fields=name,status,category&limit=200`, token) as
-    { data?: { name?: string; status?: string; category?: string }[] } | null;
+  // 2) Modelos da WABA (todas as páginas).
+  const modelosApi = await buscarModelos(token);
+  const tpl = modelosApi ? { data: modelosApi } : null;
 
   const anteriorRow = await db.systemState.findUnique({ where: { key: QUALIDADE_KEY } });
   const anterior = lerEstado(anteriorRow?.value);
@@ -179,10 +204,20 @@ export async function monitorarQualidadeWhatsapp(db: Db, agora: Date = new Date(
         "PedreirosBR — operador: a qualidade do WhatsApp voltou ao VERDE (GREEN). As mensagens não transacionais voltam ao normal.");
     }
   }
-  // Mudança no status do número (ex.: FLAGGED/RESTRICTED).
-  if (numero && anterior && anterior.status !== estado.status && !["CONNECTED", ""].includes(estado.status)) {
-    await avisarOperador(db, `alert:whatsapp-status:${estado.status}:${dia}`,
-      `PedreirosBR — operador: o status do número de WhatsApp mudou para ${estado.status}. Verifique na Meta Business Suite.`);
+  // Mudança no status do número (ex.: FLAGGED/RESTRICTED) e recuperação para CONNECTED.
+  if (numero && anterior && anterior.status !== estado.status) {
+    if (!["CONNECTED", ""].includes(estado.status)) {
+      await avisarOperador(db, `alert:whatsapp-status:${estado.status}:${dia}`,
+        `PedreirosBR — operador: o status do número de WhatsApp mudou para ${estado.status}. Verifique na Meta Business Suite.`);
+    } else if (estado.status === "CONNECTED" && !["CONNECTED", ""].includes(anterior.status)) {
+      await avisarOperador(db, `alert:whatsapp-status:CONNECTED:${dia}`,
+        "PedreirosBR — operador: o status do número de WhatsApp voltou a CONNECTED.");
+    }
+  }
+  // Mudança de tier de mensagens (limite diário de conversas iniciadas pela empresa).
+  if (numero && anterior && anterior.tier && estado.tier && anterior.tier !== estado.tier) {
+    await avisarOperador(db, `alert:whatsapp-tier:${estado.tier}:${dia}`,
+      `PedreirosBR — operador: o limite de mensagens do WhatsApp mudou (tier ${anterior.tier} → ${estado.tier}). Verifique na Meta.`);
   }
   // Modelos reclassificados/pausados/desabilitados/rejeitados (comparado ao estado anterior).
   if (tpl) {

@@ -6,6 +6,7 @@
  * conta em memória — volume de um operador pequeno; o teto evita varrer a tabela inteira.
  */
 import type { PrismaClient } from "@prisma/client";
+import { FILTRO_PERFIL_PUBLICO } from "../perfil-publico/dados";
 
 const TETO_EVENTOS = 100000;
 
@@ -75,7 +76,7 @@ export async function resumoPainel(db: PrismaClient, dias: number, agora: Date =
   const desde30 = new Date(agora.getTime() - 30 * 86400000);
   const [aptos, publicadosRows, assinantesRows, acoes30] = await Promise.all([
     db.professional.findMany({ where: { verifiedAt: { not: null }, recebePedidos: true }, select: { id: true, territorySlug: true } }),
-    db.professional.groupBy({ by: ["territorySlug"], where: { perfilPublicoOptIn: true }, _count: { _all: true } }),
+    db.professional.groupBy({ by: ["territorySlug"], where: FILTRO_PERFIL_PUBLICO, _count: { _all: true } }),
     db.professional.groupBy({ by: ["territorySlug"], where: { status: "assinante" }, _count: { _all: true } }),
     db.evento.findMany({ where: { createdAt: { gte: desde30 }, professionalId: { not: null } }, select: { professionalId: true }, take: TETO_EVENTOS }),
   ]);

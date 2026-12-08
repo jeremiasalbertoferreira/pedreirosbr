@@ -195,11 +195,9 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     if (!assinante && reservados >= limite && !billing) continue; // grátis esgotados e cobrança desligada: não recebe
     const committed = await comprometerEntrega(lead, p);
     if (committed) {
-      // Funil (fase 7): a oferta/entrega foi enviada a UM profissional. "paga" = sem telefone (OFERTA);
-      // "gratis"/"assinatura" = telefone a caminho. Sem PII.
-      const oferta = committed === "PAGO" ? "paga" : committed === "ASSINATURA" ? "assinatura" : "gratis";
-      await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: lead.territorySlug, leadId: lead.id,
-        professionalId: p.id, dados: { oferta, servico: lead.servico } });
+      // Funil (fase 7): o evento oferta_enviada NÃO é gravado aqui (o pedido só foi COMPROMETIDO, ainda na
+      // fila). Ele é gravado quando a mensagem efetivamente sai (outbox), com deliveryId e cidade — assim o
+      // painel não conta ofertas paradas e a mediana até o aceite consegue parear envio↔aceite por deliveryId.
       return { distribuido: true, motivo: "entregue", tipo: committed, professionalId: p.id };
     }
     // Este candidato não pôde receber agora (corrida/índice): deixa para a próxima rodada do worker.
@@ -253,12 +251,14 @@ async function comprometerEntrega(
           : "Você é assinante: este contato não tem custo por cliente.";
         await tx.outboundMessage.create({ data: {
           key: `lead:${entrega.id}`, recipient: prof.whatsapp, kind: "LEAD",
-          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, city, summary, phone: lead.whatsapp, nota },
+          // territorySlug + tipo no payload: o evento contato_entregue (e oferta_enviada grátis/assinatura)
+          // é gravado no envio, com cidade e deliveryId.
+          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, territorySlug: lead.territorySlug, tipo, city, summary, phone: lead.whatsapp, nota },
         } });
       } else {
         await tx.outboundMessage.create({ data: {
           key: `oferta:${entrega.id}`, recipient: prof.whatsapp, kind: "OFERTA",
-          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, city, servico: servicoComData, preco: textoPrecoPorCliente() },
+          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, territorySlug: lead.territorySlug, city, servico: servicoComData, preco: textoPrecoPorCliente() },
         } });
       }
       return tipo;
@@ -536,7 +536,6 @@ export async function resumoMeusPedidos(professional: Professional): Promise<str
  * Idempotente: repetir o webhook não enfileira dois envios.
  */
 export async function entregarPagamentoConfirmado(leadDeliveryId: string): Promise<void> {
-  const eventoApos: import("./metricas/eventos").EntradaEvento[] = [];
   await prisma.$transaction(async tx => {
     const d = await tx.leadDelivery.findUnique({ where: { id: leadDeliveryId }, include: { lead: true, professional: true } });
     if (!d || d.tipo !== "PAGO") return;
@@ -554,16 +553,15 @@ export async function entregarPagamentoConfirmado(leadDeliveryId: string): Promi
     const city = labelCidade(d.lead.territorySlug);
     const { summary } = resumoDoPedido(d.lead);
     await tx.leadDelivery.update({ where: { id: d.id }, data: { estado: "ENTREGUE", cobrancaEstado: "EMITIDA", entregueEm: new Date() } });
-    // O pedido segue QUEUED até o callback de entrega do telefone marcá-lo DELIVERED (outbox).
+    // O pedido segue QUEUED até o callback de entrega do telefone marcá-lo DELIVERED (outbox). O evento
+    // contato_entregue (pago) é gravado quando a mensagem com o telefone sai de fato (outbox), não aqui — a
+    // entrega pode ir a REVIEW no envio. A receita (pagamento_confirmado) é gravada no webhook do Asaas,
+    // por paymentId (uma vez, independente de o telefone ser ou não entregue).
     await tx.outboundMessage.createMany({ skipDuplicates: true, data: [{
       key: `lead:${d.id}`, recipient: d.professional.whatsapp, kind: "LEAD",
-      payload: { leadDeliveryId: d.id, leadId: d.leadId, professionalId: d.professionalId, city, summary, phone: d.lead.whatsapp, nota: "Pagamento confirmado — este é o contato do cliente." },
+      payload: { leadDeliveryId: d.id, leadId: d.leadId, professionalId: d.professionalId, territorySlug: d.lead.territorySlug, tipo: "PAGO", city, summary, phone: d.lead.whatsapp, nota: "Pagamento confirmado — este é o contato do cliente." },
     }] });
-    // Funil (fase 7): pagamento confirmado e contato entregue (pago). Fora da transação, sem segurá-la.
-    eventoApos.push({ tipo: "pagamento_confirmado", territorySlug: d.lead.territorySlug, leadId: d.leadId, professionalId: d.professionalId, deliveryId: d.id, valorCentavos: d.valorCentavos ?? null, dados: { oferta: "paga" } });
-    eventoApos.push({ tipo: "contato_entregue", territorySlug: d.lead.territorySlug, leadId: d.leadId, professionalId: d.professionalId, deliveryId: d.id, dados: { oferta: "paga" } });
   });
-  for (const ev of eventoApos) await registrarEventoNegocio(ev);
 }
 
 /**

@@ -15,15 +15,13 @@ interface Props {
   valores: ValoresCalc;
   /** origem do lead enviada ao servidor. "calculadora_cta" quando veio do botão de pedir orçamento (fase 7). */
   origem?: "calculadora" | "calculadora_cta";
-  /** pré-marca a autorização de contato (só quando a cidade é conhecida). Usado pelo CTA da calculadora. */
-  preMarcarAutorizacao?: boolean;
 }
 
 /**
  * Captura do lead: 1 campo (WhatsApp) + opcional "quero orçamentos reais".
  * Sem cadastro, sem senha — a conversão mora no WhatsApp.
  */
-export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cidadesDaUF = [], resumo: resumoDoCalculo, valores, origem = "calculadora", preMarcarAutorizacao = false }: Props) {
+export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cidadesDaUF = [], resumo: resumoDoCalculo, valores, origem = "calculadora" }: Props) {
   // Quem calculou sem cidade pode informá-la aqui: sem ela o pedido não tem a quem ser encaminhado.
   const semCidade = territorioDoCalculo.slug.startsWith("uf-");
   const [cidadeAqui, setCidadeAqui] = useState("");
@@ -31,9 +29,9 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
   const territorio = semCidade && escolhida ? { slug: escolhida.slug, nome: escolhida.nome, uf: territorioDoCalculo.uf } : territorioDoCalculo;
   const resumo = semCidade && escolhida ? resumoDoCalculo.replace(territorioDoCalculo.nome, escolhida.nome) : resumoDoCalculo;
   const [zap, setZap] = useState("");
-  // CTA da calculadora (fase 7): quando a cidade já é conhecida, a autorização já vem marcada — o cliente
-  // só confirma o WhatsApp. Sem cidade, a caixa continua desmarcada e bloqueada até escolher a cidade.
-  const [querOrcamentos, setQuerOrcamentos] = useState(preMarcarAutorizacao && !semCidade);
+  // Consentimento (LGPD): a caixa de autorização NASCE DESMARCADA, inclusive no CTA. O clique no botão
+  // "Pedir orçamento…" leva até aqui e destaca a caixa, mas o aceite é um ato afirmativo do dono do número.
+  const [querOrcamentos, setQuerOrcamentos] = useState(false);
   const [enviado, setEnviado] = useState(false);
   const [verificationUrl, setVerificationUrl] = useState("");
   const [enviando, setEnviando] = useState(false);
@@ -55,7 +53,9 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
           whatsapp: digitos,
           valores,
           quoteConsent: querOrcamentos,
-          origem,
+          // CTA só vale como "pedido pelo CTA" com aceite afirmativo E cidade conhecida; caso contrário é um
+          // lead/cópia comum (origem "calculadora"). O servidor valida isso de novo (defesa em profundidade).
+          origem: origem === "calculadora_cta" && querOrcamentos && !territorio.slug.startsWith("uf-") ? "calculadora_cta" : "calculadora",
           consentVersion: "2026-12-09",
         }),
       });
