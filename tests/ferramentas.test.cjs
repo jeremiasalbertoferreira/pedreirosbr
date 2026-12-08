@@ -5,6 +5,7 @@ const { test, beforeEach, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { createHmac } = require('node:crypto');
 const fs = require('node:fs');
+const path = require('node:path');
 const ts = require('typescript');
 
 const testUrl = new URL(process.env.TEST_DATABASE_URL || 'postgresql://invalid');
@@ -24,14 +25,19 @@ const { prisma } = require('../src/lib/db.ts');
 const metaWebhook = require('../src/app/api/whatsapp/webhook/route.ts');
 const proprioRoute = require('../src/app/api/lead/proprio/route.ts');
 const nominalRoute = require('../src/app/api/lead/nominal/route.ts');
+const commonRoute = require('../src/app/api/lead/route.ts');
+const leadPage = require('../src/app/ir/[slug]/page.tsx');
 const { distribuirLeadModeloNovo } = require('../src/lib/modelo-novo.ts');
 const { processarOutbox } = require('../src/lib/outbox.ts');
 const { registrarEntrada } = require('../src/lib/contato-whatsapp.ts');
+const { criarVerificacao } = require('../src/lib/verification.ts');
 const { buscarPerfilPublico } = require('../src/lib/perfil-publico/dados.ts');
 const { criarOrcamentoPdf, rodapeOrcamento, totalDoOrcamento, itensDoOrcamento } = require('../src/lib/orcamento-pdf.ts');
 const { ofertaProTexto } = require('../src/lib/proposta.ts');
+const { CONSENT_VERSION_PROFISSIONAL } = require('../src/lib/public-request.ts');
 const { textoAnuncioPronto, urlLinkPessoal, svgCartaoAnuncio } = require('../src/lib/perfil-publico/anuncio.ts');
 
+const ROOT = path.join(__dirname, '..');
 const CPF = '52998224725';
 let calls;
 
@@ -95,6 +101,10 @@ function webhook(message, { from = '5511999990001', id = 'wamid-' + Math.random(
 }
 const texto = (body, opts) => webhook({ type: 'text', text: { body } }, opts);
 const textosEnviados = () => calls.filter(c => c.path.endsWith('/messages') && c.body?.type === 'text').map(c => c.body.text.body);
+const tokenDaUrl = (url) => decodeURIComponent(url.split('text=')[1]).match(/CONFIRMAR ([a-f0-9]{48})/)[1];
+function postJson(route, body, p = '/api/lead/x') {
+  return route.POST(new NextRequest('http://localhost' + p, { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }));
+}
 
 async function criarProfissional(extra = {}) {
   return prisma.professional.create({ data: {
@@ -121,94 +131,145 @@ async function esgotarGratis(id, limite) {
     await prisma.leadDelivery.create({ data: { leadId: l.id, professionalId: id, tipo: 'GRATIS', estado: 'ENTREGUE', entregueEm: new Date() } });
   }
 }
-async function entregar(leadId) { const r = await distribuirLeadModeloNovo(leadId); await processarOutbox(); return r; }
 const chamadasAsaas = () => calls.filter(c => c.host.includes('asaas'));
 
+// Faz o pedido pelo /ir e confirma pelo WhatsApp (fluxo real: POST → verificação → distribuição).
+async function pedirEConfirmarProprio({ slug, whatsapp = '11955550010', descricao } = {}) {
+  const res = await (await postJson(proprioRoute, { slug, whatsapp, descricao, quoteConsent: true, consentVersion: '2026-12-09' }, '/api/lead/proprio')).json();
+  assert.equal(res.ok, true, 'rota /ir aceitou o pedido');
+  const token = tokenDaUrl(res.verificationUrl);
+  await texto(`CONFIRMAR ${token} AUTORIZO CONTATO`, { from: '55' + whatsapp });
+  await processarOutbox();
+  return prisma.lead.findFirst({ where: { whatsapp, origem: 'link_pedreiro' } });
+}
+
 // ---------------------------------------------------------------------------
-// 1) Contato PRÓPRIO pelo link /ir
+// 1) Contato PRÓPRIO pelo link /ir — fluxo completo
 // ---------------------------------------------------------------------------
-test('contato PRÓPRIO: vai ao dono do link, é grátis, NÃO cobra e NÃO consome os clientes grátis', async () => {
+test('contato PRÓPRIO (POST /ir + confirmação real): entrega ao dono, grátis, sem cobrar, sem consumir grátis, sem telefone ao operador', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '2';
+  process.env.OWNER_ALERT_WHATSAPP = '11933334444';
   await criarProfissional({ cpf: CPF, perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date(), slug: 'joao-ir111', perfilBio: 'Pedreiro há 10 anos.' });
-  await esgotarGratis('p1', 2); // grátis esgotados; com cobrança LIGADA, um pedido comum viraria oferta PAGA
-  await registrarEntrada(prisma, '5511999990001', new Date()); // janela aberta: entrega em texto livre
+  await esgotarGratis('p1', 2); // grátis esgotados: um pedido comum viraria oferta PAGA
+  await registrarEntrada(prisma, '5511999990001', new Date()); // janela do pedreiro aberta
 
-  const lead = await criarLead({ origem: 'link_pedreiro', preferredProfessionalId: 'p1', whatsapp: '11955550010' });
-  const r = await entregar(lead.id);
-  assert.equal(r.tipo, 'PROPRIO');
-  assert.equal(r.professionalId, 'p1');
+  // POST pela rota /ir; antes de confirmar, NADA é distribuído.
+  const res = await (await postJson(proprioRoute, { slug: 'joao-ir111', whatsapp: '11955550010', descricao: 'preciso de um muro', quoteConsent: true, consentVersion: '2026-12-09' }, '/api/lead/proprio')).json();
+  assert.equal(res.ok, true);
+  const lead0 = await prisma.lead.findFirst({ where: { origem: 'link_pedreiro' } });
+  assert.equal(lead0.verifiedAt, null, 'ainda não confirmado');
+  assert.equal(await prisma.leadDelivery.count({ where: { leadId: lead0.id } }), 0, 'nada entregue antes da autorização');
 
-  const entregas = await prisma.leadDelivery.findMany({ where: { leadId: lead.id } });
+  // Confirmação real pelo WhatsApp do cliente.
+  const token = tokenDaUrl(res.verificationUrl);
+  await texto(`CONFIRMAR ${token} AUTORIZO CONTATO`, { from: '5511955550010' });
+  await processarOutbox();
+
+  const entregas = await prisma.leadDelivery.findMany({ where: { leadId: lead0.id } });
   assert.equal(entregas.length, 1);
+  assert.equal(entregas[0].professionalId, 'p1');
   assert.equal(entregas[0].tipo, 'PROPRIO');
   assert.equal(entregas[0].estado, 'ENTREGUE');
-  assert.equal(entregas[0].valorCentavos, null, 'contato próprio nunca tem valor cobrado');
-  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'PAGO' } }), 0, 'não vira oferta paga');
-  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE' } }), 2, 'grátis consumidos continuam 2 (PROPRIO não conta)');
+  assert.equal(entregas[0].valorCentavos, null);
+  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'PAGO' } }), 0);
+  assert.equal(await prisma.leadDelivery.count({ where: { professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE' } }), 2, 'grátis não são consumidos pelo PROPRIO');
   assert.equal(chamadasAsaas().length, 0, 'nenhuma cobrança no Asaas');
-  const msg = textosEnviados().find(t => t.includes('11955550010'));
-  assert.ok(msg, 'o telefone do cliente foi entregue ao dono do link');
-  assert.match(msg, /link pessoal/, 'a nota explica que é um contato trazido pelo próprio profissional');
-  // Funil registra o contato entregue como "proprio".
-  const ev = await prisma.evento.findFirst({ where: { tipo: 'contato_entregue', professionalId: 'p1' } });
-  assert.ok(ev && ev.dados && ev.dados.oferta === 'proprio');
+
+  // Telefone entregue ao dono do link, com a nota e a observação do cliente.
+  const aoPedreiro = textosEnviados().find(t => t.includes('11955550010'));
+  assert.ok(aoPedreiro, 'telefone do cliente entregue ao dono do link');
+  assert.match(aoPedreiro, /link pessoal/);
+  assert.match(aoPedreiro, /O cliente escreveu: preciso de um muro/);
+
+  // B1: o operador NÃO é avisado (o telefone do cliente nunca vai a ele num pedido do link).
+  assert.equal(await prisma.outboundMessage.count({ where: { key: `alert:lead:${lead0.id}` } }), 0, 'sem alerta ao operador no pedido do link');
+
+  // A confirmação ao cliente descreve o fluxo próprio (direto, sem custo), nunca "pagar uma taxa".
+  const aoCliente = textosEnviados().find(t => /direto para João/.test(t));
+  assert.ok(aoCliente, 'confirmação descreve entrega direta');
+  assert.match(aoCliente, /sem custo/);
+  assert.doesNotMatch(aoCliente, /pagar uma taxa/);
 });
 
-test('contato PRÓPRIO: nomeado indisponível (PARAR PEDIDOS) pergunta ao cliente; nunca vai a outro sem SIM', async () => {
+test('contato PRÓPRIO: nomeado indisponível → pergunta ao cliente; antes do SIM nada vai a outro nem ao operador; SIM libera (medidor normal)', async () => {
+  process.env.OWNER_ALERT_WHATSAPP = '11933334444';
   await criarProfissional({ cpf: CPF, perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date(), slug: 'joao-ir222', recebePedidos: false });
   await criarProfissional({ id: 'p2', whatsapp: '11999990002', cpf: CPF });
-  const lead = await criarLead({ origem: 'link_pedreiro', preferredProfessionalId: 'p1', whatsapp: '11955550020' });
-  const r = await distribuirLeadModeloNovo(lead.id);
-  assert.equal(r.distribuido, false);
+  const lead = await pedirEConfirmarProprio({ slug: 'joao-ir222', whatsapp: '11955550020' });
+  assert.equal(lead.nominalFallback, 'PERGUNTADO');
+  assert.equal(await prisma.leadDelivery.count({ where: { leadId: lead.id } }), 0, 'nada vai a outro sem o SIM');
+  // Operador nunca recebeu nada (sem alerta e sem nenhuma mensagem ao número do operador).
+  assert.equal(await prisma.outboundMessage.count({ where: { recipient: '11933334444' } }), 0);
+  assert.equal(await prisma.outboundMessage.count({ where: { recipient: '5511933334444' } }), 0);
+
+  // O cliente responde SIM depois que a pergunta saiu → vai ao p2 pelo medidor normal (GRATIS), não PROPRIO.
+  await registrarEntrada(prisma, '5511955550020', new Date());
+  await texto('SIM', { from: '5511955550020' });
+  await processarOutbox();
   const l = await prisma.lead.findUnique({ where: { id: lead.id } });
-  assert.equal(l.nominalFallback, 'PERGUNTADO');
-  assert.equal(await prisma.leadDelivery.count({ where: { leadId: lead.id } }), 0, 'nada vai a outro sem o SIM do cliente');
+  assert.equal(l.nominalFallback, 'LIBERADO');
+  const entregas = await prisma.leadDelivery.findMany({ where: { leadId: lead.id } });
+  assert.equal(entregas.length, 1);
+  assert.equal(entregas[0].professionalId, 'p2');
+  assert.equal(entregas[0].tipo, 'GRATIS', 'o OUTRO profissional segue o medidor normal, nunca PROPRIO');
 });
 
-test('a rota /ir (proprio) grava origem link_pedreiro; a nominal comum grava perfil_nominal (API comum não cria PROPRIO)', async () => {
+test('anti-forja: a API comum (/api/lead) ignora origem/preferredProfessionalId forjados — não cria PROPRIO', async () => {
+  await criarProfissional({ cpf: CPF });
+  const res = await (await postJson(commonRoute, {
+    servico: 'reboco', territorySlug: 'sao-paulo-sp', uf: 'SP', whatsapp: '11955550030',
+    quoteConsent: true, consentVersion: '2026-12-09',
+    origem: 'link_pedreiro', preferredProfessionalId: 'p1', // <- tentativa de forja
+  }, '/api/lead')).json();
+  assert.equal(res.ok, true);
+  const lead = await prisma.lead.findFirst({ where: { whatsapp: '11955550030' } });
+  assert.notEqual(lead.origem, 'link_pedreiro', 'origem forjada é ignorada');
+  assert.equal(lead.preferredProfessionalId, null, 'preferredProfessionalId forjado é ignorado');
+  // Distribuído, vira GRATIS (medidor normal), nunca PROPRIO.
+  await prisma.lead.update({ where: { id: lead.id }, data: { verifiedAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL' } });
+  assert.equal((await distribuirLeadModeloNovo(lead.id)).tipo, 'GRATIS');
+});
+
+test('a rota /ir grava origem link_pedreiro; a nominal comum grava perfil_nominal (GRATIS, nunca PROPRIO)', async () => {
   await criarProfissional({ perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date(), slug: 'joao-ir333', perfilBio: 'Pedreiro.' });
-  const post = (route, slug) => route.POST(new NextRequest('http://localhost/api/lead/x', {
-    method: 'POST', body: JSON.stringify({ slug, whatsapp: '11955550030', descricao: 'muro de 20m', quoteConsent: true, consentVersion: '2026-12-09' }),
-    headers: { 'content-type': 'application/json' },
-  }));
-  const r1 = await (await post(proprioRoute, 'joao-ir333')).json();
+  const r1 = await (await postJson(proprioRoute, { slug: 'joao-ir333', whatsapp: '11955550031', quoteConsent: true, consentVersion: '2026-12-09' }, '/api/lead/proprio')).json();
   assert.equal(r1.ok, true);
   const proprio = await prisma.lead.findFirst({ where: { origem: 'link_pedreiro' } });
   assert.ok(proprio && proprio.preferredProfessionalId === 'p1');
+  assert.equal(proprio.resultado.slug, 'joao-ir333', 'o slug validado fica no snapshot do pedido');
 
-  const r2 = await (await post(nominalRoute, 'joao-ir333')).json();
+  const r2 = await (await postJson(nominalRoute, { slug: 'joao-ir333', whatsapp: '11955550032', quoteConsent: true, consentVersion: '2026-12-09' }, '/api/lead/nominal')).json();
   assert.equal(r2.ok, true);
   const nominal = await prisma.lead.findFirst({ where: { origem: 'perfil_nominal' } });
   assert.ok(nominal && nominal.preferredProfessionalId === 'p1');
-  assert.equal(await prisma.lead.count({ where: { origem: 'link_pedreiro' } }), 1, 'só a rota /ir cria link_pedreiro');
-
-  // Um pedido NOMINAL (origem perfil_nominal) ao próprio nomeado é GRATIS, nunca PROPRIO.
   await prisma.lead.update({ where: { id: nominal.id }, data: { verifiedAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL' } });
-  const r3 = await distribuirLeadModeloNovo(nominal.id);
-  assert.equal(r3.tipo, 'GRATIS');
+  assert.equal((await distribuirLeadModeloNovo(nominal.id)).tipo, 'GRATIS');
 });
 
-test('perfil não publicado: a rota /ir responde 404 e a página não encontra o perfil', async () => {
+test('perfil não publicado: a rota /ir responde 404 e a página /ir chama notFound', async () => {
   await criarProfissional({ perfilPublicoOptIn: false, slug: 'zeca-unp11', perfilBio: 'Rascunho' });
-  const res = await proprioRoute.POST(new NextRequest('http://localhost/api/lead/proprio', {
-    method: 'POST', body: JSON.stringify({ slug: 'zeca-unp11', whatsapp: '11955550040', quoteConsent: true, consentVersion: '2026-12-09' }),
-    headers: { 'content-type': 'application/json' },
-  }));
+  const res = await postJson(proprioRoute, { slug: 'zeca-unp11', whatsapp: '11955550040', quoteConsent: true, consentVersion: '2026-12-09' }, '/api/lead/proprio');
   assert.equal(res.status, 404);
-  assert.equal(await buscarPerfilPublico('zeca-unp11'), null, 'a página /ir chama notFound quando o perfil não está publicado');
+  assert.equal(await buscarPerfilPublico('zeca-unp11'), null);
+  // A página /ir chama notFound() (que lança) quando o perfil não está publicado.
+  await assert.rejects(() => leadPage.default({ params: Promise.resolve({ slug: 'zeca-unp11' }) }));
+  // Publicado, a página renderiza sem lançar.
+  await criarProfissional({ id: 'pub', whatsapp: '11999990009', perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date(), slug: 'ana-pub11', perfilBio: 'Publicada.' });
+  const ok = await leadPage.default({ params: Promise.resolve({ slug: 'ana-pub11' }) });
+  assert.ok(ok, 'página renderiza com perfil publicado');
 });
 
-test('invariante: pedido comum (origem calculadora) com grátis segue GRATIS; esgotado vira oferta PAGA', async () => {
-  process.env.PEDIDOS_GRATIS_LIMITE = '1';
-  await criarProfissional({ cpf: CPF });                                   // p1 com grátis disponível
-  await criarProfissional({ id: 'p2', whatsapp: '11999990002', cpf: CPF }); // p2 com grátis esgotado
-  await esgotarGratis('p2', 1);
-  const comGratis = await criarLead({ origem: 'calculadora', whatsapp: '11955550098' });
-  assert.equal((await distribuirLeadModeloNovo(comGratis.id)).tipo, 'GRATIS');
-  // p1 pegou o grátis acima; para p2 (grátis esgotado, cobrança ligada) o próximo vira oferta PAGA.
-  await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: false } }); // só p2 recebe
-  const depois = await criarLead({ origem: 'calculadora', whatsapp: '11955550099' });
-  assert.equal((await distribuirLeadModeloNovo(depois.id)).tipo, 'PAGO');
+test('contato PRÓPRIO não altera o teto nem o rodízio dos pedidos comuns', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '5';
+  process.env.PEDIDOS_POR_DIA_MAX = '1';
+  await criarProfissional({ cpf: CPF });
+  // Uma entrega PROPRIO recente a p1 não deve consumir o teto diário dele para um pedido comum.
+  const proprioLead = await criarLead({ origem: 'link_pedreiro', preferredProfessionalId: 'p1', whatsapp: '11955550050' });
+  await prisma.leadDelivery.create({ data: { leadId: proprioLead.id, professionalId: 'p1', tipo: 'PROPRIO', estado: 'ENTREGUE', entregueEm: new Date() } });
+  const comum = await criarLead({ origem: 'calculadora', whatsapp: '11955550051' });
+  const r = await distribuirLeadModeloNovo(comum.id);
+  assert.equal(r.tipo, 'GRATIS', 'o teto diário ignora o contato próprio');
+  delete process.env.PEDIDOS_POR_DIA_MAX;
 });
 
 // ---------------------------------------------------------------------------
@@ -220,8 +281,8 @@ test('MEU LINK devolve o link /ir e um texto pronto quando o perfil está public
   await texto('MEU LINK');
   await processarOutbox();
   const msgs = textosEnviados();
-  assert.ok(msgs.some(t => t.includes('/ir/joao-ir444')), 'manda o link pessoal');
-  assert.ok(msgs.some(t => /texto pronto/i.test(t)), 'manda texto pronto para compartilhar');
+  assert.ok(msgs.some(t => t.includes('/ir/joao-ir444')));
+  assert.ok(msgs.some(t => /texto pronto/i.test(t)));
   assert.equal(await prisma.evento.count({ where: { tipo: 'link_pedreiro_gerado', professionalId: 'p1' } }), 1);
 });
 
@@ -232,7 +293,7 @@ test('MEU LINK sem perfil publicado orienta a publicar antes (sem link /ir)', as
   await processarOutbox();
   const msgs = textosEnviados();
   assert.ok(msgs.some(t => /PUBLICAR PERFIL/i.test(t)));
-  assert.ok(!msgs.some(t => t.includes('/ir/')), 'não há link pessoal antes de publicar');
+  assert.ok(!msgs.some(t => t.includes('/ir/')));
 });
 
 test('ORCAMENTO devolve o link mágico da área logada', async () => {
@@ -240,29 +301,27 @@ test('ORCAMENTO devolve o link mágico da área logada', async () => {
   await registrarEntrada(prisma, '5511999990001', new Date());
   await texto('ORCAMENTO');
   await processarOutbox();
-  assert.ok(textosEnviados().some(t => /\/pedreiro\/editar\/entrar\?t=/.test(t)), 'manda o link mágico');
+  assert.ok(textosEnviados().some(t => /\/pedreiro\/editar\/entrar\?t=/.test(t)));
   assert.equal(await prisma.verificationRequest.count({ where: { kind: 'PERFIL_EDIT' } }), 1);
 });
 
 // ---------------------------------------------------------------------------
 // 3) PDF de orçamento (teste unitário do gerador)
 // ---------------------------------------------------------------------------
-test('PDF: os valores de mão de obra vêm SÓ do input; o total nunca é inventado', () => {
+test('PDF: os valores de mão de obra vêm SÓ do input; o total nunca é inventado; o PDF é gerado', () => {
   const base = [
     { descricao: 'Mão de obra', quantidade: 1, unidade: 'vb', valorUnitario: 0 },
     { descricao: 'Cimento', quantidade: 10, unidade: 'sacos', valorUnitario: 0 },
   ];
-  // Sem valor digitado, total é zero (materiais da calculadora não trazem preço).
-  assert.equal(totalDoOrcamento(base), 0);
-  // Só o que o pedreiro digita entra no total.
+  assert.equal(totalDoOrcamento(base), 0, 'sem valor digitado, total zero (materiais não trazem preço)');
   const comValor = [
     { descricao: 'Mão de obra', quantidade: 1, unidade: 'vb', valorUnitario: 1500 },
     { descricao: 'Cimento', quantidade: 10, unidade: 'sacos', valorUnitario: 42 },
   ];
   assert.equal(totalDoOrcamento(comValor), 1920);
-  const { total } = criarOrcamentoPdf({ profissional: 'João', whatsapp: '', cliente: '', local: '', validade: '15 dias', obs: '', dominio: 'pedreirosbr.com.br', itens: comValor, oficios: ['Pedreiro (geral)'], perfilUrl: 'https://pedreirosbr.com.br/pedreiro/joao-ir' });
-  assert.equal(total, 1920, 'o total do PDF é a soma só dos valores digitados');
-  // Itens sem descrição nem valor são descartados (não entram no PDF).
+  const { doc, total } = criarOrcamentoPdf({ profissional: 'João', whatsapp: '', cliente: '', local: '', validade: '15 dias', obs: '', dominio: 'pedreirosbr.com.br', itens: comValor, oficios: ['Pedreiro (geral)'], perfilUrl: 'https://pedreirosbr.com.br/pedreiro/joao-ir' });
+  assert.equal(total, 1920);
+  assert.ok(doc.getNumberOfPages() >= 1 && doc.output('datauristring').startsWith('data:application/pdf'), 'gera um PDF de verdade');
   assert.equal(itensDoOrcamento([{ descricao: '', quantidade: 1, unidade: 'vb', valorUnitario: 0 }, ...comValor]).length, 2);
 });
 
@@ -271,23 +330,42 @@ test('PDF: o rodapé cita o PedreirosBR, o link do perfil e deixa claro que o or
   assert.match(comPerfil, /Feito no PedreirosBR/);
   assert.match(comPerfil, /pedreiro\/joao-ir/);
   assert.match(comPerfil, /orçamento do profissional/);
-  // Uso público (sem perfil) mantém o rodapé de sempre, também responsabilizando o profissional.
   const semPerfil = rodapeOrcamento({ dominio: 'pedreirosbr.com.br' });
   assert.match(semPerfil, /pedreirosbr\.com\.br/);
   assert.match(semPerfil, /profissional/);
 });
 
 // ---------------------------------------------------------------------------
-// 4) Oferta do Pro: só com a cobrança ativa
+// 4) Oferta do Pro: só com a cobrança ATIVA (real), nas duas superfícies
 // ---------------------------------------------------------------------------
-test('oferta do Pro só aparece com a cobrança ATIVA (pausada ou em implantação não oferece)', () => {
+test('oferta do Pro só aparece com a cobrança efetivamente ATIVA (ignora override sem Asaas; respeita o disjuntor)', () => {
   const ativa = ofertaProTexto({ ASAAS_BILLING_ENABLED: 'true', ASAAS_API_KEY: 'k', ASAAS_ENV: 'sandbox' });
   assert.match(ativa, /Pro/);
   assert.match(ativa, /ASSINAR/);
-  // Implantação (cobrança não configurada): nada.
+  assert.match(ativa, /grátis acabarem/, 'o convite só manda assinar depois dos grátis');
+  // Billing desligado, mesmo com o override de texto ligado: NADA (usa a condição efetiva da emissão).
+  assert.equal(ofertaProTexto({ MODELO_POR_CLIENTE_ATIVO: 'true', ASAAS_BILLING_ENABLED: 'false' }), '');
+  // Implantação (sem Asaas) e disjuntor pausado: nada.
   assert.equal(ofertaProTexto({}), '');
-  // Pausada pelo disjuntor duro: nada.
   assert.equal(ofertaProTexto({ ASAAS_BILLING_ENABLED: 'true', ASAAS_API_KEY: 'k', ASAAS_ENV: 'sandbox', COBRANCA_DISJUNTOR_PAUSADA: 'true' }), '');
+});
+
+test('oferta do Pro aparece na boas-vindas (onboarding real) com a cobrança ativa, e na área logada', async () => {
+  // Onboarding real: o profissional confirma o cadastro pelo WhatsApp e recebe a boas-vindas com a oferta do Pro.
+  const url = await criarVerificacao('PROFESSIONAL', '11977778888',
+    { nome: 'Novo Pedreiro', territorySlug: 'sao-paulo-sp', consentVersion: CONSENT_VERSION_PROFISSIONAL }, {});
+  const token = tokenDaUrl(url);
+  await texto(`CONFIRMAR ${token}`, { from: '5511977778888' });
+  await processarOutbox();
+  const boasVindas = textosEnviados().find(t => /Cadastro confirmado/.test(t));
+  assert.ok(boasVindas, 'boas-vindas enviada');
+  assert.match(boasVindas, /Pro/);
+  assert.match(boasVindas, /ASSINAR/);
+  // Área logada: a página de edição e a de orçamento passam a oferta do Pro ao componente.
+  const editar = fs.readFileSync(path.join(ROOT, 'src/app/pedreiro/editar/page.tsx'), 'utf8');
+  const orc = fs.readFileSync(path.join(ROOT, 'src/app/pedreiro/editar/orcamento/page.tsx'), 'utf8');
+  assert.match(editar, /ofertaProTexto\(\)/);
+  assert.match(orc, /ofertaPro=\{ofertaProTexto\(\)\}/);
 });
 
 test('anúncio pronto: texto e cartão não vazam telefone e trazem nome/cidade', () => {

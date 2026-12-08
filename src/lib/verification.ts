@@ -120,9 +120,14 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
       // "cidade ou de uma cidade próxima da região", coerente com o que o cliente marcou. Pedido só-cidade
       // (nominal ou legado, alcance 0) mantém a linguagem de cidade.
       const regiao = (lead.alcanceKm ?? 0) > 0 ? " ou de uma cidade próxima da região" : "";
+      // Contato PRÓPRIO (fase 10): o pedido nasceu do link pessoal /ir do profissional. Vai DIRETO a ele, de
+      // graça (ele não paga taxa) — o texto reflete isso e não promete a etapa de pagar/aceitar.
+      const ehProprioLead = lead.origem === "link_pedreiro";
       // O cliente recebe a situação real da cidade, não uma promessa em aberto.
       const situacao = !autorizado
         ? "Seu telefone não será compartilhado com profissionais."
+        : nomeado && ehProprioLead
+          ? `Você autorizou enviar este pedido e seu WhatsApp para ${nomeado.nome.split(" ")[0]} em ${data.city}. Seu contato vai direto para ${nomeado.nome.split(" ")[0]}, que você escolheu — ele recebe sem custo e chama você por aqui. Se ${nomeado.nome.split(" ")[0]} não puder atender, só oferecemos a outro profissional se você responder SIM quando perguntarmos. O pedido vale por ${JANELA_ENTREGA_DIAS} dias. Não há garantia de atendimento ou contratação. Para cancelar, responda SAIR.`
         : nomeado
           ? `Você autorizou enviar este pedido e seu WhatsApp para ${nomeado.nome.split(" ")[0]} em ${data.city}. Seu contato vai primeiro para ${nomeado.nome.split(" ")[0]}; ele pode pagar uma taxa ao PedreirosBR para recebê-lo e só o recebe se aceitar. Se ${nomeado.nome.split(" ")[0]} não aceitar, só oferecemos a outro profissional se você responder SIM quando perguntarmos. O pedido vale por ${JANELA_ENTREGA_DIAS} dias. Não há garantia de atendimento ou contratação. Para cancelar, responda SAIR.`
           : await cidadeTemAssinanteAtivo(tx, lead.territorySlug)
@@ -130,7 +135,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           : `Você autorizou compartilhar este pedido e seu WhatsApp com o PedreirosBR em ${data.city}. Ainda não há profissional disponível nessa cidade para receber seu pedido agora. Seu contato vai para um profissional por vez da sua cidade${regiao}; o profissional pode pagar uma taxa ao PedreirosBR para recebê-lo e só quem aceitar recebe seu telefone. Seu pedido fica disponível por ${JANELA_ENTREGA_DIAS} dias; depois disso expira e seus dados não são repassados a ninguém. Para cancelar a autorização, responda SAIR.`;
       // Só pediu cópia: não é pedido válido; o contador da cidade é refeito a partir da tabela.
       if (!autorizado) await recontarLeadsTerritorio(tx, lead.territorySlug);
-      response = `${data.summary}\n\n${data.materials || ""}\n\nEstimativa orientativa do PedreirosBR, não orçamento técnico. Confirme quantidades e preços com um profissional. ${situacao}`;
+      // Pedido do link /ir não traz estimativa (não há cálculo): o disclaimer de estimativa fica de fora.
+      const disclaimer = ehProprioLead ? "" : "Estimativa orientativa do PedreirosBR, não orçamento técnico. Confirme quantidades e preços com um profissional. ";
+      response = `${data.summary}\n\n${data.materials || ""}\n\n${disclaimer}${situacao}`.replace(/\n{3,}/g, "\n\n");
       if (autorizado) {
         // Territory.leads vem sempre da tabela Lead (pedidos válidos, pessoas distintas), nunca de incremento.
         const pessoas = await contarPedidosValidos(tx, lead.territorySlug, { dias: null });
@@ -142,9 +149,12 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         // Modelo novo: distribui logo após o commit (fora da transação), para a oferta/entrega
         // existir e o aviso ao operador já refletir se foi a um profissional ou ficou sem.
         if (!ofertaVagaCidadeHabilitada()) distribuirDepois = lead.id;
-        // Aviso ao operador: nenhum pedido autorizado fica sem que alguém saiba dele.
+        // Aviso ao operador: nenhum pedido autorizado fica sem que alguém saiba dele. EXCETO o contato PRÓPRIO
+        // (link /ir): ele vai SÓ ao dono do link, então o telefone do cliente nunca é enviado ao operador — o
+        // alerta (que leva o telefone) não é enfileirado. Antes do SIM do fallback, o único destino possível
+        // do telefone é o dono do link.
         const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
-        if (operador) {
+        if (operador && !ehProprioLead) {
           await tx.outboundMessage.createMany({ skipDuplicates: true, data: [{
             key: `alert:lead:${lead.id}`, recipient: operador, kind: "ALERT",
             payload: { leadId: lead.id, city: `${data.city}/${data.uf}`, summary: String(data.summary).slice(0, 400) },

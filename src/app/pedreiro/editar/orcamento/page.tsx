@@ -6,7 +6,7 @@ import { perfilPublicoHabilitado } from "../../../../lib/perfil-publico/config";
 import { prisma } from "../../../../lib/db";
 import { STATUS_SEM_PERFIL, urlPerfil } from "../../../../lib/perfil-publico/dados";
 import { nomesEspecialidades } from "../../../../oficios/especialidades";
-import { getOficioAtivo, SITE_URL } from "../../../../oficios";
+import { getOficioAtivo } from "../../../../oficios";
 import { ofertaProTexto } from "../../../../lib/proposta";
 import { OrcamentoPdfPedreiro } from "../../../../components/OrcamentoPdfPedreiro";
 
@@ -40,8 +40,10 @@ export default async function OrcamentoPdfPage() {
   if (!p || !p.verifiedAt || STATUS_SEM_PERFIL.includes(p.status)) {
     return <div className={container}><div className={CARTAO}><p className="text-ink-soft">Seu cadastro não está ativo. Cadastre-se de novo em <Link className="underline" href="/para-pedreiros">para-pedreiros</Link>.</p></div></div>;
   }
-  const oficios = p.perfilOficios.length ? nomesEspecialidades(p.perfilOficios) : [];
-  const perfilUrl = p.slug && p.perfilPublicoOptIn ? urlPerfil(p.slug) : SITE_URL;
+  // Ofícios do perfil; sem eles, cai no ofício principal do cadastro (ex.: "Pedreiro (geral)").
+  const oficios = p.perfilOficios.length ? nomesEspecialidades(p.perfilOficios) : nomesEspecialidades([p.oficio]);
+  // Link do perfil só quando publicado; sem perfil publicado, o rodapé do PDF não aponta para a home.
+  const perfilUrl = p.slug && p.perfilPublicoOptIn ? urlPerfil(p.slug) : "";
   return (
     <div className={container}>
       <header className={CARTAO}>

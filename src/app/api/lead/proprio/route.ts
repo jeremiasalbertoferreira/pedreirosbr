@@ -57,7 +57,8 @@ export async function POST(req: NextRequest) {
       descricao: descricaoCliente ? `${summary} — nota do cliente: ${descricaoCliente}` : summary,
       consentAt: new Date(), consentVersion: body.consentVersion,
       preferredProfessionalId: prof.id,
-      resultado: { summary, materials: "" },
+      // Guarda o slug validado do link no snapshot do pedido (atribuição completa da origem link_pedreiro).
+      resultado: { summary, materials: "", slug },
     } });
     // Funil (fase 7/10): pedido_criado com origem link_pedreiro — o painel distingue os contatos que o
     // próprio profissional trouxe. Sem PII; nunca bloqueia o fluxo.

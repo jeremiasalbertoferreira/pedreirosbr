@@ -119,6 +119,19 @@ function notaGratis(ordinal: number, limite: number): string {
   return nota;
 }
 
+/**
+ * Observação que o cliente escreveu no pedido do link /ir (fase 10). Fica em Lead.descricao no formato
+ * "<resumo> — nota do cliente: <texto>". Como o contato PRÓPRIO é entregue direto ao dono do link (depois
+ * da trava de repasse), a nota do cliente vai junto — mas só quando realmente existe. Sem nota, devolve "".
+ */
+function notaDoClienteProprio(lead: Lead): string {
+  const marcador = " — nota do cliente: ";
+  const i = lead.descricao?.indexOf(marcador) ?? -1;
+  if (i < 0) return "";
+  const texto = lead.descricao!.slice(i + marcador.length).trim();
+  return texto ? `\n\nO cliente escreveu: ${texto}` : "";
+}
+
 export interface ResultadoDistribuicao {
   distribuido: boolean;
   motivo: string;
@@ -143,16 +156,21 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
   if (!podeRepassar(lead)) return { distribuido: false, motivo: "fora_do_prazo" };
 
   // A mesma pessoa, já com entrega ativa/entregue na cidade na janela, não vira um segundo repasse.
-  const repetido = await prisma.lead.findFirst({
-    where: {
-      id: { not: lead.id }, whatsapp: lead.whatsapp, territorySlug: lead.territorySlug,
-      createdAt: { gte: inicioDaJanelaDeEntrega() }, entregas: { some: { estado: { in: [...ATIVOS] } } },
-    }, select: { id: true },
-  });
-  if (repetido) {
-    await prisma.lead.updateMany({ where: { id: lead.id, deliveryState: "WAITING_PROFESSIONAL" }, data: { deliveryState: "DUPLICATE" } });
-    await recontarLeadsTerritorio(prisma, lead.territorySlug);
-    return { distribuido: false, motivo: "pedido_repetido" };
+  // Contato PRÓPRIO (fase 10) fica FORA dessa dedução, nos dois sentidos: (1) um pedido do link /ir vai
+  // sempre ao dono do link, mesmo que a pessoa já tenha pedido pela calculadora antes; e (2) uma entrega
+  // PROPRIO não suprime um pedido comum — por isso o filtro ignora entregas tipo PROPRIO.
+  if (lead.origem !== "link_pedreiro") {
+    const repetido = await prisma.lead.findFirst({
+      where: {
+        id: { not: lead.id }, whatsapp: lead.whatsapp, territorySlug: lead.territorySlug,
+        createdAt: { gte: inicioDaJanelaDeEntrega() }, entregas: { some: { estado: { in: [...ATIVOS] }, tipo: { not: "PROPRIO" } } },
+      }, select: { id: true },
+    });
+    if (repetido) {
+      await prisma.lead.updateMany({ where: { id: lead.id, deliveryState: "WAITING_PROFESSIONAL" }, data: { deliveryState: "DUPLICATE" } });
+      await recontarLeadsTerritorio(prisma, lead.territorySlug);
+      return { distribuido: false, motivo: "pedido_repetido" };
+    }
   }
 
   // Pedido NOMINAL (fase 8): "Pedir orçamento a [Nome]". Enquanto o cliente não liberou a distribuição
@@ -193,8 +211,10 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
   const ids = profs.map(p => p.id);
   const desde24h = new Date(Date.now() - 86400000);
   const [entregasRecentes, ultimas, gratisReserv, gratisConf, billings] = await Promise.all([
-    prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, estado: "ENTREGUE", entregueEm: { gte: desde24h } }, _count: { _all: true } }),
-    prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids } }, _max: { createdAt: true } }),
+    // Teto diário e rodízio ignoram contatos PRÓPRIOS (tipo PROPRIO, fase 10): eles não consomem a cota
+    // diária nem empurram o profissional para o fim do rodízio dos pedidos comuns que a gente distribui.
+    prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: { not: "PROPRIO" }, estado: "ENTREGUE", entregueEm: { gte: desde24h } }, _count: { _all: true } }),
+    prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: { not: "PROPRIO" } }, _max: { createdAt: true } }),
     prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: "GRATIS", estado: { in: ["ENVIANDO", "ENTREGUE"] } }, _count: { _all: true } }),
     prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: "GRATIS", estado: "ENTREGUE" }, _count: { _all: true } }),
     prisma.billingSubscription.findMany({ where: { professionalId: { in: ids } }, select: { professionalId: true, state: true, activePaymentId: true, cancellationState: true } }),
@@ -257,7 +277,11 @@ async function distribuirNominal(lead: Lead): Promise<ResultadoDistribuicao> {
     select: { id: true, nome: true, whatsapp: true, status: true, verifiedAt: true, recebePedidos: true, territorySlug: true, disponivelAPartirDe: true, disponibilidadeAtualizadaEm: true },
   });
   const jaTemEntrega = pref ? await prisma.leadDelivery.count({ where: { leadId: lead.id, professionalId: pref.id } }) : 0;
-  const temOutraPaga = pref ? await prisma.leadDelivery.count({ where: { professionalId: pref.id, tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] } } }) : 0;
+  // Contato PRÓPRIO (fase 10) nunca vira oferta paga, então uma oferta paga em aberto do nomeado NÃO o
+  // desqualifica — o índice único de oferta paga por profissional só vale para PAGO, que o PROPRIO não usa.
+  // Para o nominal comum, uma oferta paga pendente ainda bloqueia (evita duas ofertas pagas ao mesmo tempo).
+  const ehProprio = lead.origem === "link_pedreiro";
+  const temOutraPaga = !ehProprio && pref ? await prisma.leadDelivery.count({ where: { professionalId: pref.id, tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] } } }) : 0;
   // Mesmos filtros da seleção comum, inclusive disponibilidade do perfil (fase 9). Ofício não se aplica: o
   // cliente escolheu ESTE profissional pelo nome. Nomeado indisponível → cai no fallback (pergunta ao cliente).
   const apto = !!pref && elegivelParaEntrega(pref, lead, { exigeRecebePedidos: true }) && disponivelParaRoteamento(pref) && !jaTemEntrega && !temOutraPaga;
@@ -274,7 +298,6 @@ async function distribuirNominal(lead: Lead): Promise<ResultadoDistribuicao> {
   // Contato PRÓPRIO (fase 10): o caminho de entrega NÃO depende de grátis/assinatura/cobrança — o nomeado
   // sempre pode receber (é um contato que ele trouxe). Um null aqui é só corrida transacional: o worker
   // tenta de novo; nunca é "sem caminho" que justifique perguntar a outro profissional.
-  const ehProprio = lead.origem === "link_pedreiro";
   const bsub = ehProprio ? null : await prisma.billingSubscription.findUnique({ where: { professionalId: pref!.id }, select: { state: true, activePaymentId: true, cancellationState: true } });
   const confirmados = ehProprio ? 0 : await prisma.leadDelivery.count({ where: { professionalId: pref!.id, tipo: "GRATIS", estado: "ENTREGUE" } });
   const semCaminho = !ehProprio && !assinanteEmDia(pref!.status, bsub) && confirmados >= pedidosGratisLimite() && !cobrancaAutomaticaHabilitada();
@@ -407,8 +430,10 @@ async function comprometerEntrega(
       // A OFERTA paga (sem telefone) não entra no teto. O contato PRÓPRIO também não: é um contato do próprio
       // profissional, não algo que a gente empurra. Estourou → não entrega agora; o pedido espera.
       if (estado === "ENVIANDO" && !ehProprio) {
-        const entregues24h = await tx.leadDelivery.count({ where: { professionalId: prof.id, estado: "ENTREGUE", entregueEm: { gte: new Date(Date.now() - 86400000) } } });
-        const emVoo = await tx.leadDelivery.count({ where: { professionalId: prof.id, estado: "ENVIANDO" } });
+        // Contatos PRÓPRIOS (tipo PROPRIO) NÃO entram no teto: são contatos que o próprio profissional trouxe
+        // e não devem consumir a cota diária dos pedidos que a gente distribui.
+        const entregues24h = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: { not: "PROPRIO" }, estado: "ENTREGUE", entregueEm: { gte: new Date(Date.now() - 86400000) } } });
+        const emVoo = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: { not: "PROPRIO" }, estado: "ENVIANDO" } });
         if (entregues24h + emVoo >= tetoDiario()) return null;
       }
       const reservado = await tx.lead.updateMany({ where: { id: lead.id, deliveryState: "WAITING_PROFESSIONAL" }, data: { deliveryState: "QUEUED" } });
@@ -427,7 +452,7 @@ async function comprometerEntrega(
         const nota = tipo === "GRATIS"
           ? notaGratis(reservadosAntes + 1, limite)
           : tipo === "PROPRIO"
-            ? "Este é um contato que VOCÊ trouxe pelo seu link pessoal — é grátis e não consome os seus clientes grátis."
+            ? `Este é um contato que VOCÊ trouxe pelo seu link pessoal — é grátis e não consome os seus clientes grátis.${notaDoClienteProprio(lead)}`
             : "Você é assinante: este contato não tem custo por cliente.";
         await tx.outboundMessage.create({ data: {
           key: `lead:${entrega.id}`, recipient: prof.whatsapp, kind: "LEAD",

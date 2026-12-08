@@ -120,10 +120,18 @@ export function fraseCobrancaCurta(env: Env = process.env): string {
  * pausada ou em implantação devolve "" — não oferece. Sem urgência falsa; o comando ASSINAR já existe.
  */
 export function ofertaProTexto(env: Env = process.env): string {
-  if (estadoCobranca(env) !== "ativa") return "";
+  // Mesma condição EFETIVA da emissão (asaas.cobrancaAutomaticaHabilitada): billing ligado + Asaas
+  // configurado + disjuntor não pausado. IGNORA o override de texto MODELO_POR_CLIENTE_ATIVO — a oferta só
+  // existe quando dá para assinar de verdade. (Replicado aqui para não criar ciclo de import com asaas.ts.)
+  const billing = (env.ASAAS_BILLING_ENABLED ?? "").trim().toLowerCase() === "true" &&
+    !!env.ASAAS_API_KEY && ["sandbox", "production"].includes((env.ASAAS_ENV ?? "").trim());
+  if (!billing || disjuntorPausado(env)) return "";
+  // O comando ASSINAR só libera a assinatura DEPOIS dos clientes grátis (assinarModeloNovo), então o convite
+  // diz exatamente isso — sem urgência falsa e sem mandar assinar antes da hora.
   return (
-    `PedreirosBR Pro: por ${textoAssinaturaMensal(env)}/mês você recebe os clientes sem pagar por contato e ` +
-    `cancela quando quiser, sem fidelidade. Quando fizer sentido para você, envie ASSINAR.`
+    `PedreirosBR Pro: assinatura de ${textoAssinaturaMensal(env)}/mês para receber os clientes sem pagar por ` +
+    `contato, com cancelamento quando quiser (sem fidelidade). Quando seus clientes grátis acabarem, você ` +
+    `pode assinar: envie ASSINAR.`
   );
 }
 

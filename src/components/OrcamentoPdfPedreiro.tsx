@@ -13,36 +13,56 @@ interface Props {
   oficios: string[];
   /** WhatsApp do profissional (aparece no PDF, opcional). */
   whatsapp: string;
-  /** Link do perfil público para o rodapé "Feito no PedreirosBR — perfil: <link>". */
+  /** Link do perfil público para o rodapé; vazio quando o perfil não está publicado. */
   perfilUrl: string;
   dominio: string;
   /** Oferta do Pro (fase 10): só vem preenchida quando a cobrança está ativa. */
   ofertaPro?: string;
 }
 
-/** Converte uma linha de material da calculadora ("Nome: 500 peças") num item do orçamento, SEM preço. */
-function materialParaItem(linha: string): ItemOrcamento {
-  const idx = linha.lastIndexOf(":");
-  const descricao = idx >= 0 ? linha.slice(0, idx).trim() : linha.trim();
-  const resto = idx >= 0 ? linha.slice(idx + 1).trim() : "";
-  const m = resto.match(/([\d][\d.,]*)\s*(.*)$/);
-  if (!m) return { descricao: descricao || linha.trim(), quantidade: 1, unidade: "vb", valorUnitario: 0 };
-  const quantidade = Number(m[1].replace(/\./g, "").replace(",", ".")) || 1;
+/**
+ * Converte uma linha de material da calculadora em item do orçamento, SEM preço. Só vira item quando tem a
+ * forma "Nome: <quantidade> <unidade>" (quantidade de verdade, vinda da calculadora). Linhas sem número
+ * (resultados geométricos, observações) devolvem `null` e viram referência, nunca um "1 vb" inventado.
+ */
+function materialParaItem(linha: string): ItemOrcamento | null {
+  const idx = linha.indexOf(":");
+  if (idx < 0) return null;
+  const descricao = linha.slice(0, idx).trim();
+  const resto = linha.slice(idx + 1).trim();
+  const m = resto.match(/^(?:cerca de\s+|aprox\.?\s+|~\s*)?([\d][\d.,]*)\s*(.*)$/i);
+  if (!descricao || !m) return null;
+  const quantidade = Number(m[1].replace(/\./g, "").replace(",", ".")) || 0;
+  if (quantidade <= 0) return null;
   const unidade = (m[2] || "un").trim().slice(0, 6) || "un";
-  return { descricao: descricao || linha.trim(), quantidade, unidade, valorUnitario: 0 };
+  return { descricao, quantidade, unidade, valorUnitario: 0 };
+}
+
+const LABOR_PADRAO: ItemOrcamento = { descricao: "Mão de obra", quantidade: 1, unidade: "vb", valorUnitario: 0 };
+
+/** Normaliza um telefone para o wa.me (55 + DDD + número), sem duplicar o 55 quando o usuário já o digitou. */
+function numeroWa(raw: string): string {
+  const d = raw.replace(/\D/g, "").replace(/^0+/, "");
+  const nac = d.replace(/^55(?=\d{10,11}$)/, "");
+  return nac.length >= 10 && nac.length <= 11 ? `55${nac}` : "";
 }
 
 /**
  * Gerador de orçamento em PDF para o pedreiro logado (fase 10). As QUANTIDADES e os MATERIAIS vêm das
  * calculadoras existentes (puras, sem rede); a MÃO DE OBRA e todos os VALORES são digitados pelo próprio
- * profissional — nunca inventados. O PDF sai com nome/ofícios, validade e o rodapé do PedreirosBR. Nada do
- * cliente final é gravado no servidor: o PDF é gerado aqui, no navegador.
+ * profissional — nunca inventados. Recalcular NÃO apaga a mão de obra nem os preços já digitados. O PDF sai
+ * com nome/ofícios, validade e o rodapé do PedreirosBR, gerado aqui no navegador (nada do cliente é salvo).
  */
 export function OrcamentoPdfPedreiro({ profissional, oficios, whatsapp, perfilUrl, dominio, ofertaPro }: Props) {
   const [servicoSlug, setServicoSlug] = useState<string>("");
   const calc = useMemo(() => (servicoSlug ? getQuantidade(servicoSlug) : undefined), [servicoSlug]);
   const [valores, setValores] = useState<ValoresQ>({});
-  const [itens, setItens] = useState<ItemOrcamento[]>([{ descricao: "Mão de obra", quantidade: 1, unidade: "vb", valorUnitario: 0 }]);
+  // Mão de obra / linhas livres do pedreiro (recalcular NÃO mexe aqui).
+  const [maoObra, setMaoObra] = useState<ItemOrcamento[]>([{ ...LABOR_PADRAO }]);
+  // Materiais pré-preenchidos pelas calculadoras (preço digitado pelo pedreiro, preservado ao recalcular).
+  const [materiais, setMateriais] = useState<ItemOrcamento[]>([]);
+  // Resultado geométrico / observações da calculadora, só para referência (não entram como item com preço).
+  const [referencia, setReferencia] = useState<string[]>([]);
   const [cliente, setCliente] = useState("");
   const [clienteZap, setClienteZap] = useState("");
   const [validade, setValidade] = useState("15 dias");
@@ -50,12 +70,15 @@ export function OrcamentoPdfPedreiro({ profissional, oficios, whatsapp, perfilUr
   const [erro, setErro] = useState("");
   const [gerado, setGerado] = useState(false);
 
+  const itens = useMemo(() => [...maoObra, ...materiais], [maoObra, materiais]);
   const total = itens.filter((i) => i.descricao.trim()).reduce((s, i) => s + Math.round((i.quantidade || 0) * (i.valorUnitario || 0) * 100), 0) / 100;
 
   function escolherServico(slug: string) {
     setServicoSlug(slug);
     const q = slug ? getQuantidade(slug) : undefined;
     setValores(q ? padroes(q) : {});
+    setMateriais([]);
+    setReferencia([]);
     setGerado(false);
   }
 
@@ -69,34 +92,41 @@ export function OrcamentoPdfPedreiro({ profissional, oficios, whatsapp, perfilUr
     if (invalido) { setErro(invalido); return; }
     setErro("");
     const r = calc.calcular(valores);
-    const materiais = r.lista.map(materialParaItem);
-    // Mantém a linha de mão de obra no topo (valor em branco: o pedreiro preenche).
-    setItens([{ descricao: "Mão de obra", quantidade: 1, unidade: "vb", valorUnitario: 0 }, ...materiais]);
+    // Preserva os preços já digitados: casa pela descrição com os materiais atuais.
+    const precoAtual = new Map(materiais.map((m) => [m.descricao, m.valorUnitario]));
+    const novos: ItemOrcamento[] = [];
+    const refs: string[] = [`${r.principal.rotulo}: ${r.principal.valor}`, ...r.linhas.map((l) => `${l.rotulo}: ${l.valor}`)];
+    for (const linha of r.lista) {
+      const item = materialParaItem(linha);
+      if (item) novos.push({ ...item, valorUnitario: precoAtual.get(item.descricao) ?? 0 });
+      else refs.push(linha); // linha descritiva/geométrica: vira referência, não item com preço
+    }
+    setMateriais(novos);
+    setReferencia(refs);
   }
 
-  function setItem(idx: number, campo: keyof ItemOrcamento, valor: string) {
-    setItens((arr) => arr.map((it, i) => {
+  function setLinha(lista: ItemOrcamento[], set: (f: (a: ItemOrcamento[]) => ItemOrcamento[]) => void, idx: number, campo: keyof ItemOrcamento, valor: string) {
+    set((arr) => arr.map((it, i) => {
       if (i !== idx) return it;
       if (campo === "descricao" || campo === "unidade") return { ...it, [campo]: valor };
       return { ...it, [campo]: Number(valor.replace(",", ".")) || 0 };
     }));
   }
-  const addItem = () => setItens((arr) => [...arr, { descricao: "", quantidade: 1, unidade: "vb", valorUnitario: 0 }]);
-  const removeItem = (idx: number) => setItens((arr) => (arr.length > 1 ? arr.filter((_, i) => i !== idx) : arr));
 
   function gerar(): ReturnType<typeof criarOrcamentoPdf> | null {
     try {
-      return criarOrcamentoPdf({ profissional, oficios, whatsapp, perfilUrl, dominio, cliente, local: "", validade, obs, itens });
+      return criarOrcamentoPdf({ profissional, oficios, whatsapp, perfilUrl: perfilUrl || undefined, dominio, cliente, local: "", validade, obs, itens });
     } catch (e) {
       setErro(e instanceof Error ? e.message : "Confira os itens do orçamento.");
       return null;
     }
   }
+  const nomeArquivo = `orcamento-${profissional.toLowerCase().replace(/\s+/g, "-").slice(0, 30) || "pedreirosbr"}.pdf`;
 
   function baixarPdf() {
     const r = gerar();
     if (!r) return;
-    r.doc.save(`orcamento-${profissional.toLowerCase().replace(/\s+/g, "-").slice(0, 30) || "pedreirosbr"}.pdf`);
+    r.doc.save(nomeArquivo);
     setGerado(true);
     setErro("");
   }
@@ -104,23 +134,51 @@ export function OrcamentoPdfPedreiro({ profissional, oficios, whatsapp, perfilUr
   function enviarWhatsApp() {
     const r = gerar();
     if (!r) return;
-    r.doc.save(`orcamento-${profissional.toLowerCase().replace(/\s+/g, "-").slice(0, 30) || "pedreirosbr"}.pdf`);
+    r.doc.save(nomeArquivo);
     setGerado(true);
     setErro("");
-    const digitos = clienteZap.replace(/\D/g, "");
     const texto = `Olá${cliente ? ` ${cliente.split(" ")[0]}` : ""}! Segue o orçamento${total ? ` (${brlFmt(total)})` : ""}. O PDF foi baixado no seu aparelho — é só anexar aqui. Qualquer dúvida, me chame.`;
-    const url = digitos.length >= 10 ? `https://wa.me/55${digitos}?text=${encodeURIComponent(texto)}` : `https://wa.me/?text=${encodeURIComponent(texto)}`;
+    const num = numeroWa(clienteZap);
+    const url = num ? `https://wa.me/${num}?text=${encodeURIComponent(texto)}` : `https://wa.me/?text=${encodeURIComponent(texto)}`;
     window.open(url, "_blank", "noopener,noreferrer");
   }
 
   const CARTAO = "rounded-2xl border border-ink/10 bg-white p-5 sm:p-7";
   const CAMPO = "w-full rounded-xl border border-ink/20 bg-paper p-2.5 text-ink";
 
+  function tabela(lista: ItemOrcamento[], set: (f: (a: ItemOrcamento[]) => ItemOrcamento[]) => void, podeRemover: boolean) {
+    return (
+      <div className="space-y-2">
+        {lista.map((it, idx) => (
+          <div key={idx} className="grid grid-cols-2 items-end gap-2 rounded-xl border border-ink/10 p-2 sm:grid-cols-[minmax(0,1fr)_70px_64px_96px_32px]">
+            <label className="col-span-2 block min-w-0 sm:col-span-1">
+              {idx === 0 && <span className="text-xs text-ink-soft">Descrição</span>}
+              <input value={it.descricao} onChange={(e) => setLinha(lista, set, idx, "descricao", e.target.value)} className={`${CAMPO} mt-1`} placeholder="Ex.: Reboco da sala" />
+            </label>
+            <label className="block">
+              {idx === 0 && <span className="text-xs text-ink-soft">Qtd</span>}
+              <input type="number" value={it.quantidade} onChange={(e) => setLinha(lista, set, idx, "quantidade", e.target.value)} className={`${CAMPO} mt-1`} />
+            </label>
+            <label className="block">
+              {idx === 0 && <span className="text-xs text-ink-soft">Unid.</span>}
+              <input value={it.unidade} onChange={(e) => setLinha(lista, set, idx, "unidade", e.target.value)} className={`${CAMPO} mt-1`} />
+            </label>
+            <label className="block">
+              {idx === 0 && <span className="text-xs text-ink-soft">Valor unit. R$</span>}
+              <input type="number" value={it.valorUnitario} onChange={(e) => setLinha(lista, set, idx, "valorUnitario", e.target.value)} className={`${CAMPO} mt-1`} />
+            </label>
+            <button onClick={() => set((arr) => (arr.length > 1 || !podeRemover ? arr.filter((_, i) => i !== idx) : arr))} className="rounded-lg px-2 py-2 text-ink-soft hover:text-red-600" title="Remover" disabled={podeRemover && lista.length === 1}>✕</button>
+          </div>
+        ))}
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5">
       <section className={CARTAO}>
         <h2 className="font-display text-xl font-black text-ink">Serviço e medidas</h2>
-        <p className="mt-1 text-sm text-ink-soft">As quantidades e os materiais vêm das calculadoras. Você digita a mão de obra e os valores — nada é inventado.</p>
+        <p className="mt-1 text-sm text-ink-soft">As quantidades e os materiais vêm das calculadoras. Você digita a mão de obra e os valores — nada é inventado, e recalcular não apaga o que você já preencheu.</p>
         <label className="mt-3 block text-sm font-semibold text-ink">
           Serviço
           <select value={servicoSlug} onChange={(e) => escolherServico(e.target.value)} className={`${CAMPO} mt-1`}>
@@ -145,41 +203,35 @@ export function OrcamentoPdfPedreiro({ profissional, oficios, whatsapp, perfilUr
           </div>
         )}
         {calc && <button onClick={preencherMateriais} className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-accent px-5 py-2.5 font-display font-bold text-white hover:bg-accent-dark">Calcular materiais e pré-preencher</button>}
+        {referencia.length > 0 && (
+          <div className="mt-4 rounded-xl bg-paper p-3 text-sm text-ink-soft">
+            <p className="font-semibold text-ink">Resultado do cálculo (referência):</p>
+            <ul className="mt-1 list-disc pl-5">{referencia.map((l, i) => <li key={i}>{l}</li>)}</ul>
+          </div>
+        )}
       </section>
 
       <section className={CARTAO}>
-        <h2 className="font-display text-xl font-black text-ink">Itens do orçamento</h2>
-        <div className="mt-3 space-y-2">
-          {itens.map((it, idx) => (
-            <div key={idx} className="grid grid-cols-2 items-end gap-2 rounded-xl border border-ink/10 p-2 sm:grid-cols-[minmax(0,1fr)_70px_64px_96px_32px]">
-              <label className="col-span-2 block min-w-0 sm:col-span-1">
-                {idx === 0 && <span className="text-xs text-ink-soft">Descrição</span>}
-                <input value={it.descricao} onChange={(e) => setItem(idx, "descricao", e.target.value)} className={`${CAMPO} mt-1`} placeholder="Ex.: Reboco da sala" />
-              </label>
-              <label className="block">
-                {idx === 0 && <span className="text-xs text-ink-soft">Qtd</span>}
-                <input type="number" value={it.quantidade} onChange={(e) => setItem(idx, "quantidade", e.target.value)} className={`${CAMPO} mt-1`} />
-              </label>
-              <label className="block">
-                {idx === 0 && <span className="text-xs text-ink-soft">Unid.</span>}
-                <input value={it.unidade} onChange={(e) => setItem(idx, "unidade", e.target.value)} className={`${CAMPO} mt-1`} />
-              </label>
-              <label className="block">
-                {idx === 0 && <span className="text-xs text-ink-soft">Valor unit. R$</span>}
-                <input type="number" value={it.valorUnitario} onChange={(e) => setItem(idx, "valorUnitario", e.target.value)} className={`${CAMPO} mt-1`} />
-              </label>
-              <button onClick={() => removeItem(idx)} className="rounded-lg px-2 py-2 text-ink-soft hover:text-red-600" title="Remover" disabled={itens.length === 1}>✕</button>
-            </div>
-          ))}
-        </div>
-        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
-          <button onClick={addItem} className="rounded-lg border border-accent/40 px-4 py-2 text-sm font-semibold text-accent-dark hover:bg-accent-soft">+ Adicionar item</button>
-          <p className="font-display text-lg font-black text-ink">Total: {brlFmt(total)}</p>
-        </div>
+        <h2 className="font-display text-xl font-black text-ink">Mão de obra e serviços</h2>
+        <p className="mt-1 text-sm text-ink-soft">Os valores são seus. Adicione quantas linhas precisar.</p>
+        <div className="mt-3">{tabela(maoObra, setMaoObra, true)}</div>
+        <button onClick={() => setMaoObra((arr) => [...arr, { descricao: "", quantidade: 1, unidade: "vb", valorUnitario: 0 }])} className="mt-3 rounded-lg border border-accent/40 px-4 py-2 text-sm font-semibold text-accent-dark hover:bg-accent-soft">+ Adicionar linha</button>
       </section>
+
+      {materiais.length > 0 && (
+        <section className={CARTAO}>
+          <h2 className="font-display text-xl font-black text-ink">Materiais (das calculadoras)</h2>
+          <p className="mt-1 text-sm text-ink-soft">Quantidades vindas da calculadora. Preencha o valor unitário de cada material.</p>
+          <div className="mt-3">{tabela(materiais, setMateriais, false)}</div>
+        </section>
+      )}
 
       <section className={CARTAO}>
         <h2 className="font-display text-xl font-black text-ink">Cliente e condições</h2>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
+          <span className="text-sm text-ink-soft">Total do orçamento</span>
+          <p className="font-display text-lg font-black text-ink">{brlFmt(total)}</p>
+        </div>
         <div className="mt-3 grid gap-3 sm:grid-cols-2">
           <label className="block text-sm font-semibold text-ink">Nome do cliente (opcional)
             <input value={cliente} onChange={(e) => setCliente(e.target.value)} className={`${CAMPO} mt-1`} />

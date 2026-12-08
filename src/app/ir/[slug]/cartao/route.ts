@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from "next/server";
 import sharp from "sharp";
-import { buscarPerfilPublico } from "../../../../lib/perfil-publico/dados";
+import { prisma } from "../../../../lib/db";
+import { buscarPerfilPublico, FILTRO_PERFIL_PUBLICO } from "../../../../lib/perfil-publico/dados";
 import { svgCartaoAnuncio } from "../../../../lib/perfil-publico/anuncio";
+import { registrarEventoNegocio } from "../../../../lib/metricas/eventos";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -22,6 +24,9 @@ export async function GET(_req: NextRequest, { params }: { params: Promise<{ slu
   });
   try {
     const png = await sharp(Buffer.from(svg)).png().toBuffer();
+    // Uso do anúncio (fase 10): registra link_pedreiro_gerado ao baixar o cartão. Telemetria (nunca quebra).
+    const dono = await prisma.professional.findFirst({ where: { ...FILTRO_PERFIL_PUBLICO, slug }, select: { id: true, territorySlug: true } });
+    if (dono) await registrarEventoNegocio({ tipo: "link_pedreiro_gerado", territorySlug: dono.territorySlug, professionalId: dono.id });
     return new NextResponse(new Uint8Array(png), {
       status: 200,
       headers: {

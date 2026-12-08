@@ -5,7 +5,7 @@ import { COOKIE_SESSAO, sessaoAtual } from "../../../lib/perfil-publico/sessao";
 import { perfilPublicoHabilitado, portfolioHabilitado } from "../../../lib/perfil-publico/config";
 import { carregarEdicao } from "../../../lib/perfil-publico/edicao";
 import { urlPerfil } from "../../../lib/perfil-publico/dados";
-import { urlLinkPessoal, urlCartaoAnuncio } from "../../../lib/perfil-publico/anuncio";
+import { urlLinkPessoal, urlCartaoAnuncio, textoAnuncioPronto } from "../../../lib/perfil-publico/anuncio";
 import { ofertaProTexto } from "../../../lib/proposta";
 
 // Página de uso logado, sempre dinâmica e nunca indexada.
@@ -194,11 +194,13 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
           <h2 className="font-display text-xl font-black text-ink">Seu link pessoal</h2>
           <p className="mt-1 text-sm text-ink-soft">Divulgue onde quiser (Status, grupos, bio). Quem pedir orçamento por ele chega direto a você, de graça, e não gasta seus clientes grátis.</p>
           <p className="mt-3 break-all rounded-xl bg-paper p-3 text-ink">{urlLinkPessoal(dados.slug)}</p>
+          <p className="mt-4 text-sm font-semibold text-ink">Texto pronto para copiar e colar (Status, grupos):</p>
+          <pre className="mt-1 whitespace-pre-wrap rounded-xl bg-paper p-3 text-sm text-ink">{textoAnuncioPronto(dados.nome, dados.slug, dados.territorySlug)}</pre>
           <p className="mt-3 text-sm text-ink-soft">
             Imagem para o Status (sem seu telefone):{" "}
             <a className="underline" href={urlCartaoAnuncio(dados.slug)} target="_blank" rel="noopener noreferrer">baixar cartão</a>
           </p>
-          <p className="mt-1 text-sm text-ink-soft">Pelo WhatsApp, envie <strong>MEU LINK</strong> para receber o link e um texto pronto para compartilhar.</p>
+          <p className="mt-1 text-sm text-ink-soft">Pelo WhatsApp, envie <strong>MEU LINK</strong> para receber o link e este texto.</p>
         </section>
       )}
 

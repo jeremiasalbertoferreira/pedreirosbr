@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { buscarPerfilPublico, urlPerfil } from "../../../lib/perfil-publico/dados";
-import { textoConsentimentoNominal } from "../../../lib/public-request";
+import { textoConsentimentoProprio } from "../../../lib/public-request";
 import { PedirOrcamentoNominal } from "../../../components/PedirOrcamentoNominal";
 
 // Link pessoal do pedreiro (fase 10). Página transacional: lida em runtime (flag + publicação valem na
@@ -42,7 +42,7 @@ export default async function LinkPessoalPage({ params }: { params: Promise<{ sl
           <a className="underline" href={urlPerfil(p.slug)}>{urlPerfil(p.slug)}</a>
         </p>
       </div>
-      <PedirOrcamentoNominal slug={p.slug} nome={p.nome} consentText={textoConsentimentoNominal(p.nome)} endpoint="/api/lead/proprio" />
+      <PedirOrcamentoNominal slug={p.slug} nome={p.nome} consentText={textoConsentimentoProprio(p.nome)} endpoint="/api/lead/proprio" />
     </div>
   );
 }
