@@ -82,6 +82,9 @@ model Lead {
   resultado   Json?    // snapshot do cálculo que originou o lead
   distribuido Boolean  @default(false)
   createdAt   DateTime @default(now())
+  // Última mudança do pedido (inclui a transição de estado). Base de prazo da retenção LGPD: mede a partir
+  // do evento (expiração/revogação/entrega), não da criação.
+  updatedAt   DateTime @updatedAt
   verifiedAt DateTime?
   consentAt DateTime?
   consentVersion String?

@@ -97,6 +97,23 @@ export function estadoCobranca(env: Env = process.env): "ativa" | "pausada" | "i
 }
 
 /**
+ * Frase curta e honesta sobre a cobrança para as páginas (fonte única). Uma decisão para todos os textos:
+ * ativa descreve a cobrança real; pausada diz que está temporariamente pausada; implantação diz que está
+ * sendo liberada. Em pausada/implantação nada é cobrado.
+ */
+export function fraseCobrancaCurta(env: Env = process.env): string {
+  const gratis = pedidosGratisLimite(env);
+  switch (estadoCobranca(env)) {
+    case "ativa":
+      return `Os primeiros ${gratis} clientes são grátis; depois, ${textoPrecoPorCliente(env)} por cliente ou a assinatura mensal de ${textoAssinaturaMensal(env)}.`;
+    case "pausada":
+      return `A cobrança está temporariamente pausada: os primeiros ${gratis} clientes são grátis e, por enquanto, nada é cobrado depois deles.`;
+    default:
+      return `A cobrança está em implantação (primeiros ${gratis} clientes grátis, depois por cliente ou assinatura).`;
+  }
+}
+
+/**
  * Oferta antiga de "vaga exclusiva por cidade" (R$ 97/mês, um por cidade). TRAVADA EM FALSE NO CÓDIGO
  * (decisão do dono, 08/12/2026): a variável de ambiente `OFERTA_VAGA_CIDADE_ENABLED` é IGNORADA — a
  * venda de vaga não reativa por deploy. O código legado (convite da fila, assento, cobrança de

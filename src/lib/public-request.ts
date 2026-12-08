@@ -10,8 +10,16 @@ export const CONSENT_VERSION = "2026-09-08";
  * pedidos já criados e é aceita pela API durante o período de transição abaixo (não invalida pedidos antigos).
  */
 export const CONSENT_VERSION_CLIENTE = "2026-12-09";
-/** Versões de consentimento do cliente que a API de lead aceita hoje (v2 nova + legada no período de transição). */
-export const CONSENT_VERSIONS_CLIENTE_ACEITAS = [CONSENT_VERSION_CLIENTE, CONSENT_VERSION] as const;
+/**
+ * Fim do período de transição em que a API ainda aceita a versão legada do consentimento do cliente em
+ * pedidos NOVOS. Depois desta data, só a v2 é aceita na entrada; pedidos já gravados com a versão legada
+ * continuam válidos (não reprocessamos nem invalidamos). Documentado em RESULTADO.md / política.
+ */
+export const CONSENT_LEGADO_ACEITO_ATE = new Date("2027-03-09T00:00:00.000Z");
+/** Versões de consentimento do cliente aceitas em pedidos NOVOS, considerando a data de corte da legada. */
+export function consentVersionsClienteAceitas(agora: Date = new Date()): string[] {
+  return agora < CONSENT_LEGADO_ACEITO_ATE ? [CONSENT_VERSION_CLIENTE, CONSENT_VERSION] : [CONSENT_VERSION_CLIENTE];
+}
 /** Texto único do aceite do cliente (v2). Usado em formulários, confirmação no WhatsApp, termos e política. */
 export const TEXTO_CONSENTIMENTO_CLIENTE =
   "Seu contato vai para UM profissional por vez. O profissional pode pagar uma taxa ao PedreirosBR para " +

@@ -18,7 +18,6 @@ import {
 } from "./proposta";
 import { JANELA_ENTREGA_DIAS, inicioDaJanelaDeEntrega, recontarLeadsTerritorio } from "./pedidos";
 import { podeRepassar } from "./repasse";
-import { registrarNotaFiscal } from "./nfse";
 import {
   cobrancaAutomaticaHabilitada, gerarCobrancaCliente, cancelarCobrancaCliente,
   prepararAssinaturaPedreiro, emitirAssinaturaPedreiro,
@@ -304,6 +303,8 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   if (msgTimestamp && oferta.ofertaEnviadaEm && msgTimestamp * 1000 < oferta.ofertaEnviadaEm.getTime()) return null;
   const primeiroNome = professional.nome.split(" ")[0];
   const cidade = labelCidade(oferta.lead.territorySlug);
+  // Preço que será cobrado = o PERSISTIDO na oferta (o que ele viu), nunca o do ambiente agora.
+  const precoOferta = reaisDeCentavos(oferta.valorCentavos ?? precoPorClienteCentavos());
   // Elegibilidade (B5): pedido pode ter vencido/perdido consentimento, ou o profissional pode ter sido
   // bloqueado/mudado de cidade entre a oferta e o aceite. Não exige recebePedidos (ele está pagando).
   if (!elegivelParaEntrega(professional, oferta.lead, { exigeRecebePedidos: false })) {
@@ -322,11 +323,11 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
       where: { id: oferta.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] }, paymentId: null },
       data: { estado: "AGUARDANDO_PAGAMENTO", cobrancaEstado: "AGUARDANDO_CPF" },
     });
-    return `${primeiroNome}, para emitir a cobrança de ${textoPrecoPorCliente()} deste cliente de ${cidade} (Pix), envie seu CPF ou CNPJ, só os números. Você só recebe o telefone depois do pagamento. Para dispensar, responda NAO QUERO.`;
+    return `${primeiroNome}, para emitir a cobrança de ${precoOferta} deste cliente de ${cidade} (Pix), envie seu CPF ou CNPJ, só os números. Você só recebe o telefone depois do pagamento. Para dispensar, responda NAO QUERO.`;
   }
   const cobranca = await gerarCobrancaCliente(oferta.id);
   if (cobranca.ok && cobranca.link) {
-    return `Fechado, ${primeiroNome}! Para receber o telefone deste cliente de ${cidade} (${textoPrecoPorCliente()}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato por aqui. A cobrança vale por 24 h; sem pagamento, ela é cancelada e o pedido segue para outro profissional. Para dispensar agora, responda NAO QUERO. 🧱`;
+    return `Fechado, ${primeiroNome}! Para receber o telefone deste cliente de ${cidade} (${precoOferta}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato por aqui. A cobrança vale por 24 h; sem pagamento, ela é cancelada e o pedido segue para outro profissional. Para dispensar agora, responda NAO QUERO. 🧱`;
   }
   if (cobranca.motivo === "ainda_tem_gratis") {
     // A cota grátis voltou (ex.: uma entrega grátis falhou): não cobra; o pedido volta à distribuição.
@@ -450,7 +451,7 @@ export async function tratarCpfModeloNovo(professional: Professional, soNumeros:
     }
     const cobranca = await gerarCobrancaCliente(ofertaCpf.id);
     if (cobranca.ok && cobranca.link) {
-      return `CPF recebido, ${primeiroNome}. Para receber o telefone deste cliente de ${cidade} (${textoPrecoPorCliente()}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato. A cobrança vale por 24 h. Para dispensar, responda NAO QUERO.`;
+      return `CPF recebido, ${primeiroNome}. Para receber o telefone deste cliente de ${cidade} (${reaisDeCentavos(ofertaCpf.valorCentavos ?? precoPorClienteCentavos())}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato. A cobrança vale por 24 h. Para dispensar, responda NAO QUERO.`;
     }
     return `Recebido, ${primeiroNome}. Sua solicitação precisa de conferência antes de continuar. Não é necessário repetir; esta mensagem não confirma cobrança nem pagamento.`;
   }
@@ -526,8 +527,6 @@ export async function entregarPagamentoConfirmado(leadDeliveryId: string): Promi
     const city = labelCidade(d.lead.territorySlug);
     const { summary } = resumoDoPedido(d.lead);
     await tx.leadDelivery.update({ where: { id: d.id }, data: { estado: "ENTREGUE", cobrancaEstado: "EMITIDA", entregueEm: new Date() } });
-    // NFS-e (fase 6): registra a nota do pagamento confirmado, sem alterar a entrega. Idempotente (paymentId único).
-    if (d.paymentId) await registrarNotaFiscal(tx, { origem: "PAGAMENTO_AVULSO", paymentId: d.paymentId, valorCentavos: d.valorCentavos ?? precoPorClienteCentavos(), professionalId: d.professionalId });
     // O pedido segue QUEUED até o callback de entrega do telefone marcá-lo DELIVERED (outbox).
     await tx.outboundMessage.createMany({ skipDuplicates: true, data: [{
       key: `lead:${d.id}`, recipient: d.professional.whatsapp, kind: "LEAD",
@@ -545,6 +544,19 @@ export async function registrarPagamentoParaConciliacao(leadDeliveryId: string):
   await prisma.$transaction(async tx => {
     const d = await tx.leadDelivery.findUnique({ where: { id: leadDeliveryId } });
     if (!d || d.estado === "ENTREGUE") return; // já entregue: não mexe
+    await marcarPagamentoParaRevisao(tx, leadDeliveryId);
+  });
+}
+
+/**
+ * Pix já pago cuja entrega do telefone não pôde acontecer (SAIR/expiração entre o pagamento e o envio do
+ * outbox). Encaminha ao mesmo fluxo de conciliação/estorno (cobrancaEstado REVIEW + aviso ao operador e ao
+ * profissional), para não ficar um pagamento sem contato e fora da fila financeira. Idempotente.
+ */
+export async function revisarEntregaPaga(leadDeliveryId: string): Promise<void> {
+  await prisma.$transaction(async tx => {
+    const d = await tx.leadDelivery.findUnique({ where: { id: leadDeliveryId } });
+    if (!d || d.tipo !== "PAGO" || !d.paymentId || d.cobrancaEstado === "REVIEW") return;
     await marcarPagamentoParaRevisao(tx, leadDeliveryId);
   });
 }

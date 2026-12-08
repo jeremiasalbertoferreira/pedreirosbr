@@ -4,7 +4,7 @@ import { segredoIgual } from "../../../../lib/webhook-security";
 import { contarPedidosAguardando, inicioDaJanelaDeEntrega } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, cidadesLiberadasPorVariavel, demandaJanelaDias, demandaMinimaPedidos } from "../../../../lib/demanda";
 import { definirDisjuntor, estadoDisjuntor } from "../../../../lib/disjuntor";
-import { configNfse, nfseAutomaticaHabilitada } from "../../../../lib/nfse";
+import { normalizarWhatsApp } from "../../../../lib/public-request";
 
 /** Diagnóstico somente leitura. Nunca retorna CPF, telefone, conteúdo ou segredos. */
 export async function GET(req: NextRequest) {
@@ -82,9 +82,7 @@ export async function GET(req: NextRequest) {
         payerNoticesEnabled: process.env.ASAAS_NOTIFICACOES_CLIENTE === "true",
         ownerAlertConfigured: !!process.env.OWNER_ALERT_WHATSAPP,
         demandaMinimaPedidos: demandaMinimaPedidos(), demandaJanelaDias: janelaDias,
-        cidadesLiberadasPorVariavel: [...cidadesLiberadasPorVariavel()],
-        // NFS-e (fase 6): a emissão automática só funciona com flag ligada E config fiscal presente.
-        nfseAutomaticaEnabled: nfseAutomaticaHabilitada(), nfseConfigurada: !!configNfse() },
+        cidadesLiberadasPorVariavel: [...cidadesLiberadasPorVariavel()] },
     }, { headers });
   } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
 }
@@ -105,8 +103,17 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false, error: "acao_invalida" }, { status: 400, headers });
   }
   const por = typeof body.operador === "string" && body.operador.trim() ? body.operador.trim() : "operador";
+  const pausar = body.acao === "pausar_cobranca";
   try {
-    const disjuntor = await definirDisjuntor(prisma, body.acao === "pausar_cobranca", por);
+    const disjuntor = await definirDisjuntor(prisma, pausar, por);
+    // Aviso ao operador (quando configurado) de que a cobrança foi pausada/retomada, por quem e quando.
+    const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+    if (operador) {
+      await prisma.outboundMessage.create({ data: {
+        key: `alert:disjuntor:${disjuntor.em}`, recipient: operador, kind: "TEXT",
+        payload: { text: `PedreirosBR — operador: a cobrança foi ${pausar ? "PAUSADA" : "RETOMADA"} por ${disjuntor.por} em ${disjuntor.em}. ${pausar ? "Nenhuma cobrança nova nem oferta paga é emitida enquanto estiver pausada; as já emitidas seguem conciliando." : "A cobrança voltou ao normal."}` },
+      } }).catch(() => {});
+    }
     return NextResponse.json({ ok: true, cobrancaDisjuntor: { ...disjuntor, envForcaPausa: process.env.COBRANCA_DISJUNTOR_PAUSADA === "true" } }, { headers });
   } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
 }

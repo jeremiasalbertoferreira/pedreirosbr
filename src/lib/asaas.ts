@@ -385,6 +385,12 @@ export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<Resu
   try {
     const customerId = d.customerId ?? await obterOuCriarCustomerAsaas({ professionalId: prof.id, nome: prof.nome, whatsapp: prof.whatsapp, cpf: prof.cpf });
     if (!d.customerId) await prisma.leadDelivery.update({ where: { id: leadDeliveryId }, data: { customerId } });
+    // Disjuntor (fase 6): se a cobrança foi pausada entre o gate inicial e agora (ex.: durante a criação do
+    // cliente), NÃO emite o Pix. Libera a reserva (volta a OFERECIDO) e não dispara o POST de pagamento.
+    if (disjuntorPausado()) {
+      await prisma.leadDelivery.updateMany({ where: { id: leadDeliveryId, cobrancaEstado: "CRIANDO", paymentId: null }, data: { estado: "OFERECIDO", cobrancaEstado: null } });
+      return { ok: false, motivo: "cobranca_desabilitada", leadDeliveryId };
+    }
     const payment = await asaasFetch<{ id?: string; invoiceUrl?: string }>("/payments", { method: "POST", body: JSON.stringify({
       customer: customerId, billingType: "PIX", value: valorCentavos / 100,
       dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
@@ -513,6 +519,12 @@ export async function emitirAssinaturaPedreiro(opts: { professionalId: string; c
       `/subscriptions?customer=${encodeURIComponent(customerId)}`, { method: "GET" },
     );
     if (!Array.isArray(previous.data) || previous.hasMore || previous.data.length) throw new Error("assinatura_legada_requer_reconciliacao");
+    // Disjuntor (fase 6): pausa entre o gate inicial e agora não deixa emitir recorrência nova. Volta a
+    // intenção para AGUARDANDO_CONFIRMACAO (sem assinatura criada) e não dispara o POST.
+    if (disjuntorPausado()) {
+      await prisma.billingSubscription.updateMany({ where: { ...where, state: "EMITINDO", subscriptionId: null }, data: { state: "AGUARDANDO_CONFIRMACAO" } });
+      return { ok: false, motivo: "cobranca_desabilitada" };
+    }
     const subscription = await asaasFetch<{ id?: string }>("/subscriptions", { method: "POST", body: JSON.stringify({
       customer: customerId, billingType: "UNDEFINED", value: valorMensal,
       nextDueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10), cycle: "MONTHLY",

@@ -10,7 +10,6 @@ import { expirarOfertasPagas, expirarEntregasVencidas } from "../../../../lib/mo
 import { limparAguardandoExpiradas } from "../../../../lib/perfil-publico/fotos";
 import { carregarDisjuntor } from "../../../../lib/disjuntor";
 import { rodarRetencaoLgpdSeDevido } from "../../../../lib/retencao";
-import { emitirNotasPendentes } from "../../../../lib/nfse";
 
 /** Limite de segurança de pedidos distribuídos por execução do worker. */
 function maxDistribuicaoPorExecucao(): number {
@@ -62,8 +61,12 @@ export async function POST(req: NextRequest) {
     await prisma.eventoTrafego.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 395 * 86400000) } } });
     // Retenção LGPD (fase 6): no máximo 1x/dia, anonimiza o telefone/descrição de pedidos sem finalidade.
     await rodarRetencaoLgpdSeDevido(prisma);
-    // NFS-e (fase 6): emite as notas pendentes só com NFSE_AUTOMATICA=true e config fiscal presente (senão no-op).
-    await emitirNotasPendentes(prisma);
+    // Mensagens já enviadas/entregues podem carregar o telefone do cliente (payload/recipient): apaga as
+    // terminais antigas para a cópia não sobreviver indefinidamente. Ativas (PENDING/SENDING) ficam; REVIEW
+    // fica por mais tempo (precisa de conferência) e depois também sai.
+    const diasMsg = 30 * 86400000;
+    await prisma.outboundMessage.deleteMany({ where: { state: { in: ["SENT", "DELIVERED"] }, updatedAt: { lt: new Date(Date.now() - diasMsg) } } });
+    await prisma.outboundMessage.deleteMany({ where: { state: { in: ["REVIEW", "FAILED"] }, updatedAt: { lt: new Date(Date.now() - 3 * diasMsg) } } });
     // Sinal de vida: /api/health e o diagnóstico mostram quando o worker rodou pela última vez.
     const agora = new Date().toISOString();
     await prisma.systemState.upsert({ where: { key: "jobs:lastRunAt" }, create: { key: "jobs:lastRunAt", value: agora }, update: { value: agora } });

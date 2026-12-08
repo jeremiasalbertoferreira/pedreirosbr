@@ -5,7 +5,7 @@ import { UFS } from "../../lib/data/ufs";
 import { CIDADES } from "../../lib/data/cidades";
 import { Calculadora } from "../../components/Calculadora";
 import { lerConfigMonetizacao } from "../../lib/monetizacao/config";
-import { modeloPorClienteAtivo, pedidosGratisLimite, textoPrecoPorCliente, textoAssinaturaMensal } from "../../lib/proposta";
+import { fraseCobrancaCurta } from "../../lib/proposta";
 
 const oficio = getOficioAtivo();
 
@@ -27,11 +27,7 @@ export const metadata: Metadata = {
 export default function QuantoCobrarPage() {
   const servicos = oficio.servicos;
   const { afiliados } = lerConfigMonetizacao();
-  const cobrancaAtiva = modeloPorClienteAtivo();
-  const gratis = pedidosGratisLimite();
-  const textoCobranca = cobrancaAtiva
-    ? `Os primeiros ${gratis} clientes são grátis; depois, ${textoPrecoPorCliente()} por cliente ou a assinatura de ${textoAssinaturaMensal()}/mês.`
-    : `A cobrança está em implantação (primeiros ${gratis} clientes grátis, depois por cliente ou assinatura).`;
+  const textoCobranca = fraseCobrancaCurta();
 
   return (
     <div className="space-y-8 py-8 sm:py-10">

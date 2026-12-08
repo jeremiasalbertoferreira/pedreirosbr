@@ -91,6 +91,9 @@ export async function POST(req: NextRequest) {
           create: { paymentId: eventObjectId, professionalId: billing.professionalId, dueDate, state, lastEventCreated: body.dateCreated },
           update: { state, lastEventCreated: body.dateCreated },
         });
+        // NFS-e (fase 6): registra a pendência de TODA fatura paga, idempotente (paymentId único), antes
+        // dos early-returns de ciclo — mesmo um ciclo antigo pago precisa de nota. Não altera a entrega.
+        if (paid) await registrarNotaFiscal(tx, { origem: "MENSALIDADE", paymentId: eventObjectId, valorCentavos: billing.valorCentavos ?? assinaturaValorCentavos(), professionalId: billing.professionalId });
         // Compare ciclos pelo vencimento, não pelo horário de chegada/confirmação.
         if (billing.latestPaymentDueDate && dueDate < billing.latestPaymentDueDate) return;
         if (billing.latestPaymentDueDate === dueDate && billing.latestPaymentId && billing.latestPaymentId !== object.id) throw new Error("duas_faturas_mesmo_ciclo");
@@ -117,8 +120,6 @@ export async function POST(req: NextRequest) {
         // PARAR PEDIDOS continua pausado). No modelo novo quem assina já estava recebendo (esgotou os
         // grátis), então a assinatura não precisa reativar nada.
       } });
-      // NFS-e (fase 6): registra a nota da mensalidade paga, sem alterar nada do fluxo. Idempotente (paymentId único).
-      if (paid && !cancelled) await registrarNotaFiscal(tx, { origem: "MENSALIDADE", paymentId: eventObjectId, valorCentavos: billing.valorCentavos ?? assinaturaValorCentavos(), professionalId: billing.professionalId });
       if (cancelled) await tx.territorySeat.deleteMany({ where: { professionalId: billing.professionalId, territorySlug: billing.territorySlug } });
       await tx.territoryEvent.create({ data: {
         territorySlug: billing.territorySlug, tipo: "profissional",
@@ -161,6 +162,7 @@ async function processarCobrancaAvulsa(body: Event) {
   if (!pay || typeof pay.id !== "string" || typeof pay.customer !== "string") {
     return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
   }
+  const payId = pay.id;
   const ref = typeof pay.externalReference === "string" ? pay.externalReference : null;
   // Correlaciona com uma cobrança NOSSA pelo paymentId gravado ou pelo externalReference (id da entrega).
   const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });
@@ -177,9 +179,14 @@ async function processarCobrancaAvulsa(body: Event) {
   try {
     // Pagamento correlacionado mas sem vínculo exato (ex.: cobrança em REVIEW, paymentId não persistido,
     // valor/cliente divergente): NÃO entrega o telefone; registra em revisão e avisa o operador.
-    await processarUmaVez("asaas", body.id, () => vinculoExato
-      ? entregarPagamentoConfirmado(entrega.id)
-      : registrarPagamentoParaConciliacao(entrega.id));
+    await processarUmaVez("asaas", body.id, async () => {
+      // NFS-e (fase 6): com vínculo exato o dinheiro entrou de fato — registra a pendência da nota mesmo que
+      // a entrega vá a revisão (pedido vencido/revogado). Idempotente por paymentId. Não altera a entrega.
+      if (vinculoExato && entrega.valorCentavos != null) {
+        await registrarNotaFiscal(prisma, { origem: "PAGAMENTO_AVULSO", paymentId: payId, valorCentavos: entrega.valorCentavos, professionalId: entrega.professionalId });
+      }
+      return vinculoExato ? entregarPagamentoConfirmado(entrega.id) : registrarPagamentoParaConciliacao(entrega.id);
+    });
   } catch {
     console.error("[webhook/asaas] cobrança avulsa pendente; retry permitido");
     return NextResponse.json({ ok: false }, { status: 503 });

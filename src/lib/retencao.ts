@@ -1,25 +1,31 @@
 /**
- * Retenção de dados do cliente (fase 6, LGPD). Rotina diária no worker que APAGA o telefone e a descrição
- * livre de pedidos que já não têm finalidade, mantendo o mínimo exigível.
+ * Retenção de dados do cliente (fase 6, LGPD). Rotina diária no worker que ANONIMIZA o telefone e a
+ * descrição livre de pedidos sem finalidade, mantendo o mínimo exigível.
  *
  * Decisão (documentada em docs/OPERACAO.md e na política de privacidade):
  *  - NUNCA apagamos a linha do pedido; sempre ANONIMIZAMOS. Assim um pedido com vínculo financeiro
  *    (LeadDelivery, FK ON DELETE RESTRICT) nunca precisa ser removido, e um pedido sem vínculo recebe o
  *    mesmo tratamento — uniforme e simples.
- *  - Anonimizar = trocar o telefone por um marcador NÃO telefônico, zerar a descrição livre e marcar
- *    `dadosApagadosEm`. O marcador é um pseudônimo ESTÁVEL do número (anon-<hash>), para que a contagem de
- *    demanda por pessoa distinta (distinct whatsapp) não quebre: o mesmo número vira sempre o mesmo
- *    pseudônimo. A trava de repasse (src/lib/repasse.ts) trata qualquer marcador como telefone apagado e
- *    nunca repassa um lead anonimizado. O registro financeiro mínimo (LeadDelivery/BillingPayment) fica.
+ *  - Anonimizar = trocar o telefone por um pseudônimo NÃO telefônico, zerar a descrição livre e marcar
+ *    `dadosApagadosEm`. O pseudônimo é um HMAC do número com uma chave secreta (env
+ *    `RETENCAO_PSEUDONIMO_SEGREDO`, ou um sal aleatório guardado no SystemState) — determinístico (o mesmo
+ *    número vira sempre o mesmo pseudônimo, preservando a contagem por pessoa distinta) e resistente a
+ *    força bruta sem a chave. A trava de repasse (src/lib/repasse.ts) trata qualquer pseudônimo como
+ *    telefone apagado e nunca repassa um lead anonimizado.
+ *  - Também apagamos as CÓPIAS do telefone nas mensagens (outbox) ligadas ao pedido. O worker ainda faz
+ *    uma limpeza geral das mensagens terminais antigas (ver /api/internal/jobs). O registro financeiro
+ *    mínimo (LeadDelivery/BillingPayment/NotaFiscal) fica, sem telefone.
  *
- * Prazos (a partir de createdAt, único carimbo de tempo do Lead; env com padrão seguro):
- *  - EXPIRED, REVOKED, NOT_REQUESTED ou sem autorização de repasse (consentAt nulo): após RETENCAO_LGPD_DIAS (30).
+ * Prazos medidos a partir de `updatedAt` (a última transição do pedido — expiração/revogação/entrega),
+ * não de `createdAt`; env com padrão seguro:
+ *  - EXPIRED, REVOKED, NOT_REQUESTED, DUPLICATE, REVIEW ou sem autorização (consentAt nulo): após
+ *    RETENCAO_LGPD_DIAS (30) da transição.
  *  - Entregue (deliveryState DELIVERED): mantém o telefone RETENCAO_LGPD_ENTREGUE_DIAS (90) após a entrega
- *    (a partir de entregueEm) e depois também é anonimizado — o profissional já recebeu o contato.
+ *    (entregueEm da LeadDelivery; sem ela — entregas legadas — a partir de updatedAt) e depois anonimiza.
  *
  * Telefones de PROFISSIONAIS não entram nesta rotina.
  */
-import { createHash } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { PREFIXO_TELEFONE_APAGADO, telefoneApagado } from "./repasse";
 
@@ -27,6 +33,12 @@ type Db = PrismaClient | Prisma.TransactionClient;
 type Env = Record<string, string | undefined>;
 
 export const RETENCAO_KEY = "retencao:lastRunAt";
+export const RETENCAO_SALT_KEY = "retencao:salt";
+// Sentinela "antiga" para a primeira criação da marca (qualquer corte é maior que ela).
+const SENTINELA = "1970-01-01T00:00:00.000Z";
+
+/** Estados terminais sem repasse em que o telefone não tem mais finalidade (medidos a partir de updatedAt). */
+const ESTADOS_SEM_FINALIDADE = ["EXPIRED", "REVOKED", "NOT_REQUESTED", "DUPLICATE", "REVIEW"];
 
 function inteiro(valor: string | undefined, padrao: number): number {
   if (valor === undefined || valor.trim() === "") return padrao;
@@ -40,17 +52,35 @@ export function retencaoEntregueDias(env: Env = process.env): number {
   return inteiro(env.RETENCAO_LGPD_ENTREGUE_DIAS, 90);
 }
 
-/** Pseudônimo não telefônico e estável do número (preserva a contagem por pessoa distinta). Não reversível. */
-function pseudonimo(whatsapp: string): string {
-  return PREFIXO_TELEFONE_APAGADO + createHash("sha256").update(whatsapp).digest("hex").slice(0, 16);
+/** Chave do pseudônimo: o segredo do env, ou um sal aleatório estável guardado no SystemState. */
+async function segredoPseudonimo(db: Db): Promise<string> {
+  const env = (process.env.RETENCAO_PSEUDONIMO_SEGREDO ?? "").trim();
+  if (env) return env;
+  await db.systemState.createMany({ data: [{ key: RETENCAO_SALT_KEY, value: randomBytes(32).toString("hex") }], skipDuplicates: true });
+  const row = await db.systemState.findUnique({ where: { key: RETENCAO_SALT_KEY } });
+  return row?.value ?? "pedreirosbr-retencao";
 }
 
-/** Anonimiza um lead (idempotente: pula telefone já apagado). */
-async function anonimizar(db: Db, lead: { id: string; whatsapp: string }): Promise<boolean> {
+/** Pseudônimo não telefônico, estável e com chave (preserva contagem por pessoa; resiste a força bruta). */
+function pseudonimo(segredo: string, whatsapp: string): string {
+  return PREFIXO_TELEFONE_APAGADO + createHmac("sha256", segredo).update(whatsapp).digest("hex").slice(0, 16);
+}
+
+/** Candidatos de destinatário das mensagens voltadas ao cliente (nacional e internacional). */
+function recipientsDoCliente(whatsapp: string): string[] {
+  return whatsapp.startsWith("55") ? [whatsapp] : [whatsapp, `55${whatsapp}`];
+}
+
+/** Anonimiza um lead e apaga as cópias do telefone nas mensagens (idempotente: pula telefone já apagado). */
+async function anonimizar(db: Db, segredo: string, lead: { id: string; whatsapp: string }): Promise<boolean> {
   if (telefoneApagado(lead.whatsapp)) return false;
   await db.lead.update({ where: { id: lead.id }, data: {
-    whatsapp: pseudonimo(lead.whatsapp), descricao: null, dadosApagadosEm: new Date(),
+    whatsapp: pseudonimo(segredo, lead.whatsapp), descricao: null, dadosApagadosEm: new Date(),
   } });
+  // Cópias do telefone do cliente nas mensagens deste pedido: a entrega ao profissional (payload.phone/leadId)
+  // e as confirmações/avisos enviados ao próprio cliente (recipient = telefone do cliente).
+  await db.outboundMessage.deleteMany({ where: { kind: "LEAD", payload: { path: ["leadId"], equals: lead.id } } });
+  await db.outboundMessage.deleteMany({ where: { recipient: { in: recipientsDoCliente(lead.whatsapp) } } });
   return true;
 }
 
@@ -61,50 +91,60 @@ async function anonimizar(db: Db, lead: { id: string; whatsapp: string }): Promi
 export async function rodarRetencaoLgpd(db: Db, agora: Date = new Date(), max = 1000): Promise<number> {
   const corte30 = new Date(agora.getTime() - retencaoDias() * 86400000);
   const corte90 = new Date(agora.getTime() - retencaoEntregueDias() * 86400000);
-  // Pedidos sem finalidade há mais de 30 dias (nunca autorizados, expirados ou revogados).
-  const semEntrega = await db.lead.findMany({
+  const segredo = await segredoPseudonimo(db);
+  // Sem finalidade há mais de 30 dias da transição (expirados/revogados/não solicitados/duplicados/revisão
+  // ou sem autorização de repasse). Mede por updatedAt (a última transição), não por createdAt.
+  const semFinalidade = await db.lead.findMany({
     where: {
       dadosApagadosEm: null,
       OR: [
-        { deliveryState: { in: ["EXPIRED", "REVOKED", "NOT_REQUESTED"] }, createdAt: { lt: corte30 } },
-        { consentAt: null, createdAt: { lt: corte30 } },
+        { deliveryState: { in: ESTADOS_SEM_FINALIDADE }, updatedAt: { lt: corte30 } },
+        { consentAt: null, deliveryState: { notIn: ["WAITING_PROFESSIONAL", "QUEUED"] }, updatedAt: { lt: corte30 } },
       ],
     },
     take: max, select: { id: true, whatsapp: true },
   });
-  // Entregues: telefone mantido 90 dias após a entrega, depois anonimizado.
+  // Entregues: telefone mantido 90 dias após a entrega. Com LeadDelivery ENTREGUE usa entregueEm; sem ela
+  // (entregas legadas), usa updatedAt como melhor aproximação da data de entrega.
   const entregues = await db.lead.findMany({
     where: {
       dadosApagadosEm: null, deliveryState: "DELIVERED",
-      entregas: { some: { estado: "ENTREGUE", entregueEm: { lt: corte90 } } },
+      OR: [
+        { entregas: { some: { estado: "ENTREGUE", entregueEm: { lt: corte90 } } } },
+        { entregas: { none: { estado: "ENTREGUE" } }, updatedAt: { lt: corte90 } },
+      ],
     },
     take: max, select: { id: true, whatsapp: true },
   });
   let anonimizados = 0;
   const vistos = new Set<string>();
-  for (const lead of [...semEntrega, ...entregues]) {
+  for (const lead of [...semFinalidade, ...entregues]) {
     if (vistos.has(lead.id)) continue;
     vistos.add(lead.id);
-    if (await anonimizar(db, lead)) anonimizados++;
+    if (await anonimizar(db, segredo, lead)) anonimizados++;
   }
   return anonimizados;
 }
 
 /**
- * Roda a retenção no máximo UMA vez por dia. Marca `retencao:lastRunAt` no SystemState de forma atômica
- * (só reclama a execução se a última foi há mais de 24 h), para dois workers concorrentes não rodarem juntos.
+ * Roda a retenção no máximo UMA vez por dia, com reserva ATÔMICA (um único UPDATE condicional serializa
+ * dois workers concorrentes). Em caso de falha parcial, devolve a marca para o passado, para o próximo tick
+ * retomar no mesmo dia em vez de adiar 24 h.
  */
 export async function rodarRetencaoLgpdSeDevido(db: PrismaClient, agora: Date = new Date()): Promise<{ rodou: boolean; anonimizados: number }> {
   const corte = new Date(agora.getTime() - 86400000).toISOString();
   const agoraIso = agora.toISOString();
-  const reclamou = await db.$transaction(async (tx) => {
-    const existente = await tx.systemState.findUnique({ where: { key: RETENCAO_KEY } });
-    if (!existente) { await tx.systemState.create({ data: { key: RETENCAO_KEY, value: agoraIso } }); return true; }
-    // Comparação lexicográfica de ISO 8601 UTC = ordem cronológica.
-    if (existente.value < corte) { await tx.systemState.update({ where: { key: RETENCAO_KEY }, data: { value: agoraIso } }); return true; }
-    return false;
-  });
-  if (!reclamou) return { rodou: false, anonimizados: 0 };
-  const anonimizados = await rodarRetencaoLgpd(db, agora);
-  return { rodou: true, anonimizados };
+  // Garante a existência da marca (primeira vez) sem corrida.
+  await db.systemState.createMany({ data: [{ key: RETENCAO_KEY, value: SENTINELA }], skipDuplicates: true });
+  // Reserva atômica: só reclama se a última execução foi há mais de 24 h (comparação lexicográfica de ISO UTC).
+  const reserva = await db.systemState.updateMany({ where: { key: RETENCAO_KEY, value: { lt: corte } }, data: { value: agoraIso } });
+  if (!reserva.count) return { rodou: false, anonimizados: 0 };
+  try {
+    const anonimizados = await rodarRetencaoLgpd(db, agora);
+    return { rodou: true, anonimizados };
+  } catch (e) {
+    // Falha parcial: devolve a marca ao passado para o próximo tick retomar hoje (não adia por um dia).
+    await db.systemState.updateMany({ where: { key: RETENCAO_KEY, value: agoraIso }, data: { value: SENTINELA } }).catch(() => {});
+    throw e;
+  }
 }

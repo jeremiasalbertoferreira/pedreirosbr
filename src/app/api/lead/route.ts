@@ -3,7 +3,7 @@ import { prisma } from "../../../lib/db";
 import { getCidade } from "../../../lib/data/cidades";
 import { UFS } from "../../../lib/data/ufs";
 import { getOficioAtivo } from "../../../oficios";
-import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, CONSENT_VERSIONS_CLIENTE_ACEITAS } from "../../../lib/public-request";
+import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, consentVersionsClienteAceitas } from "../../../lib/public-request";
 import { criarVerificacao } from "../../../lib/verification";
 import { calcularServico, materiaisDoResultado, resumoDoResultado, valoresDoPedido } from "../../../lib/calc/servico";
 
@@ -14,9 +14,9 @@ export async function POST(req: NextRequest) {
     const city = typeof body.territorySlug === "string" ? getCidade(body.territorySlug) : undefined;
     const uf = UFS.find(u => u.uf === body.uf);
     const service = getOficioAtivo().servicos.find(s => s.slug === body.servico);
-    // Aceita a v2 (nova) e a versão legada durante o período de transição (não invalida pedidos já criados).
+    // Aceita a v2 (nova) e a versão legada só dentro do período de transição (não invalida pedidos já criados).
     const versaoAceita = typeof body.consentVersion === "string" &&
-      (CONSENT_VERSIONS_CLIENTE_ACEITAS as readonly string[]).includes(body.consentVersion);
+      consentVersionsClienteAceitas().includes(body.consentVersion);
     if (!whatsapp || !uf || !service || (!city && body.territorySlug !== `uf-${uf.uf.toLowerCase()}`) ||
         (city && city.uf !== uf.uf) || (body.quoteConsent === true && !city) || !versaoAceita) {
       return NextResponse.json({ ok: false, error: "Confira o telefone e a região. Para pedir orçamento, selecione uma cidade." }, { status: 400 });
