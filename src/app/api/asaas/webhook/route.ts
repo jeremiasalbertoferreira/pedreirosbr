@@ -106,8 +106,10 @@ export async function POST(req: NextRequest) {
       } });
       await tx.professional.update({ where: { id: billing.professionalId }, data: {
         status: cancelled ? "cancelado" : paid ? "assinante" : overdue ? "inadimplente" : "interessado",
-        // Primeira ativação como assinante liga o recebimento; uma pausa posterior (PARAR PEDIDOS) é preservada.
-        ...(paid && professional.status !== "assinante" ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
+        // Só a PRIMEIRA ativação (de um estado não contratado) liga o recebimento. Renovação após atraso
+        // (inadimplente→assinante) ou pagamento de quem já é assinante NÃO mexe na preferência: uma pausa
+        // por PARAR PEDIDOS é preservada através da inadimplência.
+        ...(paid && !["assinante", "inadimplente"].includes(professional.status) ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
       } });
       if (cancelled) await tx.territorySeat.deleteMany({ where: { professionalId: billing.professionalId, territorySlug: billing.territorySlug } });
       await tx.territoryEvent.create({ data: {

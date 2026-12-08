@@ -312,6 +312,22 @@ test('atraso pausa pedidos, preserva cidade e pagamento do ciclo correto reativa
   assert.equal((await prisma.professional.findFirst()).status,'assinante');
   assert.equal((await prisma.billingSubscription.findFirst()).overdueSince,null);
 });
+test('PARAR PEDIDOS sobrevive a atraso e pagamento: o pagamento não reativa o recebimento', async () => {
+  await gerarCobrancaTerritorio(billingOptions);
+  await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'p1'));
+  // Primeira ativação (status era 'contatado'): o recebimento liga.
+  assert.equal((await pro()).recebePedidos, true);
+  // Profissional pausa com PARAR PEDIDOS (assinatura intacta).
+  await meta.POST(request(payload('parar-pedidos', 'PARAR PEDIDOS')));
+  assert.equal((await pro()).recebePedidos, false);
+  // Atraso e nova mensalidade: renovação (inadimplente→assinante) NÃO reativa a preferência pausada.
+  const october = { id: 'pay_october', subscription: 'sub_test', customer: 'cus_test', dueDate: '2026-10-08' };
+  await asaas.POST(asaasRequest('PAYMENT_OVERDUE', 'ov', '2026-10-09 12:00:00', { payment: october }));
+  assert.equal((await pro()).status, 'inadimplente');
+  await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'oct-paid', '2026-10-12 12:00:00', { payment: october }));
+  assert.equal((await pro()).status, 'assinante');
+  assert.equal((await pro()).recebePedidos, false);
+});
 test('aviso de atraso atrasado não desfaz fatura paga e estorno é terminal por fatura', async () => {
   await gerarCobrancaTerritorio(billingOptions);
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED','paid-for-late-overdue'));

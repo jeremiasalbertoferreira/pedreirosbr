@@ -45,7 +45,10 @@ export function assinaturaValorCentavos(env: Env = process.env): number {
   const legado = env.ASAAS_VALOR_ASSINATURA;
   if (legado !== undefined && legado.trim() !== "") {
     const reais = Number(legado);
-    if (Number.isFinite(reais) && reais > 0 && reais <= 1000000) return Math.round(reais * 100);
+    // Valida DEPOIS de converter para centavos: um valor que arredonda para menos de 1 centavo
+    // (ex.: "0.001") cai no padrão, em vez de virar zero.
+    const centavos = Math.round(reais * 100);
+    if (Number.isFinite(reais) && reais <= 1000000 && centavos >= 1) return centavos;
   }
   return 9700;
 }

@@ -156,10 +156,14 @@ test('janelaAberta: fechada sem registro, aberta dentro de 24h com margem', asyn
   assert.equal(await janelaAberta(prisma, '5511999999999', new Date(agora.getTime() + 25 * 3600000)), false);
 });
 test('o webhook registra a entrada do número na janela de 24h, sem conteúdo', async () => {
-  await meta.POST(request(payload('wa-janela', 'oi')));
+  const ts = Math.floor(Date.now() / 1000) - 60;
+  const corpo = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'test-phone' }, messages: [{ id: 'wa-janela', from: '5511900000001', type: 'text', text: { body: 'oi' }, timestamp: String(ts) }],
+  } }] }] };
+  await meta.POST(request(corpo));
   const contato = await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } });
   assert.ok(contato);
-  assert.ok(contato.ultimaEntradaEm instanceof Date);
+  assert.deepEqual(contato.ultimaEntradaEm, new Date(ts * 1000));
   // Guardamos só número e instante: nada do conteúdo.
   assert.equal(JSON.stringify(contato).includes('oi'), false);
 });
@@ -227,22 +231,47 @@ test('RECEBER PEDIDOS e PARAR PEDIDOS são idempotentes e com resposta clara', a
 });
 test('cadastro só liga recebePedidos quando o opt-in é marcado; nenhum caminho fala em vaga', async () => {
   const { criarVerificacao, confirmarWhatsApp } = require('../src/lib/verification.ts');
-  // Opt-in NÃO marcado: perfil criado, mas sem receber contatos.
-  const url = await criarVerificacao('PROFESSIONAL', '11900000001', { nome: 'João Silva', territorySlug: 'sao-paulo-sp', recebePedidos: false });
+  // Link novo (com a versão aceita no payload), opt-in NÃO marcado: perfil criado, sem receber contatos.
+  const url = await criarVerificacao('PROFESSIONAL', '11900000001', { nome: 'João Silva', territorySlug: 'sao-paulo-sp', recebePedidos: false, consentVersion: '2026-12-08' });
   const comando = new URL(url).searchParams.get('text');
   await confirmarWhatsApp('5511900000001', comando);
   let p = await prisma.professional.findUnique({ where: { whatsapp: '11900000001' } });
   assert.equal(p.recebePedidos, false);
-  // A versão aceita no cadastro é gravada (não divergir da que foi aceita).
+  // Grava a versão aceita (a do payload), não divergindo.
   assert.equal(p.consentVersion, '2026-12-08');
   // Opt-in marcado para outro número: liga recebePedidos.
-  const url2 = await criarVerificacao('PROFESSIONAL', '11900000002', { nome: 'Maria Souza', territorySlug: 'sao-paulo-sp', recebePedidos: true });
+  const url2 = await criarVerificacao('PROFESSIONAL', '11900000002', { nome: 'Maria Souza', territorySlug: 'sao-paulo-sp', recebePedidos: true, consentVersion: '2026-12-08' });
   const comando2 = new URL(url2).searchParams.get('text');
   await confirmarWhatsApp('5511900000002', comando2);
   const p2 = await prisma.professional.findUnique({ where: { whatsapp: '11900000002' } });
   assert.equal(p2.recebePedidos, true);
   assert.ok(p2.recebePedidosEm);
   assert.doesNotMatch(textos().join('\n'), /vaga|exclusiv/i);
+});
+test('link legado SEM consentVersion no payload grava a versão anterior, não a nova', async () => {
+  const { criarVerificacao, confirmarWhatsApp } = require('../src/lib/verification.ts');
+  // Simula um link emitido antes do deploy: o payload não traz consentVersion.
+  const url = await criarVerificacao('PROFESSIONAL', '11900000001', { nome: 'João Silva', territorySlug: 'sao-paulo-sp', recebePedidos: false });
+  await confirmarWhatsApp('5511900000001', new URL(url).searchParams.get('text'));
+  const p = await prisma.professional.findUnique({ where: { whatsapp: '11900000001' } });
+  // O profissional viu os termos ANTERIORES: registra 2026-09-08, nunca a versão nova.
+  assert.equal(p.consentVersion, '2026-09-08');
+});
+test('proposta: fallback ASAAS_VALOR_ASSINATURA que arredonda para < 1 centavo cai no padrão', () => {
+  assert.equal(proposta.assinaturaValorCentavos({ ASAAS_VALOR_ASSINATURA: '0.001' }), 9700);
+  assert.equal(proposta.assinaturaValorCentavos({ ASAAS_VALOR_ASSINATURA: '0' }), 9700);
+  assert.equal(proposta.assinaturaValorCentavos({ ASAAS_VALOR_ASSINATURA: '0.01' }), 1); // 1 centavo é válido
+});
+test('elegibilidade: titular pausado não é anunciado como apto ao cliente nem recebe entrega', async () => {
+  const { cidadeTemAssinanteAtivo } = require('../src/lib/pedidos.ts');
+  await criarAssinanteComAssento(false); // assinante com recebePedidos=false (pausado/legado)
+  assert.equal(await cidadeTemAssinanteAtivo(prisma, 'sao-paulo-sp'), false);
+  const lead = await pedidoAguardando({ whatsapp: '11955550009' });
+  const d = await distribuirLead({ leadId: lead.id });
+  assert.equal(d.motivo, 'recebimento_pausado');
+  // Com o recebimento ligado, passa a ser apto e a entrega acontece.
+  await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: true, recebePedidosEm: new Date() } });
+  assert.equal(await cidadeTemAssinanteAtivo(prisma, 'sao-paulo-sp'), true);
 });
 
 // ---- Trava no ponto de ENVIO: convite pendente não sai com a oferta desligada ----
@@ -263,9 +292,10 @@ test('PARAR PEDIDOS: distribuição e outbox respeitam recebePedidos; assinatura
   assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'QUEUED');
   // Pausa: PARAR PEDIDOS → recebePedidos=false (assinatura/assento intactos).
   await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: false, recebePedidosEm: null } });
-  // O LEAD já enfileirado não é enviado: vai para REVIEW.
+  // O LEAD enfileirado cujo envio não começou volta à fila (retomável/expirável) e o job é removido.
   await processarOutbox();
-  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `lead:${lead1.id}` } })).state, 'REVIEW');
+  assert.equal(await prisma.outboundMessage.findUnique({ where: { key: `lead:${lead1.id}` } }), null);
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'WAITING_PROFESSIONAL');
   assert.equal(calls.filter(c => c.body?.template?.name === 'novo_lead').length, 0);
   // Novo pedido não é distribuído enquanto pausado; continua aguardando.
   const lead2 = await pedidoAguardando({ whatsapp: '11955550002' });
@@ -304,7 +334,7 @@ test('aviso ao operador não é enviado para pedido fora do prazo ou EXPIRED', a
   delete process.env.OWNER_ALERT_WHATSAPP;
 });
 
-// ---- Janela 24h: só avança, reenvio/lote fora de ordem e mensagem sem texto ----
+// ---- Janela 24h: só avança; registra qualquer tipo de mensagem; sem timestamp não atualiza ----
 test('registrarEntrada só avança o instante (reenvio/lote fora de ordem não regride)', async () => {
   const t1 = new Date('2026-12-08T12:00:00Z');
   const t0 = new Date('2026-12-08T10:00:00Z');
@@ -312,22 +342,30 @@ test('registrarEntrada só avança o instante (reenvio/lote fora de ordem não r
   await registrarEntrada(prisma, '5511900000001', t0); // mais antigo: não regride
   assert.deepEqual((await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } })).ultimaEntradaEm, t1);
 });
-test('webhook: reenvio não reabre a janela e mensagem sem texto não registra entrada', async () => {
+test('webhook: reenvio não reabre a janela e mensagem SEM TEXTO (imagem) também registra entrada', async () => {
   const ts = Math.floor(Date.now() / 1000) - 3600; // 1h atrás
   const comTs = (id) => ({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
     metadata: { phone_number_id: 'test-phone' }, messages: [{ id, from: '5511900000001', type: 'text', text: { body: 'oi' }, timestamp: String(ts) }],
   } }] }] });
   await meta.POST(request(comTs('m1')));
   const primeiro = (await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } })).ultimaEntradaEm;
+  assert.deepEqual(primeiro, new Date(ts * 1000));
   // Reenvio com id novo mas timestamp igual/antigo não avança.
   await meta.POST(request(comTs('m2')));
   assert.deepEqual((await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } })).ultimaEntradaEm, primeiro);
-  // Mensagem sem texto (imagem) não registra entrada para outro número.
-  const semTexto = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
-    metadata: { phone_number_id: 'test-phone' }, messages: [{ id: 'img1', from: '5511922223333', type: 'image', image: {} }],
+  // Mensagem sem texto (imagem) COM timestamp registra a entrada (qualquer tipo conta para a janela).
+  const tsImg = Math.floor(Date.now() / 1000) - 1800;
+  const imagem = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'test-phone' }, messages: [{ id: 'img1', from: '5511922223333', type: 'image', image: {}, timestamp: String(tsImg) }],
   } }] }] };
-  await meta.POST(request(semTexto));
-  assert.equal(await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511922223333' } }), null);
+  await meta.POST(request(imagem));
+  assert.deepEqual((await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511922223333' } })).ultimaEntradaEm, new Date(tsImg * 1000));
+  // Mensagem SEM timestamp válido não atualiza (não usamos o relógio de processamento).
+  const semTs = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'test-phone' }, messages: [{ id: 'audio1', from: '5511933334444', type: 'audio', audio: {} }],
+  } }] }] };
+  await meta.POST(request(semTs));
+  assert.equal(await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511933334444' } }), null);
 });
 
 // ---- Preço centralizado: valorAssinatura (cobrança legada) = assinaturaValorCentavos ----

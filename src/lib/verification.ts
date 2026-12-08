@@ -1,7 +1,7 @@
 import { randomBytes, createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
-import { CONSENT_VERSION_PROFISSIONAL, canonicoWhatsApp, normalizarWhatsApp } from "./public-request";
+import { CONSENT_VERSION, canonicoWhatsApp, normalizarWhatsApp } from "./public-request";
 import { descricaoPropostaPedreiro } from "./proposta";
 import { getOficioAtivo } from "../oficios";
 import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, recontarLeadsTerritorio } from "./pedidos";
@@ -58,8 +58,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
       // Opt-in opcional do cadastro: "Quero receber contatos de clientes". Só liga quando marcado;
       // nunca desliga por aqui (desligar é só pelo comando PARAR PEDIDOS).
       const querReceber = (request.data as Record<string, unknown>).recebePedidos === true;
-      // Versão aceita no cadastro (gravada no pedido). Link legado sem o campo cai no fallback atual.
-      const versaoAceita = typeof data.consentVersion === "string" ? data.consentVersion : CONSENT_VERSION_PROFISSIONAL;
+      // Versão aceita no cadastro, gravada no próprio pedido. Um link legado (emitido antes do deploy,
+      // sem o campo) viu os termos ANTERIORES: registramos a versão legada, nunca a nova.
+      const versaoAceita = typeof data.consentVersion === "string" ? data.consentVersion : CONSENT_VERSION;
       const primeiroNome = data.nome.split(" ")[0];
       if (billing && existing!.territorySlug !== data.territorySlug) {
         response = "Seu telefone foi confirmado, mas sua cidade tem uma assinatura ou reserva vinculada. A mudança de cidade precisa de atendimento; seu cadastro atual foi preservado.";

@@ -63,8 +63,19 @@ export async function processarOutbox() {
         },
         select: { id: true },
       });
-      // Pausa do profissional (PARAR PEDIDOS): recebePedidos=false suspende a entrega sem mexer na assinatura.
-      if (!lead || pro?.status !== "assinante" || !pro.verifiedAt || !pro.recebePedidos || seat?.professionalId !== pro.id) {
+      // O pedido não é elegível agora (profissional pausado por PARAR PEDIDOS, sem assento, etc.) mas o
+      // envio NÃO começou: devolve o pedido à fila (WAITING_PROFESSIONAL) e remove este job, para que a
+      // distribuição reenfileire quando o profissional voltar — e para que a expiração de 7 dias o alcance.
+      // REVIEW fica reservado a envios incertos (falha/timeout depois de tentar enviar).
+      if (lead && (pro?.status !== "assinante" || !pro.verifiedAt || !pro.recebePedidos || seat?.professionalId !== pro.id)) {
+        await prisma.$transaction([
+          prisma.lead.updateMany({ where: { id: lead.id, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
+          prisma.outboundMessage.delete({ where: { key: job.key } }),
+        ]);
+        continue;
+      }
+      // O pedido sumiu, venceu ou teve o consentimento revogado enquanto esperava: nada a entregar.
+      if (!lead) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }

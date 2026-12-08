@@ -87,10 +87,14 @@ export async function recontarLeadsTerritorio(db: Db, territorySlug: string): Pr
   return pessoas;
 }
 
-/** A cidade tem um assinante ativo, apto a receber pedidos agora? */
+/**
+ * A cidade tem um profissional apto a receber pedidos AGORA? Mesma regra de elegibilidade da
+ * distribuição (ver distribuicao.ts): assento + verificado + status assinante + recebimento não
+ * pausado (recebePedidos). Assim a confirmação ao cliente não promete repasse a quem está pausado.
+ */
 export async function cidadeTemAssinanteAtivo(db: Db, territorySlug: string): Promise<boolean> {
   const seat = await db.territorySeat.findUnique({ where: { territorySlug } });
   if (!seat) return false;
   const professional = await db.professional.findUnique({ where: { id: seat.professionalId } });
-  return !!professional?.verifiedAt && professional.status === "assinante";
+  return !!professional?.verifiedAt && professional.status === "assinante" && professional.recebePedidos;
 }

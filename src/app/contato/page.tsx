@@ -10,7 +10,7 @@ export default function Contato() {
     <h2 className="text-xl font-semibold text-ink">Como solicitar atendimento</h2>
     <p>Informe seu nome, o telefone usado no cadastro e o assunto. Não envie senha, token de acesso ou dados completos de cartão. Podemos solicitar uma confirmação de identidade antes de alterar um cadastro.</p>
     <h2 className="text-xl font-semibold text-ink">Cancelamento e privacidade</h2>
-    <p>Use o assunto “Cancelamento PedreirosBR” para encerrar uma assinatura ou “Privacidade PedreirosBR” para pedir acesso, correção, exclusão de dados ou revogar uma autorização. O atendimento é feito por e-mail; não confunda sair da fila de convites com cancelar uma assinatura já contratada.</p>
+    <p>Use o assunto “Cancelamento PedreirosBR” para encerrar uma assinatura ou “Privacidade PedreirosBR” para pedir acesso, correção, exclusão de dados ou revogar uma autorização. O atendimento é feito por e-mail; não confunda parar de receber contatos de clientes (PARAR PEDIDOS) com cancelar uma assinatura já contratada (CANCELAR ASSINATURA).</p>
     <p><Link className="underline" href="/politica-de-privacidade">Política de privacidade</Link> · <Link className="underline" href="/termos">Termos de uso</Link></p>
   </article>;
 }

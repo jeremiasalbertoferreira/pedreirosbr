@@ -11,7 +11,7 @@ import { registrarEntrada } from "../../../../lib/contato-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
-import { mensagensDoNumero, type MensagemMeta } from "../../../../lib/whatsapp-payload";
+import { mensagensDoNumero, entradasDoNumero, type MensagemMeta, type EntradaMeta } from "../../../../lib/whatsapp-payload";
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
 import { canonicoWhatsApp } from "../../../../lib/public-request";
@@ -71,17 +71,22 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false }, { status: 403 });
   }
   let mensagens: MensagemMeta[];
+  let entradas: EntradaMeta[];
   try {
-    mensagens = mensagensDoNumero(JSON.parse(raw.toString("utf8")), phoneId);
+    const parsed = JSON.parse(raw.toString("utf8"));
+    mensagens = mensagensDoNumero(parsed, phoneId);
+    entradas = entradasDoNumero(parsed, phoneId);
   } catch {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
   try {
     await registrarEntregas(JSON.parse(raw.toString("utf8")));
+    // Janela de 24h: registramos a entrada de QUALQUER mensagem recebida (texto, imagem, áudio…),
+    // só número e instante, nunca o conteúdo. Usamos o timestamp da Meta; sem timestamp válido não
+    // atualizamos (não reabrimos a janela com o relógio de processamento). registrarEntrada só avança.
+    for (const e of entradas) if (e.timestamp) await registrarEntrada(prisma, e.from, new Date(e.timestamp * 1000));
+    // Comandos continuam só em texto.
     for (const m of mensagens) {
-      // Janela de 24h: guardamos só o número e o instante da própria mensagem (não o de processamento),
-      // nunca o conteúdo. Reenvio/lote fora de ordem não reabre a janela (só avança).
-      await registrarEntrada(prisma, m.from, m.timestamp ? new Date(m.timestamp * 1000) : new Date());
       await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body));
     }
     await processarOutbox();
