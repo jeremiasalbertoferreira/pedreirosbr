@@ -11,6 +11,8 @@ export interface PropostaProps {
   assinatura: string;
   /** false na fase 1: a cobrança é apresentada como "em implantação". */
   modeloAtivo: boolean;
+  /** Estado único da cobrança (fase 6): "ativa" | "pausada" (disjuntor) | "implantacao". */
+  estadoCobranca?: "ativa" | "pausada" | "implantacao";
   consentVersion: string;
 }
 

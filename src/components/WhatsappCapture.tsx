@@ -49,7 +49,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
           whatsapp: digitos,
           valores,
           quoteConsent: querOrcamentos,
-          consentVersion: "2026-09-08",
+          consentVersion: "2026-12-09",
         }),
       });
       const data = await resp.json();
@@ -124,7 +124,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
           onChange={(e) => setQuerOrcamentos(e.target.checked)}
         />
         <span>
-          Autorizo compartilhar meu telefone e pedido com <strong className="text-paper">o profissional da minha cidade</strong>, quando disponível, para contato sobre orçamento
+          Autorizo compartilhar meu telefone e pedido para contato sobre orçamento. Meu contato vai para <strong className="text-paper">um profissional por vez</strong>; o profissional pode pagar uma taxa ao PedreirosBR para recebê-lo. Se ele não aceitar, podemos oferecer a outro; só quem aceitar recebe meu telefone. O pedido vale por 7 dias.
           <span className="block text-xs text-paper/80">({resumo})</span>
         </span>
       </label>

@@ -63,7 +63,7 @@ test('nenhum texto "em implantação" aparece em src sem o condicional do helper
     if (/em implanta/i.test(src)) {
       assert.match(
         src,
-        /modeloPorClienteAtivo|modeloAtivo|emImplantacao/,
+        /modeloPorClienteAtivo|modeloAtivo|emImplantacao|estadoCobranca/,
         `${path.relative(raiz, full)} tem "em implantação" sem o condicional do helper`,
       );
     }

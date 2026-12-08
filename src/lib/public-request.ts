@@ -4,6 +4,20 @@ import { lerCorpoLimitado } from "./webhook-security";
 
 export const CONSENT_VERSION = "2026-09-08";
 /**
+ * Consentimento do cliente v2 (fase 6). Texto curto e claro de que o contato vai a UM profissional por
+ * vez, que ele pode pagar uma taxa para receber o contato, que só quem aceitar recebe o telefone e que o
+ * pedido vale por 7 dias. Os formulários passam a enviar SÓ esta versão; a anterior continua válida para
+ * pedidos já criados e é aceita pela API durante o período de transição abaixo (não invalida pedidos antigos).
+ */
+export const CONSENT_VERSION_CLIENTE = "2026-12-09";
+/** Versões de consentimento do cliente que a API de lead aceita hoje (v2 nova + legada no período de transição). */
+export const CONSENT_VERSIONS_CLIENTE_ACEITAS = [CONSENT_VERSION_CLIENTE, CONSENT_VERSION] as const;
+/** Texto único do aceite do cliente (v2). Usado em formulários, confirmação no WhatsApp, termos e política. */
+export const TEXTO_CONSENTIMENTO_CLIENTE =
+  "Seu contato vai para UM profissional por vez. O profissional pode pagar uma taxa ao PedreirosBR para " +
+  "receber seu contato. Se ele não aceitar, podemos oferecer a outro profissional; só quem aceitar recebe " +
+  "seu telefone. O pedido vale por 7 dias.";
+/**
  * Versão do consentimento do cadastro de profissional. Subiu com o modelo novo (perfil grátis,
  * primeiros N clientes grátis, depois por cliente ou assinatura, sempre com aceite antes de cobrar;
  * sem exclusividade). O aceite dos termos é obrigatório; o opt-in de receber contatos é opcional.

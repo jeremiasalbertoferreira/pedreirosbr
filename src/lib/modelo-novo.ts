@@ -17,6 +17,8 @@ import {
   assinaturaValorCentavos, reaisDeCentavos,
 } from "./proposta";
 import { JANELA_ENTREGA_DIAS, inicioDaJanelaDeEntrega, recontarLeadsTerritorio } from "./pedidos";
+import { podeRepassar } from "./repasse";
+import { registrarNotaFiscal } from "./nfse";
 import {
   cobrancaAutomaticaHabilitada, gerarCobrancaCliente, cancelarCobrancaCliente,
   prepararAssinaturaPedreiro, emitirAssinaturaPedreiro,
@@ -41,11 +43,12 @@ const STATUS_BLOQUEADO = ["bloqueado", "banido"];
  * do pedido e com o consentimento do cliente vigente (sem SAIR). `recebePedidos` é exigido para
  * grátis/assinatura; para PAGO já pago, o telefone é devido mesmo que o profissional tenha pausado depois.
  */
-export function elegivelParaEntrega(prof: { verifiedAt: Date | null; recebePedidos: boolean; status: string; territorySlug: string }, lead: { verifiedAt: Date | null; consentAt: Date | null; territorySlug: string; createdAt: Date }, opts: { exigeRecebePedidos: boolean }): boolean {
+export function elegivelParaEntrega(prof: { verifiedAt: Date | null; recebePedidos: boolean; status: string; territorySlug: string }, lead: { verifiedAt: Date | null; consentAt: Date | null; territorySlug: string; createdAt: Date; deliveryState: string; whatsapp: string }, opts: { exigeRecebePedidos: boolean }): boolean {
   if (!prof.verifiedAt || STATUS_BLOQUEADO.includes(prof.status)) return false;
   if (prof.territorySlug !== lead.territorySlug) return false;
   if (opts.exigeRecebePedidos && !prof.recebePedidos) return false;
-  return !!lead.verifiedAt && !!lead.consentAt && lead.createdAt >= inicioDaJanelaDeEntrega();
+  // Trava única de repasse (fase 6): consentimento vivo, dentro de 7 dias, não revogado/expirado e telefone não apagado.
+  return podeRepassar(lead);
 }
 
 /**
@@ -126,8 +129,9 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
   if (!lead) return { distribuido: false, motivo: "lead_inexistente" };
   if (!lead.verifiedAt || !lead.consentAt) return { distribuido: false, motivo: "sem_consentimento_confirmado" };
   if (lead.deliveryState !== "WAITING_PROFESSIONAL") return { distribuido: false, motivo: "nao_aguardando" };
-  // Pedido fora do prazo de 7 dias nunca é oferecido (a expiração o marca EXPIRED no worker).
-  if (lead.createdAt < inicioDaJanelaDeEntrega()) return { distribuido: false, motivo: "fora_do_prazo" };
+  // Trava única de repasse (fase 6): consentimento vivo, dentro dos 7 dias, não revogado/expirado,
+  // telefone não apagado. Pedido fora do prazo é marcado EXPIRED pela expiração do worker.
+  if (!podeRepassar(lead)) return { distribuido: false, motivo: "fora_do_prazo" };
 
   // A mesma pessoa, já com entrega ativa/entregue na cidade na janela, não vira um segundo repasse.
   const repetido = await prisma.lead.findFirst({
@@ -440,7 +444,7 @@ export async function tratarCpfModeloNovo(professional: Professional, soNumeros:
   await prisma.professional.update({ where: { id: professional.id }, data: { cpf: soNumeros } });
   if (ofertaCpf) {
     const cidade = labelCidade(ofertaCpf.lead.territorySlug);
-    if (!ofertaCpf.lead.verifiedAt || !ofertaCpf.lead.consentAt || ofertaCpf.lead.createdAt < inicioDaJanelaDeEntrega()) {
+    if (!podeRepassar(ofertaCpf.lead)) {
       await liberarOferta(ofertaCpf.id, ofertaCpf.leadId, "EXPIRADO");
       return `${primeiroNome}, este pedido de ${cidade} expirou e não está mais disponível. Nada foi cobrado.`;
     }
@@ -522,6 +526,8 @@ export async function entregarPagamentoConfirmado(leadDeliveryId: string): Promi
     const city = labelCidade(d.lead.territorySlug);
     const { summary } = resumoDoPedido(d.lead);
     await tx.leadDelivery.update({ where: { id: d.id }, data: { estado: "ENTREGUE", cobrancaEstado: "EMITIDA", entregueEm: new Date() } });
+    // NFS-e (fase 6): registra a nota do pagamento confirmado, sem alterar a entrega. Idempotente (paymentId único).
+    if (d.paymentId) await registrarNotaFiscal(tx, { origem: "PAGAMENTO_AVULSO", paymentId: d.paymentId, valorCentavos: d.valorCentavos ?? precoPorClienteCentavos(), professionalId: d.professionalId });
     // O pedido segue QUEUED até o callback de entrega do telefone marcá-lo DELIVERED (outbox).
     await tx.outboundMessage.createMany({ skipDuplicates: true, data: [{
       key: `lead:${d.id}`, recipient: d.professional.whatsapp, kind: "LEAD",

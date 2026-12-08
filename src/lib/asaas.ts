@@ -3,14 +3,17 @@ import { prisma } from "./db";
 import { avaliarDemandaCidade, reservaDispensaPortao } from "./demanda";
 import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada, precoPorClienteCentavos, pedidosGratisLimite } from "./proposta";
 import { getCidade } from "./data/cidades";
-import { inicioDaJanelaDeEntrega } from "./pedidos";
+import { disjuntorPausado } from "./disjuntor";
+import { podeRepassar } from "./repasse";
 
 export function asaasConfigurado(): boolean {
   return !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "");
 }
 
 export function cobrancaAutomaticaHabilitada(): boolean {
-  return process.env.ASAAS_BILLING_ENABLED === "true" && asaasConfigurado();
+  // Disjuntor da cobrança (fase 6): pausado, nenhuma cobrança NOVA é emitida nem oferta paga nasce.
+  // É a UMA decisão — todos os pontos de emissão/oferta chamam esta função.
+  return process.env.ASAAS_BILLING_ENABLED === "true" && asaasConfigurado() && !disjuntorPausado();
 }
 
 /**
@@ -360,8 +363,9 @@ export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<Resu
   const prof = d.professional;
   if (!prof.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado", leadDeliveryId };
   if (!prof.cpf) return { ok: false, motivo: "cpf_ausente", leadDeliveryId };
-  // O pedido pode ter vencido (7 dias) ou perdido o consentimento enquanto esperava.
-  if (!d.lead || !d.lead.verifiedAt || !d.lead.consentAt || d.lead.createdAt < inicioDaJanelaDeEntrega()) {
+  // O pedido pode ter vencido (7 dias), perdido o consentimento, sido revogado ou anonimizado enquanto
+  // esperava. Trava única de repasse (fase 6): não emite a cobrança se o pedido não puder mais ser repassado.
+  if (!d.lead || !podeRepassar(d.lead)) {
     return { ok: false, motivo: "pedido_expirado", leadDeliveryId };
   }
   // Cobra o preço PERSISTIDO na oferta (o que o profissional viu), não o do ambiente agora.

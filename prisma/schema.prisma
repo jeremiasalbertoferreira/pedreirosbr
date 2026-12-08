@@ -86,6 +86,11 @@ model Lead {
   consentAt DateTime?
   consentVersion String?
   deliveryState String @default("PENDING_VERIFICATION")
+  // Retenção LGPD (fase 6): quando o telefone/descrição do pedido foram apagados pela rotina diária.
+  // Pedido com vínculo financeiro (LeadDelivery) não é removido (FK restrict): é anonimizado no lugar —
+  // whatsapp vira um marcador não telefônico (anon-<hash>, preserva a contagem por pessoa distinta) e a
+  // descrição é zerada. Nulo = dados ainda presentes.
+  dadosApagadosEm DateTime?
   entregas LeadDelivery[]
 
   @@index([territorySlug, createdAt])
@@ -316,6 +321,27 @@ model WebhookReceipt {
   updatedAt DateTime @updatedAt
   @@id([provider, eventId])
   @@index([state, updatedAt])
+}
+
+/// Nota fiscal de serviço (NFS-e) de um pagamento confirmado (fase 6, só o lado do código).
+/// Criada de forma idempotente (paymentId único) quando o webhook confirma um pagamento, SEM alterar a
+/// lógica de entrega. NUNCA guarda CPF/CNPJ (já estão no Asaas) nem telefone. A emissão de verdade só
+/// ocorre com NFSE_AUTOMATICA=true e a configuração fiscal presente; sem isso a nota fica PENDENTE_CONFIG
+/// para emissão manual (Emissor Nacional). Ver src/lib/nfse.ts e docs/NFSE.md.
+model NotaFiscal {
+  id             String   @id @default(cuid())
+  origem         String   // PAGAMENTO_AVULSO | MENSALIDADE
+  paymentId      String   @unique
+  valorCentavos  Int
+  professionalId String
+  estado         String   @default("PENDENTE_CONFIG") // PENDENTE_CONFIG | PENDENTE | EMITIDA | ERRO | MANUAL
+  numero         String?
+  emitidaEm      DateTime?
+  erro           String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  @@index([estado, createdAt])
 }
 
 /// Estado operacional simples (ex.: última execução do worker). Sem dados pessoais.

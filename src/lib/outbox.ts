@@ -9,6 +9,7 @@ import { cidadeTemAssinanteAtivo, inicioDaJanelaDeEntrega } from "./pedidos";
 import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
 import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
 import { elegivelParaEntrega } from "./modelo-novo";
+import { podeRepassar } from "./repasse";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -106,8 +107,7 @@ export async function processarOutbox() {
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
       const viva = !!entrega && entrega.estado === "OFERECIDO" && !!entrega.professional.verifiedAt &&
         entrega.professional.recebePedidos && entrega.professional.territorySlug === entrega.lead.territorySlug &&
-        entrega.professional.whatsapp === job.recipient && !!entrega.lead.verifiedAt && !!entrega.lead.consentAt &&
-        entrega.lead.createdAt >= inicioDaJanelaDeEntrega();
+        entrega.professional.whatsapp === job.recipient && podeRepassar(entrega.lead);
       // Revalida a cobrança: se foi desligada depois de a oferta nascer, não cobra — vai a revisão.
       if (!viva || !cobrancaLigadaOutbox()) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
@@ -196,10 +196,8 @@ export async function processarOutbox() {
       // na hora do envio e só segue para o número configurado como operador.
       const lead = await prisma.lead.findUnique({ where: { id: payload.leadId } });
       const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
-      // Não avisar sobre pedido expirado, revogado ou fora do prazo: o telefone não deve mais circular.
-      const vivoParaAviso = !!lead?.verifiedAt && !!lead.consentAt &&
-        lead.createdAt >= inicioDaJanelaDeEntrega() &&
-        !["EXPIRED", "REVOKED", "DUPLICATE"].includes(lead.deliveryState);
+      // Não avisar sobre pedido expirado, revogado, fora do prazo ou anonimizado: o telefone não circula.
+      const vivoParaAviso = !!lead && podeRepassar(lead) && lead.deliveryState !== "DUPLICATE";
       if (!vivoParaAviso || !operador || operador !== normalizarWhatsApp(job.recipient)) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;

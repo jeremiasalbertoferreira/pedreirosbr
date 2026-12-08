@@ -4,6 +4,8 @@ import { lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security
 import { getCidade } from "../../../../lib/data/cidades";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
 import { entregarPagamentoConfirmado, registrarPagamentoParaConciliacao } from "../../../../lib/modelo-novo";
+import { registrarNotaFiscal } from "../../../../lib/nfse";
+import { assinaturaValorCentavos } from "../../../../lib/proposta";
 
 export const runtime = "nodejs";
 const supported = new Set(["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED", "PAYMENT_OVERDUE", "PAYMENT_DELETED", "PAYMENT_REFUNDED", "SUBSCRIPTION_DELETED"]);
@@ -115,6 +117,8 @@ export async function POST(req: NextRequest) {
         // PARAR PEDIDOS continua pausado). No modelo novo quem assina já estava recebendo (esgotou os
         // grátis), então a assinatura não precisa reativar nada.
       } });
+      // NFS-e (fase 6): registra a nota da mensalidade paga, sem alterar nada do fluxo. Idempotente (paymentId único).
+      if (paid && !cancelled) await registrarNotaFiscal(tx, { origem: "MENSALIDADE", paymentId: eventObjectId, valorCentavos: billing.valorCentavos ?? assinaturaValorCentavos(), professionalId: billing.professionalId });
       if (cancelled) await tx.territorySeat.deleteMany({ where: { professionalId: billing.professionalId, territorySlug: billing.territorySlug } });
       await tx.territoryEvent.create({ data: {
         territorySlug: billing.territorySlug, tipo: "profissional",

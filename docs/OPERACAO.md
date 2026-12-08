@@ -166,3 +166,57 @@ Como reverter: `SEO_NOINDEX_CIDADES=off` (ou remover a variável de build) e faz
 ## Monetização
 
 AdSense, afiliados e medição de origem ficam desligados por padrão. Variáveis, passo a passo para ligar e como ler a medição: [docs/MONETIZACAO.md](./MONETIZACAO.md).
+
+## Disjuntor da cobrança (fase 6)
+
+Decisão do dono (08/12/2026): a cobrança **continua ligada**. O disjuntor só existe para pausar rápido se
+preciso. Padrão (nada setado) = cobrança normal.
+
+Duas formas de pausar, que convergem numa **única decisão** (dobrada em `cobrancaAutomaticaHabilitada`,
+na réplica `cobrancaLigada` de `pedidos.ts` e em `modeloPorClienteAtivo` de `proposta.ts`):
+
+- **Env `COBRANCA_DISJUNTOR_PAUSADA=true`** — pausa dura, imediata e durável (sobrevive a restart). Para
+  uma parada garantida por deploy.
+- **Ao vivo, sem redeploy** — POST autenticado (mesmo token do worker) em `/api/internal/operations`:
+
+  ```sh
+  curl -X POST https://pedreirosbr.com.br/api/internal/operations \
+    -H "authorization: Bearer $INTERNAL_JOB_TOKEN" -H 'content-type: application/json' \
+    -d '{"acao":"pausar_cobranca","operador":"jeremias"}'
+  # retomar:
+  curl -X POST ... -d '{"acao":"retomar_cobranca","operador":"jeremias"}'
+  ```
+
+  Grava quem/quando em `SystemState` (`cobranca:disjuntor`). O estado atual aparece no GET de
+  `/api/internal/operations` em `cobrancaDisjuntor`.
+
+Pausado: nenhuma cobrança **nova** é emitida (avulsa ou assinatura nova) e o profissional além do limite
+grátis **não** recebe oferta paga (igual a "billing desligado"). Cobranças **já emitidas** seguem
+conciliando pelo webhook e, se pagas no prazo, entregam. Cancelamentos e conciliação continuam funcionando.
+Páginas e mensagens ficam honestas: dizem que a cobrança está **temporariamente pausada** (fonte única em
+`src/lib/proposta.ts`). Os clientes grátis seguem iguais.
+
+Nota de processo único: o estado ao vivo fica num cache do processo, recarregado a cada tick do worker e no
+toggle. Após um restart frio, páginas que só leem texto podem levar poucos segundos até o primeiro
+tick/weebhook aquecer o cache; o caminho de emissão sempre recarrega antes de decidir. Para uma pausa
+garantida mesmo em restart, use o env.
+
+## Retenção de dados do cliente — LGPD (fase 6)
+
+O worker roda, **no máximo 1x/dia** (marca em `SystemState` `retencao:lastRunAt`), uma rotina que
+**anonimiza** o telefone e a descrição livre de pedidos sem finalidade. Nunca apaga a linha do pedido
+(assim um pedido com vínculo financeiro, FK restrict, nunca precisa ser removido); troca o telefone por um
+marcador não telefônico (`anon-<hash>`, pseudônimo estável que preserva a contagem por pessoa distinta),
+zera a descrição e marca `dadosApagadosEm`. A trava de repasse nunca repassa um lead anonimizado.
+
+Prazos (a partir de `createdAt`, env com padrão seguro):
+
+- Expirados / revogados (SAIR) / sem autorização de repasse: após `RETENCAO_LGPD_DIAS` (30).
+- Entregues: mantém o telefone `RETENCAO_LGPD_ENTREGUE_DIAS` (90) após a entrega e depois anonimiza.
+
+Telefones de profissionais **não** entram nesta rotina. A política de privacidade descreve esses prazos.
+
+## NFS-e
+
+Só o lado do código (registro idempotente da nota no pagamento confirmado + emissão automática atrás de
+flags). O que o dono/contador precisa definir na parte fiscal está em [docs/NFSE.md](./NFSE.md).
