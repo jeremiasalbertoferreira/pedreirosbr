@@ -89,6 +89,10 @@ jobs:
         run: npm run test:roteamento
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes das ferramentas do pedreiro (link /ir contato PRÓPRIO, orçamento em PDF, oferta do Pro — fase 10)
+        run: npm run test:ferramentas
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

@@ -67,6 +67,23 @@ export function ehComandoMeusPedidos(texto: string): boolean {
   return MEUS_PEDIDOS.has(normalizarComando(texto));
 }
 
+const MEU_LINK = new Set([
+  "meu link", "meu link pessoal", "meu anuncio", "meu anuncio pronto", "anuncio", "anuncio pronto",
+  "divulgar meu perfil", "compartilhar meu perfil", "link do perfil",
+]);
+/** MEU LINK (fase 10): devolve o link pessoal /ir/[slug], o texto pronto e o cartão para divulgar. Frase inteira. */
+export function ehComandoMeuLink(texto: string): boolean {
+  return MEU_LINK.has(normalizarComando(texto));
+}
+
+const ORCAMENTO = new Set([
+  "orcamento", "orcamento pdf", "gerar orcamento", "gerar orcamento em pdf", "fazer orcamento", "criar orcamento",
+]);
+/** ORCAMENTO (fase 10): devolve o link mágico para a área logada, onde o pedreiro gera o orçamento em PDF. Frase inteira. */
+export function ehComandoOrcamento(texto: string): boolean {
+  return ORCAMENTO.has(normalizarComando(texto));
+}
+
 const PAINEL = new Set(["painel", "painel operador", "abrir painel"]);
 /** PAINEL (fase 7): o operador dono pede o link de acesso ao painel. Frase inteira. */
 export function ehComandoPainel(texto: string): boolean {

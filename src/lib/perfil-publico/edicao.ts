@@ -15,6 +15,7 @@ import { adicionarFotoPendente, listarFotosDoPerfil, removerFoto, type FotoEdica
 export type DadosEdicao = {
   professionalId: string;
   nome: string;
+  territorySlug: string;
   slug: string | null;
   publicado: boolean;
   whatsappPublico: boolean;
@@ -35,7 +36,7 @@ export async function carregarEdicao(professionalId: string): Promise<DadosEdica
   const p = await prisma.professional.findUnique({
     where: { id: professionalId },
     select: {
-      id: true, nome: true, slug: true, status: true, verifiedAt: true,
+      id: true, nome: true, territorySlug: true, slug: true, status: true, verifiedAt: true,
       perfilPublicoOptIn: true, perfilWhatsappPublico: true, perfilBio: true, perfilServicos: true,
       disponivelAPartirDe: true, diasAtendimento: true, disponibilidadeAtualizadaEm: true,
     },
@@ -44,6 +45,7 @@ export async function carregarEdicao(professionalId: string): Promise<DadosEdica
   return {
     professionalId: p.id,
     nome: p.nome.trim(),
+    territorySlug: p.territorySlug,
     slug: p.slug,
     publicado: p.perfilPublicoOptIn,
     whatsappPublico: p.perfilWhatsappPublico,
