@@ -11,21 +11,31 @@ conta, migra nem altera esses grátis — ele cuida só dos créditos EXTRAS.
 
 ## Ordem de uso numa entrega
 
-Em `comprometerEntrega` (src/lib/modelo-novo.ts), para cada contato distribuído a um profissional:
+Em `comprometerEntrega` (src/lib/modelo-novo.ts), para cada contato distribuído a um profissional, na
+ordem da fase (`grátis → crédito → assinatura → pago`), com `PROPRIO` (link /ir) fora do medidor:
 
 1. **grátis iniciais** (enquanto `reservados < PEDIDOS_GRATIS_LIMITE`) — entrega `GRATIS`;
 2. **crédito extra do ledger** (saldo > 0) — entrega `CREDITO`, **telefone entregue, SEM cobrança**,
    **independe de a cobrança estar ligada**;
-3. **oferta paga** (`PAGO`) — só com a cobrança ligada e depois dos grátis confirmados.
+3. **assinatura** (assinante em dia) — entrega `ASSINATURA`;
+4. **oferta paga** (`PAGO`) — só com a cobrança ligada e depois dos grátis confirmados.
 
-A **assinatura** mantém precedência: um assinante em dia recebe tudo pela assinatura e **não gasta
-crédito** (a assinatura só é liberada depois de esgotar os grátis, então na prática ela vem antes de
-qualquer crédito existir).
+Um **grátis em andamento** (reservado mas ainda não confirmado) não vira crédito/assinatura/pago: aguarda
+a confirmação do grátis, para o contato cair no grátis se o envio em voo falhar. Na prática a assinatura
+só é liberada depois de esgotar os grátis, então o passo 3 raramente convive com saldo de crédito; quando
+convive, o crédito (passo 2) é consumido antes — é a ordem literal da fase.
 
 O consumo é **atômico e idempotente**: acontece dentro da transação de `comprometerEntrega`, que
 serializa as decisões do profissional com `SELECT ... FOR UPDATE`. Duas entregas concorrentes **nunca**
 gastam o mesmo crédito, o saldo **nunca fica negativo**, e o índice único `deliveryId` garante no máximo
 **um** consumo por entrega.
+
+### Estorno (crédito devolvido)
+
+Se uma entrega `CREDITO` **não se concretizar** (profissional ficou inapto antes do envio, falha
+definitiva 4xx, callback `failed` da Meta, ou expiração dos 7 dias), o crédito é **devolvido** com um
+movimento `ESTORNO` idempotente (chave `estorno:<deliveryId>`), na mesma transação que encerra a entrega —
+o consumo não fica órfão e o pedido volta à fila.
 
 ## Tipos de movimento
 
@@ -36,6 +46,7 @@ gastam o mesmo crédito, o saldo **nunca fica negativo**, e o índice único `de
 | `CREDITO_72H`     | +1    | contato PAGO sem resposta do cliente (72 h–7 d). |
 | `AJUSTE_OPERADOR` | ±N    | ajuste manual do operador, com motivo. |
 | `CONSUMO`         | −1    | uma entrega gastou um crédito (`deliveryId` único). |
+| `ESTORNO`         | ±N    | devolução de um `CONSUMO` cujo contato não chegou, ou estorno de indicação indevida. |
 
 ## Indicação
 
@@ -46,7 +57,12 @@ gastam o mesmo crédito, o saldo **nunca fica negativo**, e o índice único `de
 - Quando o **indicado publica** o perfil (`PUBLICAR PERFIL`), quem indicou ganha `INDICACAO_CREDITOS`
   (padrão **2**), **uma vez por indicado** (idempotente pela chave `ind:<indicadoId>`).
 - **Auto-indicação bloqueada**: mesmo cadastro, mesmo telefone ou mesmo CPF entre indicador e indicado
-  não gera crédito.
+  não gera crédito. O telefone é sempre comparado na concessão. Como o CPF pode só aparecer depois (ao
+  pagar um contato), há uma **reconciliação por CPF** (`reconciliarIndicacaoPorCpf`) quando o documento
+  passa a ser conhecido: se indicador e indicado forem a mesma pessoa pelo CPF, o crédito de indicação é
+  **estornado** (idempotente, chave `estorno-ind:<indicadoId>`), sem expor o documento.
+- A concessão roda em **toda** publicação bem-sucedida e é idempotente (chave `ind:<indicadoId>`): se
+  falhar numa publicação, um novo `PUBLICAR PERFIL` a recupera, sem duplicar.
 
 ## Crédito "cliente não respondeu" (72 h)
 
@@ -60,13 +76,16 @@ gastam o mesmo crédito, o saldo **nunca fica negativo**, e o índice único `de
 
 ## Ajuste do operador
 
-`POST /api/internal/operations` (token do worker):
+`POST /api/internal/operations`:
 
 ```json
 { "acao": "ajuste_credito", "professionalId": "<id>", "delta": 2, "motivo": "cortesia de suporte" }
 ```
 
-Nunca deixa o saldo negativo: um débito maior que o saldo é limitado ao saldo disponível.
+Nunca deixa o saldo negativo: um débito maior que o saldo é limitado ao saldo disponível. **Autorização:**
+quando `OWNER_OPERATIONS_TOKEN` está definido, esta ação (e o toggle de experimento) exige o token do DONO
+— o token do worker (`INTERNAL_JOB_TOKEN`), sozinho, não a autoriza. Sem `OWNER_OPERATIONS_TOKEN` definido,
+cai no token do worker (padrão seguro, comportamento anterior).
 
 ## MEUS PEDIDOS
 

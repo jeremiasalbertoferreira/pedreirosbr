@@ -54,7 +54,7 @@ beforeEach(async () => {
   await prisma.billingSubscription.deleteMany();
   await prisma.evento.deleteMany();
   await prisma.territory.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP', assinaturaAtiva: true } });
   Object.assign(process.env, {
     WHATSAPP_APP_SECRET: 'test-app-secret', WHATSAPP_PHONE_NUMBER_ID: 'test-phone',
@@ -84,7 +84,7 @@ after(async () => {
   await prisma.billingSubscription.deleteMany();
   await prisma.evento.deleteMany();
   await prisma.verificationRequest.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.deleteMany();
   await prisma.$disconnect();
 });

@@ -52,7 +52,7 @@ beforeEach(async () => {
   await prisma.billingPayment.deleteMany();
   await prisma.billingSubscription.deleteMany();
   await prisma.evento.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.deleteMany();
   await prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP', assinaturaAtiva: true } });
   Object.assign(process.env, {
@@ -94,7 +94,7 @@ after(async () => {
   await prisma.photoModerationLog.deleteMany();
   await prisma.profilePhoto.deleteMany();
   await prisma.evento.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.deleteMany();
   await prisma.$disconnect();
 });

@@ -96,23 +96,35 @@ export async function GET(req: NextRequest) {
 }
 
 /**
- * Ações do operador (mesmo token do worker):
- *  - "pausar_cobranca" | "retomar_cobranca" (fase 6): disjuntor da cobrança.
+ * Ações do operador:
+ *  - "pausar_cobranca" | "retomar_cobranca" (fase 6): disjuntor da cobrança. Token do worker/operador.
  *  - "ajuste_credito" (fase 12): ajuste manual de créditos. body: { professionalId, delta, motivo }.
  *  - "ligar_experimento" | "desligar_experimento" (fase 12): liga/desliga um experimento registrado.
- *      body: { chave, percentualHoldout? }. Padrão desligado; só o dono liga por aqui.
+ *      body: { chave, percentualHoldout? }. Padrão desligado; só o DONO liga.
+ *
+ * Autorização: o token do worker (INTERNAL_JOB_TOKEN) autoriza o disjuntor. As ações sensíveis do dono
+ * (ajuste de crédito e ligar/desligar experimento) exigem o token do dono (OWNER_OPERATIONS_TOKEN) QUANDO
+ * ele estiver configurado — o token do worker, por si, NÃO pode mexer nelas. Sem OWNER_OPERATIONS_TOKEN
+ * definido, caem no token do worker (padrão seguro, comportamento anterior). O holdout mínimo é 10% (a
+ * garantia do experimento desta fase): não é possível zerá-lo por aqui.
  * O env COBRANCA_DISJUNTOR_PAUSADA=true continua tendo prioridade (pausa dura) e não é alterado por aqui.
  */
 export async function POST(req: NextRequest) {
   const headers = { "Cache-Control": "no-store" };
-  if (!segredoIgual(req.headers.get("authorization"), process.env.INTERNAL_JOB_TOKEN ? `Bearer ${process.env.INTERNAL_JOB_TOKEN}` : undefined)) {
-    return NextResponse.json({ ok: false }, { status: 403, headers });
-  }
+  const auth = req.headers.get("authorization");
+  const jobTok = process.env.INTERNAL_JOB_TOKEN;
+  const ownerTok = process.env.OWNER_OPERATIONS_TOKEN;
+  const isJob = !!jobTok && segredoIgual(auth, `Bearer ${jobTok}`);
+  const isOwner = !!ownerTok && segredoIgual(auth, `Bearer ${ownerTok}`);
+  if (!isJob && !isOwner) return NextResponse.json({ ok: false }, { status: 403, headers });
+  // Ações sensíveis do dono: exigem o token do dono quando ele existe; senão, caem no token do worker.
+  const donoAutorizado = ownerTok ? isOwner : isJob;
   let body: { acao?: unknown; operador?: unknown; professionalId?: unknown; delta?: unknown; motivo?: unknown; chave?: unknown; percentualHoldout?: unknown };
   try { body = await req.json(); } catch { return NextResponse.json({ ok: false, error: "payload_invalido" }, { status: 400, headers }); }
 
   // Ajuste manual de créditos (fase 12): ±N, com motivo obrigatório; nunca deixa o saldo negativo.
   if (body?.acao === "ajuste_credito") {
+    if (!donoAutorizado) return NextResponse.json({ ok: false, error: "requer_token_do_dono" }, { status: 403, headers });
     if (typeof body.professionalId !== "string" || !Number.isInteger(body.delta) || typeof body.motivo !== "string") {
       return NextResponse.json({ ok: false, error: "ajuste_invalido" }, { status: 400, headers });
     }
@@ -122,13 +134,20 @@ export async function POST(req: NextRequest) {
     } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
   }
 
-  // Ligar/desligar um experimento registrado (fase 12). Só chaves conhecidas; padrão desligado.
+  // Ligar/desligar um experimento registrado (fase 12). Só chaves conhecidas; padrão desligado; só o dono.
   if (body?.acao === "ligar_experimento" || body?.acao === "desligar_experimento") {
+    if (!donoAutorizado) return NextResponse.json({ ok: false, error: "requer_token_do_dono" }, { status: 403, headers });
     const chave = typeof body.chave === "string" ? body.chave : "";
     if (!EXPERIMENTOS[chave]) return NextResponse.json({ ok: false, error: "experimento_desconhecido" }, { status: 400, headers });
     const ligar = body.acao === "ligar_experimento";
-    const holdout = Number.isInteger(body.percentualHoldout) && (body.percentualHoldout as number) >= 0 && (body.percentualHoldout as number) <= 100
-      ? (body.percentualHoldout as number) : undefined;
+    // Holdout mínimo de 10% (garantia desta fase): um valor abaixo de 10 é recusado, não aceito nem zerado.
+    let holdout: number | undefined;
+    if (body.percentualHoldout !== undefined) {
+      if (!Number.isInteger(body.percentualHoldout) || (body.percentualHoldout as number) < 10 || (body.percentualHoldout as number) > 90) {
+        return NextResponse.json({ ok: false, error: "holdout_invalido" }, { status: 400, headers });
+      }
+      holdout = body.percentualHoldout as number;
+    }
     try {
       const row = await prisma.experimento.upsert({
         where: { chave },

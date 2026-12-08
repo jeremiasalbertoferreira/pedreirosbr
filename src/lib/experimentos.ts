@@ -76,21 +76,23 @@ export function precosPorPorte(env: Env = process.env): { pequeno: number; medio
 }
 
 /**
- * Porte do pedido, derivado do snapshot do cálculo (Lead.resultado). Heurística simples e honesta:
- * usa o valor estimado (resultado.totalCentavos / .valorCentavos) ou a área (resultado.area/.m2) quando
- * houver; na falta de qualquer sinal, "pequeno" (conservador — cai no piso). Nunca lança.
+ * Porte do pedido, derivado do snapshot que o SERVIDOR grava em Lead.resultado na criação do pedido
+ * (src/app/api/lead/route.ts): `valorMaxCentavos` (teto estimado da faixa) e `areaM2` (área efetiva). São
+ * os ÚNICOS sinais numéricos realmente persistidos — nada de texto livre. Heurística honesta: usa o valor
+ * quando houver; senão a área; na falta de qualquer sinal (pedido legado, calculadora de quantidade sem
+ * área, link /ir sem cálculo), "pequeno" (conservador — cai no piso). Nunca lança.
  */
 export function porteDoPedido(lead: Pick<Lead, "resultado">): "pequeno" | "medio" | "grande" {
   const r = (lead.resultado ?? null) as Record<string, unknown> | null;
   if (r && typeof r === "object") {
     const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-    const valor = num(r.totalCentavos) ?? num(r.valorCentavos) ?? (num(r.total) !== undefined ? num(r.total)! * 100 : undefined);
+    const valor = num(r.valorMaxCentavos);
     if (valor !== undefined) {
-      if (valor >= 500000) return "grande";   // >= R$ 5.000
-      if (valor >= 150000) return "medio";     // >= R$ 1.500
+      if (valor >= 500000) return "grande";   // >= R$ 5.000 estimados
+      if (valor >= 150000) return "medio";     // >= R$ 1.500 estimados
       return "pequeno";
     }
-    const area = num(r.area) ?? num(r.m2) ?? num(r.metros);
+    const area = num(r.areaM2);
     if (area !== undefined) {
       if (area >= 100) return "grande";
       if (area >= 30) return "medio";

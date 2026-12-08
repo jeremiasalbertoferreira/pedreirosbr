@@ -30,9 +30,13 @@ export function pedidosGratisLimite(env: Env = process.env): number {
   return inteiroEntre(env.PEDIDOS_GRATIS_LIMITE, 1, 100000, 10);
 }
 
-/** Preço de um cliente avulso, em centavos. Padrão 2000 (R$ 20). */
+/**
+ * Preço de um cliente avulso, em centavos. Padrão 2000 (R$ 20). PISO DE R$ 20 (2000 centavos): o modelo
+ * é "R$ 20 por cliente" (visão do dono) e o experimento de preço por porte usa ESTE valor como piso —
+ * então a config nunca aceita menos que R$ 20 (um valor menor cai no padrão de R$ 20, fail-closed).
+ */
 export function precoPorClienteCentavos(env: Env = process.env): number {
-  return inteiroEntre(env.PRECO_POR_CLIENTE_CENTAVOS, 1, 100000000, 2000);
+  return inteiroEntre(env.PRECO_POR_CLIENTE_CENTAVOS, 2000, 100000000, 2000);
 }
 
 /**

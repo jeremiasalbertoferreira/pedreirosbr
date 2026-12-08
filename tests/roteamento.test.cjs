@@ -44,7 +44,7 @@ beforeEach(async () => {
   await prisma.billingPayment.deleteMany();
   await prisma.billingSubscription.deleteMany();
   await prisma.territory.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   for (const slug of ['sao-paulo-sp', 'guarulhos-sp', 'jundiai-sp']) {
     await prisma.territory.create({ data: { slug, nome: slug, tipo: 'cidade', uf: 'SP' } });
   }

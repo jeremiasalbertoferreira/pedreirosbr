@@ -18,12 +18,19 @@ abrir mão de um grupo de controle estável.
 
 ## Ligar/desligar (só o dono)
 
-`POST /api/internal/operations` (token do worker):
+`POST /api/internal/operations`:
 
 ```json
 { "acao": "ligar_experimento", "chave": "preco_por_porte", "percentualHoldout": 10 }
 { "acao": "desligar_experimento", "chave": "preco_por_porte" }
 ```
+
+**Autorização**: quando `OWNER_OPERATIONS_TOKEN` está definido, ligar/desligar experimento exige o token do
+DONO — o token do worker (`INTERNAL_JOB_TOKEN`), sozinho, **não** pode mexer na flag. Sem
+`OWNER_OPERATIONS_TOKEN`, cai no token do worker (padrão seguro).
+
+**Piso do holdout**: `percentualHoldout` só aceita valores entre **10 e 90**. Não é possível zerar o
+holdout por aqui — os 10% de controle são a garantia desta fase. Omitir o campo usa 10%.
 
 O `GET /api/internal/operations` lista o estado de cada experimento registrado.
 
@@ -39,12 +46,19 @@ O preço do contato varia pelo **porte** do pedido:
 | médio   | R$ 30  | `PRECO_PORTE_MEDIO_CENTAVOS` (3000) |
 | grande  | R$ 45  | `PRECO_PORTE_GRANDE_CENTAVOS` (4500) |
 
-**Piso**: nenhum porte fica **abaixo de `PRECO_POR_CLIENTE_CENTAVOS`** (padrão R$ 20). O porte é derivado
-do snapshot do cálculo (`Lead.resultado`): valor estimado ou área; sem sinal, "pequeno" (conservador, cai
-no piso). O profissional **vê o preço antes do QUERO ESTE**, como hoje — a oferta mostra o valor que será
-cobrado (o persistido na entrega).
+**Piso**: nenhum porte fica **abaixo de `PRECO_POR_CLIENTE_CENTAVOS`** (que agora tem piso de R$ 20 na
+própria config — ver src/lib/proposta.ts). O porte é derivado de um **sinal numérico que o SERVIDOR grava**
+em `Lead.resultado` na criação do pedido (src/app/api/lead/route.ts): `valorMaxCentavos` (teto estimado da
+faixa) e `areaM2` (área efetiva). São os únicos sinais numéricos persistidos — o resto de `resultado` é
+texto (`summary`/`materials`). Sem sinal (pedido legado, calculadora de quantidade sem área, link /ir sem
+cálculo), "pequeno" (conservador, cai no piso). O profissional **vê o preço antes do QUERO ESTE**, como
+hoje — a oferta mostra o valor que será cobrado (o persistido na entrega).
 
 Desligado ou no holdout: o preço é `PRECO_POR_CLIENTE_CENTAVOS` — **idêntico ao de hoje**.
+
+A **exposição** (`experimento_exposicao`) é registrada quando a oferta **sai** ao profissional (outbox),
+uma vez por entrega e com `deliveryId` — não na seleção —, para não contar ofertas retidas/canceladas
+antes de ele ver o preço.
 
 ### `ate_3_orcamentos` — SÓ registrado/documentado, SEM comportamento
 

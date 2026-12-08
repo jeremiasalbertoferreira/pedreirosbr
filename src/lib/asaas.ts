@@ -5,6 +5,7 @@ import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada, precoPorClienteCen
 import { getCidade } from "./data/cidades";
 import { disjuntorPausado } from "./disjuntor";
 import { podeRepassar } from "./repasse";
+import { saldoCreditos } from "./creditos";
 
 export function asaasConfigurado(): boolean {
   return !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "");
@@ -360,6 +361,10 @@ export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<Resu
   // Garantia do dono: nunca cobrar enquanto restarem clientes grátis (a cota pode ter voltado, ex.:
   // callback failed de uma entrega grátis depois de a oferta paga sair). Reconta NA EMISSÃO.
   if (await gratisConfirmados(d.professionalId) < pedidosGratisLimite()) return { ok: false, motivo: "ainda_tem_gratis", leadDeliveryId };
+  // Garantia do dono (fase 12): nunca cobrar enquanto houver CRÉDITO extra. Uma indicação/ajuste/crédito 72 h
+  // concedido entre a oferta e o QUERO ESTE (ou enquanto aguarda o CPF) torna o contato gratuito via crédito.
+  // Reconta NA EMISSÃO: o chamador cancela a oferta e redistribui (o pedido chega como CREDITO, sem cobrança).
+  if (await saldoCreditos(prisma, d.professionalId) > 0) return { ok: false, motivo: "tem_credito", leadDeliveryId };
   const prof = d.professional;
   if (!prof.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado", leadDeliveryId };
   if (!prof.cpf) return { ok: false, motivo: "cpf_ausente", leadDeliveryId };

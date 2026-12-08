@@ -52,7 +52,7 @@ beforeEach(async () => {
   await prisma.billingSubscription.deleteMany();
   await prisma.evento.deleteMany();
   await prisma.territory.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP', assinaturaAtiva: true } });
   Object.assign(process.env, {
     WHATSAPP_APP_SECRET: 'test-app-secret', WHATSAPP_PHONE_NUMBER_ID: 'test-phone',
@@ -86,7 +86,7 @@ after(async () => {
   await prisma.profilePhoto.deleteMany();
   await prisma.evento.deleteMany();
   await prisma.verificationRequest.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.deleteMany();
   await prisma.$disconnect();
 });
@@ -298,6 +298,9 @@ test('nominal: depois do limite do nomeado vira oferta paga (não vai a outro)',
 test('nominal: assinante em dia recebe (sem cobrança por cliente)', async () => {
   await criarProfissional({ id: 'p1', whatsapp: '11999990001', status: 'assinante', cpf: CPF });
   await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', activePaymentId: 'pay_x' } });
+  // Fase 12 (ordem grátis → crédito → assinatura → pago): o assinante já tem o grátis esgotado.
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await prisma.leadDelivery.create({ data: { leadId: (await criarLead({ whatsapp: '11955550099' })).id, professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE', entregueEm: new Date() } });
   const lead = await criarLead({ preferredProfessionalId: 'p1' });
   const r = await entregar(lead.id);
   assert.equal(r.tipo, 'ASSINATURA');

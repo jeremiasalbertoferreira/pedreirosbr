@@ -21,13 +21,16 @@ require.extensions['.ts'] = (module, filename) => {
 const { NextRequest } = require('next/server');
 const { prisma } = require('../src/lib/db.ts');
 const meta = require('../src/app/api/whatsapp/webhook/route.ts');
-const { distribuirLeadModeloNovo } = require('../src/lib/modelo-novo.ts');
+const leadRoute = require('../src/app/api/lead/route.ts');
+const operations = require('../src/app/api/internal/operations/route.ts');
+const { distribuirLeadModeloNovo, expirarEntregasVencidas } = require('../src/lib/modelo-novo.ts');
 const { processarOutbox } = require('../src/lib/outbox.ts');
 const { registrarEntrada } = require('../src/lib/contato-whatsapp.ts');
+const { CONSENT_VERSION_CLIENTE } = require('../src/lib/public-request.ts');
 const creditos = require('../src/lib/creditos.ts');
 const exp = require('../src/lib/experimentos.ts');
 
-let calls;
+let calls, mode;
 beforeEach(async () => {
   await prisma.creditoMovimento.deleteMany();
   await prisma.webhookReceipt.deleteMany();
@@ -36,6 +39,7 @@ beforeEach(async () => {
   await prisma.contatoWhatsapp.deleteMany();
   await prisma.verificationRequest.deleteMany();
   await prisma.evento.deleteMany();
+  await prisma.requestLimit.deleteMany();
   await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
   await prisma.billingPayment.deleteMany();
@@ -62,11 +66,22 @@ beforeEach(async () => {
   delete process.env.INDICACAO_CREDITOS;
   delete process.env.CREDITO_72H_ENABLED;
   delete process.env.CREDITO_72H_MAX_30D;
-  calls = [];
+  calls = []; mode = '';
   global.fetch = async (url, init) => {
     const u = new URL(url);
     calls.push({ path: u.pathname, method: init.method, body: init.body ? JSON.parse(init.body) : null });
-    if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) return json({ messages: [{ id: 'out-' + calls.length }] });
+    if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) {
+      if (mode === 'message-4xx') return new Response(JSON.stringify({ error: { code: 131009 } }), { status: 400 });
+      return json({ messages: [{ id: 'out-' + calls.length }] });
+    }
+    // Asaas: só o DELETE de cobrança (cancelamento) é esperado nos fluxos de crédito.
+    if (u.hostname === 'api-sandbox.asaas.com') {
+      if (/^\/v3\/payments\/[^/]+$/.test(u.pathname) && init.method === 'DELETE') return json({ deleted: true, id: u.pathname.split('/').pop() });
+      if (u.pathname === '/v3/customers' && init.method === 'GET') return json({ data: [], hasMore: false });
+      if (u.pathname === '/v3/customers' && init.method === 'POST') return json({ id: 'cus_test' });
+      if (u.pathname === '/v3/payments' && init.method === 'POST') return json({ id: 'pay_' + calls.length, invoiceUrl: 'https://sandbox.asaas.com/i/pay_' + calls.length });
+      if (/^\/v3\/payments\/[^/]+$/.test(u.pathname) && init.method === 'GET') return json({ id: u.pathname.split('/').pop(), invoiceUrl: 'https://sandbox.asaas.com/i/x' });
+    }
     throw new Error('Rede não permitida no teste: ' + init.method + ' ' + u.pathname);
   };
 });
@@ -349,7 +364,8 @@ test('experimento desligado = preço idêntico ao de hoje (R$ 20) e sem exposiç
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
   await esgotarGratis('p1', 1);
-  const l = await criarLead({ resultado: { summary: 'Obra grande', totalCentavos: 900000 } });
+  // Shape REAL gravado pela rota de lead: valorMaxCentavos (porte grande).
+  const l = await criarLead({ resultado: { summary: 'Obra grande', materials: '', valorMaxCentavos: 900000 } });
   const r = await distribuirLeadModeloNovo(l.id);
   assert.equal(r.tipo, 'PAGO');
   const d = await prisma.leadDelivery.findFirst({ where: { leadId: l.id } });
@@ -357,22 +373,47 @@ test('experimento desligado = preço idêntico ao de hoje (R$ 20) e sem exposiç
   assert.equal(await prisma.evento.count({ where: { tipo: 'experimento_exposicao' } }), 0);
 });
 
-test('preco_por_porte ligado: preço pelo porte, nunca abaixo do piso; exposição registrada', async () => {
+test('preco_por_porte ligado: preço pelo porte (shape real), nunca < piso; exposição no envio, com deliveryId', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   // holdout 0 ⇒ todo mundo no tratamento, para o teste ser determinístico.
   await prisma.experimento.create({ data: { chave: 'preco_por_porte', ligado: true, percentualHoldout: 0 } });
   await criarProfissional({ cpf: CPF });
   await esgotarGratis('p1', 1);
-  const l = await criarLead({ resultado: { summary: 'Obra grande', totalCentavos: 900000 } });
+  await registrarEntrada(prisma, '5511999990001', new Date()); // janela aberta para a oferta sair
+  const l = await criarLead({ resultado: { summary: 'Obra grande', materials: '', valorMaxCentavos: 900000 } });
   const r = await distribuirLeadModeloNovo(l.id);
   assert.equal(r.tipo, 'PAGO');
   const d = await prisma.leadDelivery.findFirst({ where: { leadId: l.id } });
   assert.equal(d.valorCentavos, 4500); // porte grande
   assert.ok(d.valorCentavos >= 2000); // nunca abaixo do piso
+  // Exposição só quando a oferta SAI ao profissional (não na seleção).
+  assert.equal(await prisma.evento.count({ where: { tipo: 'experimento_exposicao' } }), 0);
+  await processarOutbox();
   const ev = await prisma.evento.findFirst({ where: { tipo: 'experimento_exposicao' } });
   assert.ok(ev);
+  assert.equal(ev.deliveryId, d.id); // exposição amarrada à entrega
   assert.equal(ev.dados.experimento, 'preco_por_porte');
   assert.equal(ev.dados.holdout, false);
+  assert.equal(ev.dados.porte, 'grande');
+});
+
+test('porte vem do shape REAL gravado pela rota de lead (área grande → preço grande)', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await prisma.experimento.create({ data: { chave: 'preco_por_porte', ligado: true, percentualHoldout: 0 } });
+  const body = { whatsapp: '11955550000', uf: 'SP', territorySlug: 'sao-paulo-sp', servico: 'reboco',
+    valores: { area: 300, acabamento: 'liso' }, consentVersion: CONSENT_VERSION_CLIENTE, quoteConsent: true };
+  const resp = await leadRoute.POST(new NextRequest('http://localhost/api/lead', { method: 'POST',
+    body: JSON.stringify(body), headers: { 'content-type': 'application/json' } }));
+  assert.equal((await resp.json()).ok, true);
+  const lead = await prisma.lead.findFirst({ orderBy: { createdAt: 'desc' } });
+  // A rota persistiu um sinal numérico de porte (não existia antes: só summary/materials).
+  assert.equal(typeof lead.resultado.valorMaxCentavos, 'number');
+  assert.ok(lead.resultado.valorMaxCentavos > 0);
+  assert.equal(exp.porteDoPedido(lead), 'grande'); // 300 m² de reboco → obra grande
+  // E o preço do contato segue o porte (tratamento), nunca abaixo do piso.
+  const pc = await exp.precoDoContato(prisma, lead, 'pX');
+  assert.equal(pc.valorCentavos, 4500);
+  assert.ok(pc.valorCentavos >= 2000);
 });
 
 test('preco_por_porte nunca abaixo do piso mesmo com valores de env menores', async () => {
@@ -402,12 +443,13 @@ test('atribuição determinística e holdout ~10% estável', async () => {
   assert.ok(frac > 0.07 && frac < 0.13, `holdout fora do esperado: ${frac}`);
 });
 
-test('porteDoPedido deriva porte do snapshot', () => {
-  assert.equal(exp.porteDoPedido({ resultado: { totalCentavos: 900000 } }), 'grande');
-  assert.equal(exp.porteDoPedido({ resultado: { totalCentavos: 200000 } }), 'medio');
-  assert.equal(exp.porteDoPedido({ resultado: { totalCentavos: 50000 } }), 'pequeno');
+test('porteDoPedido deriva porte do shape real (valorMaxCentavos / areaM2)', () => {
+  assert.equal(exp.porteDoPedido({ resultado: { valorMaxCentavos: 900000 } }), 'grande');
+  assert.equal(exp.porteDoPedido({ resultado: { valorMaxCentavos: 200000 } }), 'medio');
+  assert.equal(exp.porteDoPedido({ resultado: { valorMaxCentavos: 50000 } }), 'pequeno');
+  assert.equal(exp.porteDoPedido({ resultado: { summary: 'x', materials: 'y' } }), 'pequeno'); // só texto: conservador
   assert.equal(exp.porteDoPedido({ resultado: null }), 'pequeno'); // sem sinal: conservador
-  assert.equal(exp.porteDoPedido({ resultado: { area: 120 } }), 'grande');
+  assert.equal(exp.porteDoPedido({ resultado: { areaM2: 120 } }), 'grande');
 });
 
 test('ate_3_orcamentos só registrado, sem comportamento (não atribui tratamento)', async () => {
@@ -416,4 +458,130 @@ test('ate_3_orcamentos só registrado, sem comportamento (não atribui tratament
   // Não implementado ⇒ controle mesmo ligado.
   assert.equal(a.holdout, true);
   assert.equal(a.variante, exp.CONTROLE);
+});
+
+// ===========================================================================
+// 5. Correções da revisão
+// ===========================================================================
+
+test('entrega CREDITO que falha no envio (4xx) devolve o crédito e volta o pedido à fila', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  await esgotarGratis('p1', 1);
+  await creditos.ajusteOperador('p1', 1, 'crédito');
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  mode = 'message-4xx'; // o envio do telefone falha definitivamente
+  const l = await criarLead({ whatsapp: '11955557777' });
+  await entregar(l.id); // distribui (CREDITO, consome) e tenta enviar (falha 4xx)
+  const d = await prisma.leadDelivery.findFirst({ where: { leadId: l.id } });
+  assert.equal(d.estado, 'CANCELADO');
+  assert.equal(await saldo(), 1, 'crédito devolvido');
+  assert.equal((await prisma.lead.findUnique({ where: { id: l.id } })).deliveryState, 'WAITING_PROFESSIONAL');
+  assert.equal(await prisma.creditoMovimento.count({ where: { professionalId: 'p1', tipo: 'ESTORNO' } }), 1);
+});
+
+test('entrega CREDITO que expira (7 dias) devolve o crédito', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  await esgotarGratis('p1', 1);
+  await creditos.ajusteOperador('p1', 1, 'crédito');
+  const l = await criarLead({ whatsapp: '11955558888' });
+  const r = await distribuirLeadModeloNovo(l.id); // CREDITO ENVIANDO (consome), sem outbox
+  assert.equal(r.tipo, 'CREDITO');
+  assert.equal(await saldo(), 0);
+  await prisma.lead.update({ where: { id: l.id }, data: { createdAt: new Date(Date.now() - 9 * 86400000) } });
+  await expirarEntregasVencidas();
+  assert.equal((await prisma.leadDelivery.findFirst({ where: { leadId: l.id } })).estado, 'EXPIRADO');
+  assert.equal(await saldo(), 1, 'crédito devolvido na expiração');
+});
+
+test('oferta paga aberta: crédito concedido antes do QUERO ESTE não cobra, entrega por crédito ao mesmo profissional', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  await esgotarGratis('p1', 1);
+  const l = await criarLead({ whatsapp: '11955559999' });
+  await distribuirLeadModeloNovo(l.id); // oferta PAGO
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await processarOutbox(); // envia a oferta (ofertaEnviadaEm)
+  // Crédito chega entre a oferta e o QUERO ESTE (ex.: indicação concluída).
+  await creditos.ajusteOperador('p1', 2, 'indicação');
+  await webhook('QUERO ESTE', { id: 'q1' });
+  assert.equal(paymentPosts().length, 0, 'não cobra: há crédito');
+  const d = await prisma.leadDelivery.findFirst({ where: { leadId: l.id } });
+  assert.equal(d.tipo, 'CREDITO'); // MESMA entrega convertida (índice único leadId+profId respeitado)
+  assert.equal(await saldo(), 1); // 2 concedidos − 1 consumido
+  assert.ok(textos().some(t => t.includes('11955559999')), 'telefone entregue por crédito');
+});
+
+test('72h: dois CLIENTE NAO RESPONDEU concorrentes creditam no máximo 1 (teto 1/30 dias sob trava)', async () => {
+  await criarProfissional({ cpf: CPF });
+  const agora = new Date();
+  await entregaPaga('p1', new Date(agora.getTime() - 4 * 86400000));
+  await entregaPaga('p1', new Date(agora.getTime() - 5 * 86400000));
+  await Promise.all([
+    creditos.registrarCredito72h(await prof('p1'), agora),
+    creditos.registrarCredito72h(await prof('p1'), agora),
+  ]);
+  assert.equal(await prisma.creditoMovimento.count({ where: { professionalId: 'p1', tipo: 'CREDITO_72H' } }), 1);
+  assert.equal(await saldo(), 1);
+});
+
+test('indicação: auto-indicação por CPF descoberto depois estorna o crédito', async () => {
+  process.env.PERFIL_PUBLICO_ENABLED = 'true';
+  await criarProfissional({ id: 'pA', whatsapp: '11999990001', slug: 'joao-eeeee', perfilPublicoOptIn: true, cpf: CPF });
+  await criarProfissional({ id: 'pB', whatsapp: '11999990002', indicadoPorProfessionalId: 'pA' }); // ainda sem CPF
+  await webhook('PUBLICAR PERFIL', { id: 'pub1', from: '5511999990002' });
+  assert.equal(await saldo('pA'), 2); // creditou: CPF do indicado ainda não comparável
+  // O indicado informa um CPF igual ao do indicador (auto-indicação por dois números).
+  await prisma.professional.update({ where: { id: 'pB' }, data: { cpf: CPF } });
+  await creditos.reconciliarIndicacaoPorCpf('pB');
+  assert.equal(await saldo('pA'), 0, 'crédito de indicação estornado');
+});
+
+function opReq(body, token) {
+  return new NextRequest('http://localhost/api/internal/operations', { method: 'POST',
+    body: JSON.stringify(body), headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` } });
+}
+
+test('ligar_experimento: holdout abaixo de 10% é recusado (garantia do holdout)', async () => {
+  process.env.INTERNAL_JOB_TOKEN = 'jobtok';
+  delete process.env.OWNER_OPERATIONS_TOKEN;
+  const r0 = await operations.POST(opReq({ acao: 'ligar_experimento', chave: 'preco_por_porte', percentualHoldout: 0 }, 'jobtok'));
+  assert.equal(r0.status, 400);
+  assert.equal((await r0.json()).error, 'holdout_invalido');
+  const r10 = await operations.POST(opReq({ acao: 'ligar_experimento', chave: 'preco_por_porte', percentualHoldout: 10 }, 'jobtok'));
+  assert.equal(r10.status, 200);
+  assert.equal((await prisma.experimento.findUnique({ where: { chave: 'preco_por_porte' } })).percentualHoldout, 10);
+});
+
+test('experimento/ajuste exigem o token do DONO quando OWNER_OPERATIONS_TOKEN está definido', async () => {
+  process.env.INTERNAL_JOB_TOKEN = 'jobtok';
+  process.env.OWNER_OPERATIONS_TOKEN = 'ownertok';
+  // Token do worker é recusado para ligar experimento.
+  const rJob = await operations.POST(opReq({ acao: 'ligar_experimento', chave: 'preco_por_porte', percentualHoldout: 10 }, 'jobtok'));
+  assert.equal(rJob.status, 403);
+  assert.equal((await rJob.json()).error, 'requer_token_do_dono');
+  // Token do dono liga.
+  const rDono = await operations.POST(opReq({ acao: 'ligar_experimento', chave: 'preco_por_porte', percentualHoldout: 10 }, 'ownertok'));
+  assert.equal(rDono.status, 200);
+  // Ajuste de crédito também exige o dono.
+  await criarProfissional({ id: 'pz', whatsapp: '11999990009' });
+  const rAjJob = await operations.POST(opReq({ acao: 'ajuste_credito', professionalId: 'pz', delta: 1, motivo: 'x' }, 'jobtok'));
+  assert.equal(rAjJob.status, 403);
+  const rAjDono = await operations.POST(opReq({ acao: 'ajuste_credito', professionalId: 'pz', delta: 1, motivo: 'x' }, 'ownertok'));
+  assert.equal(rAjDono.status, 200);
+  assert.equal(await saldo('pz'), 1);
+});
+
+test('MEUS PEDIDOS mostra grátis e créditos também para assinante (os dois saldos)', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '10';
+  await criarProfissional({ cpf: CPF, status: 'assinante' });
+  await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_p1', activePaymentId: 'pay_p1' } });
+  await creditos.ajusteOperador('p1', 3, 'bônus');
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await webhook('MEUS PEDIDOS', { id: 'm1' });
+  const t = textos().join('\n');
+  assert.ok(/Assinatura: ativa/.test(t));
+  assert.ok(/Clientes gr[áa]tis: 10 de 10/.test(t), 'mostra grátis mesmo para assinante');
+  assert.ok(/3 cr[ée]ditos/.test(t));
 });

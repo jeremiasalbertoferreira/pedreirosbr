@@ -61,6 +61,16 @@ export async function consumirCreditoNaEntrega(tx: Prisma.TransactionClient, pro
 }
 
 /**
+ * Argumento do ESTORNO idempotente de um crédito cujo CONTATO comprovadamente NÃO foi entregue (entrega
+ * CREDITO cancelada/expirada/falhada). Devolve +1 ao ledger, uma vez por entrega (chave `estorno:<id>`).
+ * Entra como `PrismaPromise` numa transação que encerra a entrega — o consumo (-1) não fica órfão. Só deve
+ * ser emitido para entregas tipo CREDITO. `skipDuplicates` torna um retry seguro (não lança P2002).
+ */
+export function estornoCreditoArg(professionalId: string, deliveryId: string): Prisma.CreditoMovimentoCreateManyArgs {
+  return { skipDuplicates: true, data: [{ professionalId, tipo: "ESTORNO", delta: 1, chave: `estorno:${deliveryId}`, motivo: "contato não entregue: crédito devolvido" }] };
+}
+
+/**
  * Credita INDICACAO a quem indicou ESTE profissional, no momento em que ELE publica o perfil. Uma vez só
  * por indicado (idempotente pela chave "ind:<indicadoId>"). Bloqueia auto-indicação: mesmo id, mesmo
  * telefone ou mesmo CPF entre indicador e indicado não gera crédito. Nunca lança (engole erros). Devolve
@@ -134,44 +144,88 @@ export async function registrarCredito72h(professional: Professional, agora: Dat
   }
   const limiteInicio = new Date(agora.getTime() - 7 * 86400000);  // até 7 dias depois da entrega
   const limiteFim = new Date(agora.getTime() - 72 * 3600000);     // pelo menos 72 h depois da entrega
-  // Entregas pagas, entregues na janela, que ainda não geraram este crédito.
-  const candidatas = await prisma.leadDelivery.findMany({
-    where: { professionalId: professional.id, tipo: "PAGO", estado: "ENTREGUE",
-      entregueEm: { gte: limiteInicio, lte: limiteFim } },
-    orderBy: { entregueEm: "desc" }, select: { id: true },
-  });
-  if (!candidatas.length) {
-    // Há pagamento recente, mas ainda dentro das 72 h? Mensagem específica ajuda o profissional.
-    const recente = await prisma.leadDelivery.count({ where: { professionalId: professional.id, tipo: "PAGO", estado: "ENTREGUE", entregueEm: { gt: limiteFim } } });
-    return recente
-      ? `${primeiroNome}, o crédito por cliente que não respondeu só vale a partir de 72 horas depois que você recebeu o contato. Tente de novo mais tarde; nada foi cobrado nem estornado.`
-      : `${primeiroNome}, não encontrei um contato pago seu entre 72 horas e 7 dias atrás para aplicar este crédito. Ele vale só para contatos que você pagou e o cliente não respondeu. Em dúvida, fale em contato@jeafex.com.br.`;
-  }
-  const jaCreditadas = new Set((await prisma.creditoMovimento.findMany({
-    where: { professionalId: professional.id, tipo: "CREDITO_72H", chave: { in: candidatas.map(c => `c72:${c.id}`) } },
-    select: { chave: true },
-  })).map(m => m.chave));
-  const alvo = candidatas.find(c => !jaCreditadas.has(`c72:${c.id}`));
-  if (!alvo) {
-    return `${primeiroNome}, você já usou o crédito por cliente que não respondeu para os seus contatos pagos recentes. Nada foi cobrado nem estornado.`;
-  }
-  // Teto de 1 (ou CREDITO_72H_MAX_30D) por 30 dias por pedreiro.
-  const desde30d = new Date(agora.getTime() - 30 * 86400000);
-  const no30d = await prisma.creditoMovimento.count({ where: { professionalId: professional.id, tipo: "CREDITO_72H", createdAt: { gte: desde30d } } });
-  if (no30d >= credito72hMax30d()) {
-    return `${primeiroNome}, este crédito é limitado a ${credito72hMax30d()} por mês e você já usou o do período. Ele volta a ficar disponível depois de 30 dias. Nada foi cobrado nem estornado.`;
-  }
-  try {
-    await prisma.creditoMovimento.create({ data: {
+  // Seleção, teto e concessão na MESMA transação, sob FOR UPDATE do profissional: dois CLIENTE NAO
+  // RESPONDEU concorrentes, com entregas pagas distintas, não furam o teto de 1/30 dias (a corrida é
+  // serializada). A chave única c72:<deliveryId> ainda impede repetir a mesma entrega.
+  const resultado = await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "Professional" WHERE id = ${professional.id} FOR UPDATE`;
+    // Só contatos PAGO cujo telefone foi REALMENTE entregue (cobrança EMITIDA, não em revisão/estorno).
+    const candidatas = await tx.leadDelivery.findMany({
+      where: { professionalId: professional.id, tipo: "PAGO", estado: "ENTREGUE",
+        cobrancaEstado: { not: "REVIEW" }, entregueEm: { gte: limiteInicio, lte: limiteFim } },
+      orderBy: { entregueEm: "desc" }, select: { id: true },
+    });
+    if (!candidatas.length) {
+      const recente = await tx.leadDelivery.count({ where: { professionalId: professional.id, tipo: "PAGO", estado: "ENTREGUE", cobrancaEstado: { not: "REVIEW" }, entregueEm: { gt: limiteFim } } });
+      return { motivo: recente ? "dentro_72h" : "sem_elegivel" } as const;
+    }
+    const jaCreditadas = new Set((await tx.creditoMovimento.findMany({
+      where: { professionalId: professional.id, tipo: "CREDITO_72H", chave: { in: candidatas.map(c => `c72:${c.id}`) } },
+      select: { chave: true },
+    })).map(m => m.chave));
+    const alvo = candidatas.find(c => !jaCreditadas.has(`c72:${c.id}`));
+    if (!alvo) return { motivo: "ja_usou_estas" } as const;
+    // Teto de CREDITO_72H_MAX_30D por 30 dias por pedreiro (contado sob a trava).
+    const desde30d = new Date(agora.getTime() - 30 * 86400000);
+    const no30d = await tx.creditoMovimento.count({ where: { professionalId: professional.id, tipo: "CREDITO_72H", createdAt: { gte: desde30d } } });
+    if (no30d >= credito72hMax30d()) return { motivo: "teto_30d" } as const;
+    await tx.creditoMovimento.create({ data: {
       professionalId: professional.id, tipo: "CREDITO_72H", delta: 1,
       chave: `c72:${alvo.id}`, motivo: "cliente não respondeu (pago, 72h–7d)",
     } });
-  } catch {
-    return `${primeiroNome}, não consegui registrar o crédito agora. Tente de novo em instantes; nada foi cobrado nem estornado.`;
+    const saldo = await saldoCreditos(tx, professional.id);
+    return { motivo: "creditado", saldo } as const;
+  }).catch(() => ({ motivo: "erro" } as const));
+
+  switch (resultado.motivo) {
+    case "dentro_72h":
+      return `${primeiroNome}, o crédito por cliente que não respondeu só vale a partir de 72 horas depois que você recebeu o contato. Tente de novo mais tarde; nada foi cobrado nem estornado.`;
+    case "sem_elegivel":
+      return `${primeiroNome}, não encontrei um contato pago seu entre 72 horas e 7 dias atrás para aplicar este crédito. Ele vale só para contatos que você pagou e o cliente não respondeu. Em dúvida, fale em contato@jeafex.com.br.`;
+    case "ja_usou_estas":
+      return `${primeiroNome}, você já usou o crédito por cliente que não respondeu para os seus contatos pagos recentes. Nada foi cobrado nem estornado.`;
+    case "teto_30d":
+      return `${primeiroNome}, este crédito é limitado a ${credito72hMax30d()} por mês e você já usou o do período. Ele volta a ficar disponível depois de 30 dias. Nada foi cobrado nem estornado.`;
+    case "creditado":
+      return `Pronto, ${primeiroNome}: como o cliente não respondeu, adicionamos 1 crédito à sua conta (não estornamos o Pix — é um crédito para o próximo contato). ` +
+        `Você tem ${resultado.saldo} ${resultado.saldo === 1 ? "crédito" : "créditos"}. O próximo contato será entregue usando um crédito, sem nova cobrança. Responda MEUS PEDIDOS para ver sua situação.`;
+    default:
+      return `${primeiroNome}, não consegui registrar o crédito agora. Tente de novo em instantes; nada foi cobrado nem estornado.`;
   }
-  const saldo = await saldoCreditos(prisma, professional.id);
-  return `Pronto, ${primeiroNome}: como o cliente não respondeu, adicionamos 1 crédito à sua conta (não estornamos o Pix — é um crédito para o próximo contato). ` +
-    `Você tem ${saldo} ${saldo === 1 ? "crédito" : "créditos"}. O próximo contato será entregue usando um crédito, sem nova cobrança. Responda MEUS PEDIDOS para ver sua situação.`;
+}
+
+/**
+ * Reconciliação anti-fraude de indicação por CPF (fase 12). Chamada quando o CPF de um profissional passa
+ * a ser conhecido (ex.: ao enviar o CPF para uma cobrança). Se o indicador e o indicado forem a MESMA
+ * pessoa pelo CPF (auto-indicação por dois telefones), ESTORNA o crédito de indicação já concedido, uma
+ * vez (chave `estorno-ind:<indicadoId>`). Nunca lança nem expõe o documento. O telefone já é comparado na
+ * concessão (creditarIndicacaoAoPublicar); isto fecha o caso em que o CPF só aparece depois.
+ */
+export async function reconciliarIndicacaoPorCpf(professionalId: string): Promise<void> {
+  try {
+    const p = await prisma.professional.findUnique({ where: { id: professionalId } });
+    if (!p?.cpf) return;
+    // Direção 1: este profissional é o INDICADO.
+    if (p.indicadoPorProfessionalId) {
+      const indicador = await prisma.professional.findUnique({ where: { id: p.indicadoPorProfessionalId } });
+      if (indicador?.cpf && indicador.cpf === p.cpf) await estornarIndicacao(indicador.id, p.id);
+    }
+    // Direção 2: este profissional é o INDICADOR de alguém com o mesmo CPF.
+    const indicados = await prisma.professional.findMany({ where: { indicadoPorProfessionalId: professionalId, cpf: p.cpf } });
+    for (const y of indicados) await estornarIndicacao(professionalId, y.id);
+  } catch {
+    // Reconciliação best-effort: nunca quebra o fluxo de CPF/cobrança.
+  }
+}
+
+/** Estorna (idempotente) o crédito de indicação de um par indicador→indicado. */
+async function estornarIndicacao(indicadorId: string, indicadoId: string): Promise<void> {
+  const mov = await prisma.creditoMovimento.findUnique({ where: { chave: `ind:${indicadoId}` } });
+  if (!mov || mov.professionalId !== indicadorId || mov.delta <= 0) return;
+  await prisma.creditoMovimento.createMany({ skipDuplicates: true, data: [{
+    professionalId: indicadorId, tipo: "ESTORNO", delta: -mov.delta,
+    chave: `estorno-ind:${indicadoId}`, motivo: "auto-indicação detectada pelo CPF",
+  }] });
 }
 
 /**
