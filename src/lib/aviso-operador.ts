@@ -29,6 +29,42 @@ export function nomeModeloAvisoOperador(): string {
   return process.env.WHATSAPP_TEMPLATE_ALERT ?? "aviso_operador";
 }
 
+/**
+ * Aviso ao operador de que há uma FOTO de perfil para moderar. Texto livre (dentro da janela de 24h
+ * do operador). Não contém dados do cliente nem os bytes da imagem: só o código curto da foto.
+ */
+export function textoAvisoFotoLivre(codigo: string): string {
+  const c = codigo.slice(0, 16);
+  return [
+    "Aviso ao operador — PedreirosBR.",
+    "",
+    "Há uma nova foto de perfil para moderar.",
+    `Código da foto: ${c}`,
+    "",
+    `Para publicar: APROVAR FOTO ${c}. Para recusar/remover: REMOVER FOTO ${c}.`,
+  ].join("\n");
+}
+
+/**
+ * Mesma informação pelo modelo aprovado aviso_operador (fora da janela de 24h). Parâmetros curtos e
+ * sem conteúdo sensível: reaproveita os 4 campos de texto do modelo, sem telefone de cliente.
+ */
+export function montarAvisoOperadorFoto(codigo: string) {
+  const c = codigo.slice(0, 16);
+  const situacao = "Nova foto de perfil para moderar.";
+  const resumo = `Foto ${c} aguardando moderação.`;
+  const acao = `Responda APROVAR FOTO ${c} ou REMOVER FOTO ${c}.`;
+  return {
+    template: nomeModeloAvisoOperador(),
+    parametros: [
+      { type: "text" as const, text: situacao },
+      { type: "text" as const, text: resumo },
+      { type: "text" as const, text: "-" },
+      { type: "text" as const, text: acao },
+    ],
+  };
+}
+
 export function montarAvisoOperador(opts: {
   cidade: string;
   resumo: string;

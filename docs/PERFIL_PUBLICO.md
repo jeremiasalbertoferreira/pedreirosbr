@@ -17,10 +17,45 @@ Para desligar de novo, basta `PERFIL_PUBLICO_ENABLED=false`.
 | Sobre (apresentação) | `perfilBio`, escrita pelo pedreiro | se preenchida |
 | Serviços | `perfilServicos`, lista fechada escolhida pelo pedreiro | se preenchida |
 | Botão "Chamar no WhatsApp" | `Professional.whatsapp` | só com `perfilWhatsappPublico = true` |
+| Fotos de obras | `ProfilePhoto` (aprovadas), servidas por `/pedreiro/<slug>/foto/<codigo>` | com `PORTFOLIO_ENABLED` e fotos aprovadas |
+| Disponibilidade (a partir de / dias) | `disponivelAPartirDe`, `diasAtendimento` | se informada e atualizada há ≤ 30 dias |
 | Compartilhar no WhatsApp / copiar link | endereço da página | sempre |
 | "É pedreiro? Tenha seu perfil público grátis" → `/para-pedreiros` | — | sempre (atrai cadastros) |
 
-Não há fotos nem avaliações nesta versão (ver "Próximos passos").
+Avaliações ainda não aparecem (ver "Próximos passos").
+
+## Portfólio de fotos (fase 2)
+
+- **Armazenamento no próprio Postgres** (`ProfilePhoto`, bytes da imagem já processada). Entra no backup cifrado
+  diário e não se perde no redeploy. Flag `PORTFOLIO_ENABLED` (padrão **true**; só `false` desliga). Desligado:
+  nenhuma foto aparece, a rota de imagem responde 404 e nenhum envio é aceito.
+- **Limites**: até 8 fotos publicadas por profissional; entrada até 6 MB; saída WebP com no máximo 1600 px no lado
+  maior e ~400 KB (a qualidade é reduzida se passar). Processamento com `sharp`.
+- **Sem metadados**: a saída WebP não carrega EXIF/GPS (o `sharp` não copia metadados; aplicamos `rotate()` antes,
+  para respeitar a orientação, e não chamamos `withMetadata`). Só JPEG/PNG/WebP/HEIC decodificável é aceito.
+- **Moderação prévia**: toda foto entra como PENDENTE e só aparece depois de APROVADA. O operador
+  (`OWNER_ALERT_WHATSAPP`) é avisado pelo caminho de aviso ao operador (texto livre dentro da janela de 24 h;
+  fora dela, o modelo `aviso_operador` com parâmetros curtos) e modera por WhatsApp, só do número do operador:
+  `APROVAR FOTO <codigo>` / `REMOVER FOTO <codigo>`. `REMOVER FOTO` também despublica foto já aprovada. O código é
+  curto e aleatório (nunca o id interno). Toda ação fica em `PhotoModerationLog` (quem, quando, sem bytes).
+- **Licença**: ao enviar, o pedreiro declara que a foto é dele/autorizada e não mostra rosto nem endereço de
+  cliente; o aceite é registrado (`ProfilePhoto.licencaAceitaEm`). O próprio pedreiro pode remover as fotos dele.
+- **Rota de imagem**: `/pedreiro/<slug>/foto/<codigo>` serve os bytes só se o portfólio está ligado, o perfil está
+  publicado/ativo, o slug bate e a foto está aprovada; 404 caso contrário. Cache curto (a aprovação pode ser revogada).
+
+## Disponibilidade (só de exibição)
+
+`disponivelAPartirDe` (data) e `diasAtendimento` (dias da semana), com "atualizado em". **Não influencia a
+distribuição de pedidos.** A página oculta a disponibilidade se tiver mais de 30 dias sem atualização.
+
+## Edição pela página (link mágico)
+
+`EDITAR PERFIL` (WhatsApp do próprio pedreiro) devolve um link de uso único (token guardado só em hash, validade
+30 min, no padrão do `VerificationRequest`) que abre `/pedreiro/editar` com uma sessão curta (cookie httpOnly,
+secure, sameSite=lax, 2 h; `PerfilEditSession`, guardada só em hash). Lá o pedreiro edita bio, serviços,
+disponibilidade, envia/remove fotos (upload multipart, mesmos limites e processamento) e vê o status de moderação.
+Proteções: checagem de origem + sameSite + token CSRF (double-submit) e limite de requisições (`RequestLimit`).
+A página nunca mostra telefone de ninguém.
 
 ## Regras de privacidade (LGPD)
 
@@ -55,6 +90,14 @@ Não existe área logada do pedreiro no site. A edição usa o canal que já aut
 | `LIMPAR SERVICOS` | remove os serviços |
 | `MOSTRAR WHATSAPP NO PERFIL` | mostra o botão de WhatsApp |
 | `OCULTAR WHATSAPP DO PERFIL` | esconde o botão |
+| `FOTO` + imagem (ou só a imagem) | adiciona uma foto de obra (entra PENDENTE, para moderação) |
+| `FOTOS` | lista as fotos e os códigos, com o status |
+| `REMOVER FOTO <codigo>` | remove uma foto do próprio perfil |
+| `DISPONIVEL 15/03` / `DISPONIVEL HOJE` | informa a data a partir da qual atende |
+| `DIAS seg,ter,qua` | informa os dias de atendimento (tolerante a acento/maiúscula; "dias úteis", "todos os dias") |
+| `EDITAR PERFIL` | link de uso único para editar tudo pelo site (`/pedreiro/editar`) |
+
+Moderação do operador (só do número `OWNER_ALERT_WHATSAPP`): `APROVAR FOTO <codigo>` e `REMOVER FOTO <codigo>`.
 
 Só valem para profissionais cadastrados e confirmados, e só com a flag ligada. Com a flag desligada, esses
 textos seguem o fluxo de sempre do webhook (fila/assinatura), sem mudança.
@@ -71,6 +114,9 @@ fundação, telhado, reformas, banheiro, pintura, drywall/gesso, impermeabiliza�
   ligado, lista só perfis publicados. Não é anunciado no robots.txt nesta versão: o Google só o encontra se for enviado
   no Search Console (os perfis também são descobertos pelos links compartilhados).
 - Endereço inexistente, despublicado ou flag desligada → 404 com `noindex`.
+- Um perfil publicado só é **indexável** (entra no `/sitemap-perfis.xml` e sai do `noindex`) quando tem bio
+  preenchida e, com o portfólio ligado, ao menos 1 foto aprovada. Sem isso, a página é servida mas com `noindex`,
+  e o sitemap não a lista (limiar coerente entre página e sitemap).
 
 ## Banco
 
@@ -86,10 +132,15 @@ Ligado desde 07/12/2026: `PERFIL_PUBLICO_ENABLED=true` em runtime no Coolify. O 
 
 Para desligar: `PERFIL_PUBLICO_ENABLED=false` → todas as páginas de perfil voltam a 404 e saem do sitemap.
 
+## Banco (fase 2)
+
+Migration `0014_portfolio_disponibilidade`: aditiva e segura para produção com dados. Colunas novas em
+`Professional` (`disponivelAPartirDe`, `diasAtendimento` com default `[]`, `disponibilidadeAtualizadaEm`) e três
+tabelas novas (`ProfilePhoto`, `PhotoModerationLog`, `PerfilEditSession`). Nenhuma alteração destrutiva.
+
 ## Próximos passos (decisões do dono)
 
-- **Fotos de obras**: precisa de armazenamento (volume no Coolify ou S3/R2), limite de tamanho, remoção de
-  metadados (EXIF/GPS) e moderação. Ficou fora.
+- **Fotos de obras**: FEITO nesta fase (ver "Portfólio de fotos").
 - **Avaliações**: `avaliacaoMedia`/`avaliacoes` existem no banco mas nada as preenche. Falta decidir a origem
   (cliente que recebeu pedido? formulário com verificação?) antes de mostrar.
 - **Link nas páginas de cidade**: as páginas `/pedreiro-em/<cidade>` são estáticas (geradas no build); listar

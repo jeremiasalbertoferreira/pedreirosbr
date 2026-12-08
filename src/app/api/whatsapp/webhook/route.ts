@@ -15,7 +15,9 @@ import { mensagensDoNumero, entradasDoNumero, type MensagemMeta, type EntradaMet
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
 import { canonicoWhatsApp } from "../../../../lib/public-request";
-import { tratarComandoPerfil } from "../../../../lib/perfil-publico/comandos";
+import { tratarComandoPerfil, tratarFotoRecebida } from "../../../../lib/perfil-publico/comandos";
+import { tratarComandoModeracaoFoto } from "../../../../lib/perfil-publico/moderacao";
+import type { MidiaImagem } from "../../../../lib/whatsapp-payload";
 import { createHash } from "node:crypto";
 
 export const runtime = "nodejs";
@@ -85,9 +87,10 @@ export async function POST(req: NextRequest) {
     // só número e instante, nunca o conteúdo. Usamos o timestamp da Meta; sem timestamp válido não
     // atualizamos (não reabrimos a janela com o relógio de processamento). registrarEntrada só avança.
     for (const e of entradas) if (e.timestamp) await registrarEntrada(prisma, e.from, new Date(e.timestamp * 1000));
-    // Comandos continuam só em texto.
+    // A janela de 24h já foi registrada acima (entradas, com o timestamp da Meta). Aqui só processamos
+    // as respostas: comandos em texto e, na fase 2, imagem de foto (media id) tratada por processarResposta.
     for (const m of mensagens) {
-      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body));
+      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined));
     }
     await processarOutbox();
   } catch {
@@ -221,10 +224,16 @@ async function responderModeloNovo(
     `${primeiroNome}, ${descricaoPropostaPedreiro()} Para receber os contatos de clientes de ${cidadeLabel}, envie RECEBER PEDIDOS; para parar, PARAR PEDIDOS. Como funciona: pedreirosbr.com.br/para-pedreiros`);
 }
 
-async function processarResposta(de: string, texto: string) {
+async function processarResposta(de: string, texto: string, media?: MidiaImagem) {
+  // Imagem recebida: só interessa como foto do portfólio de quem já publicou o perfil.
+  // tratarFotoRecebida ignora (devolve false) quando o portfólio está desligado ou o remetente
+  // não é um profissional confirmado; nesse caso a imagem simplesmente não gera ação.
+  if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto); return; }
   const normalizado = texto.trim().toLowerCase();
   const comandoCancelamento = ehComandoCancelamento(texto);
   if (!comandoCancelamento && await confirmarWhatsApp(de, texto)) return;
+  // Moderação de fotos pelo operador (APROVAR/REMOVER FOTO), só do número OWNER_ALERT_WHATSAPP.
+  if (await tratarComandoModeracaoFoto(de, texto, enviarMensagemTexto)) return;
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
   // A Meta pode identificar o mesmo celular sem o nono dígito; o cadastro guarda a forma canônica.
   const zap = canonicoWhatsApp(nacional);

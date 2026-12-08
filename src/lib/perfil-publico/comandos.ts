@@ -2,10 +2,15 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../db";
 import { normalizarComando } from "../comandos-whatsapp";
 import { canonicoWhatsApp } from "../public-request";
-import { perfilPublicoHabilitado } from "./config";
+import { perfilPublicoHabilitado, portfolioHabilitado } from "./config";
 import { interpretarServicos, nomesServicosPerfil, SERVICOS_PERFIL } from "./servicos";
 import { gerarSlugPerfil } from "./slug";
 import { STATUS_SEM_PERFIL, urlPerfil } from "./dados";
+import { interpretarData, interpretarDias, nomesDias, formatarDataDisponivel } from "./disponibilidade";
+import { criarLinkEdicao } from "./sessao";
+import { adicionarFotoPendente, contarFotosPublicadas, listarFotosDoPerfil, notificarOperadorFotoNova, removerFoto, MAX_FOTOS_PUBLICADAS, type MotivoRecusa } from "./fotos";
+import { baixarMidiaWhatsApp } from "../whatsapp";
+import type { MidiaImagem } from "../whatsapp-payload";
 
 export const BIO_MAX = 600;
 export const BIO_MIN = 20;
@@ -19,7 +24,13 @@ export type ComandoPerfil =
   | { tipo: "bio"; texto: string }
   | { tipo: "apagar_bio" }
   | { tipo: "servicos"; texto: string }
-  | { tipo: "limpar_servicos" };
+  | { tipo: "limpar_servicos" }
+  | { tipo: "disponivel"; texto: string }
+  | { tipo: "dias"; texto: string }
+  | { tipo: "editar" }
+  | { tipo: "foto_ajuda" }
+  | { tipo: "fotos_status" }
+  | { tipo: "remover_foto"; codigo: string };
 
 /** Tira só o prefixo do comando ("BIO:") e devolve o resto como a pessoa escreveu (acentos preservados). */
 function depoisDoPrefixo(texto: string, prefixo: RegExp): string | null {
@@ -44,10 +55,21 @@ export function lerComandoPerfil(texto: string): ComandoPerfil | null {
   if (["ocultar whatsapp do perfil", "ocultar meu whatsapp do perfil", "ocultar whatsapp perfil"].includes(n)) return { tipo: "ocultar_whatsapp" };
   if (["apagar bio", "apagar minha bio", "remover bio"].includes(n)) return { tipo: "apagar_bio" };
   if (["limpar servicos", "apagar servicos", "remover servicos"].includes(n)) return { tipo: "limpar_servicos" };
+  if (["editar perfil", "editar meu perfil", "quero editar perfil", "editar"].includes(n)) return { tipo: "editar" };
+  if (["foto", "enviar foto", "adicionar foto", "mandar foto", "enviar fotos"].includes(n)) return { tipo: "foto_ajuda" };
+  if (["fotos", "minhas fotos", "ver fotos", "status das fotos"].includes(n)) return { tipo: "fotos_status" };
   const bio = depoisDoPrefixo(texto, /^bio\s*[:\-]\s*/i);
   if (bio !== null) return { tipo: "bio", texto: bio };
   const servicos = depoisDoPrefixo(texto, /^(?:servicos|servico)\s*[:\-]\s*/i);
   if (servicos !== null) return { tipo: "servicos", texto: servicos };
+  // Comandos com argumento após a palavra: DISPONIVEL <dd/mm|HOJE>, DIAS <lista>, REMOVER FOTO <codigo>.
+  const semAcento = texto.normalize("NFD").replace(/\p{M}/gu, "").trim();
+  const remFoto = /^remover\s+foto\b[\s:.\-]*([a-z0-9]{4,16})\s*$/i.exec(semAcento);
+  if (remFoto) return { tipo: "remover_foto", codigo: remFoto[1].toLowerCase() };
+  const disp = /^disponivel\b[\s:.\-]*(.*)$/i.exec(semAcento);
+  if (disp) return { tipo: "disponivel", texto: disp[1].trim() };
+  const dias = /^dias\b[\s:.\-]*(.*)$/i.exec(semAcento);
+  if (dias) return { tipo: "dias", texto: dias[1].trim() };
   return null;
 }
 
@@ -91,6 +113,9 @@ function ajuda(p: { slug: string | null; publicado: boolean; whatsappPublico: bo
     p.publicado ? "• DESPUBLICAR PERFIL" : "• PUBLICAR PERFIL",
     "• BIO: seguido da sua apresentação (20 a 600 caracteres, sem telefone, e-mail ou links)",
     "• SERVICOS: seguido dos serviços, separados por vírgula",
+    "• FOTO + imagem: mande uma foto de obra sua (passa por conferência antes de aparecer)",
+    "• DISPONIVEL 15/03 (ou DISPONIVEL HOJE) e DIAS seg,ter,qua para mostrar sua disponibilidade",
+    "• EDITAR PERFIL: link para editar tudo pelo site (bio, serviços, disponibilidade e fotos)",
     p.whatsappPublico ? "• OCULTAR WHATSAPP DO PERFIL" : "• MOSTRAR WHATSAPP NO PERFIL",
     "",
     "Publicar é escolha sua: só aparece o que você mandar aqui, e você pode despublicar quando quiser.",
@@ -204,6 +229,71 @@ export async function tratarComandoPerfil(
         await prisma.professional.update({ where: { id: p.id }, data: { perfilServicos: [] } });
         return "Pronto: tiramos a lista de serviços do seu perfil.";
       }
+      case "disponivel": {
+        const data = interpretarData(comando.texto);
+        if (!data) {
+          return "Não entendi a data. Envie DISPONIVEL HOJE ou DISPONIVEL seguido da data, no formato dia/mês (ex.: DISPONIVEL 15/03).";
+        }
+        await prisma.professional.update({
+          where: { id: p.id },
+          data: { disponivelAPartirDe: data, disponibilidadeAtualizadaEm: new Date() },
+        });
+        return `Pronto: seu perfil mostra que você atende a partir de ${formatarDataDisponivel(data)}. Para informar os dias da semana, envie DIAS seg,ter,qua...`;
+      }
+      case "dias": {
+        const { dias, desconhecidos } = interpretarDias(comando.texto);
+        if (!dias.length) {
+          return "Não reconheci os dias. Envie DIAS seguido dos dias da semana, separados por vírgula (ex.: DIAS seg,ter,qua,qui,sex). Também entendo \"dias úteis\" e \"todos os dias\".";
+        }
+        await prisma.professional.update({
+          where: { id: p.id },
+          data: { diasAtendimento: dias, disponibilidadeAtualizadaEm: new Date() },
+        });
+        const aviso = desconhecidos.length ? ` Não reconheci: ${desconhecidos.join(", ")}.` : "";
+        return `Dias de atendimento salvos: ${nomesDias(dias).join(", ")}.${aviso} A disponibilidade aparece no perfil por 30 dias; depois disso some até você atualizar.`;
+      }
+      case "editar": {
+        const link = await criarLinkEdicao(p.id, p.whatsapp);
+        return [
+          "Aqui está seu link para editar o perfil pelo site (bio, serviços, disponibilidade e fotos):",
+          "",
+          link,
+          "",
+          "O link vale por 30 minutos e abre uma sessão de 2 horas. Não compartilhe: quem tiver o link edita seu perfil.",
+        ].join("\n");
+      }
+      case "foto_ajuda": {
+        if (!portfolioHabilitado()) return "O envio de fotos está indisponível no momento.";
+        const publicadas = await contarFotosPublicadas(p.id);
+        if (publicadas >= MAX_FOTOS_PUBLICADAS) {
+          return `Você já tem o máximo de ${MAX_FOTOS_PUBLICADAS} fotos no perfil. Para trocar, remova uma com REMOVER FOTO seguido do código (veja em FOTOS) e envie outra.`;
+        }
+        return [
+          "Para adicionar uma foto de obra, envie a imagem aqui pelo WhatsApp (pode escrever FOTO na legenda).",
+          "",
+          "Ao enviar, você declara que a foto é sua ou que tem autorização para usá-la e que ela não mostra rosto nem endereço que identifique um cliente.",
+          "A foto passa por uma conferência rápida antes de aparecer no seu perfil. Você pode remover quando quiser.",
+        ].join("\n");
+      }
+      case "fotos_status": {
+        if (!portfolioHabilitado()) return "As fotos do perfil estão indisponíveis no momento.";
+        const fotos = await listarFotosDoPerfil(p.id);
+        if (!fotos.length) return "Você ainda não tem fotos no perfil. Para adicionar, envie uma imagem aqui pelo WhatsApp (com a legenda FOTO).";
+        const linhas = fotos.map((f) => `• ${f.codigo} — ${f.status === "APROVADA" ? "no ar" : "em conferência"}`);
+        return [
+          `Suas fotos (${fotos.length} de ${MAX_FOTOS_PUBLICADAS}):`,
+          ...linhas,
+          "",
+          "Para remover uma, envie REMOVER FOTO seguido do código (ex.: REMOVER FOTO " + fotos[0].codigo + ").",
+        ].join("\n");
+      }
+      case "remover_foto": {
+        if (!portfolioHabilitado()) return "As fotos do perfil estão indisponíveis no momento.";
+        const r = await removerFoto(comando.codigo, { professionalId: p.id, ator: "pedreiro" });
+        return r.ok
+          ? `Pronto: removemos a foto ${comando.codigo} do seu perfil.`
+          : `Não encontrei uma foto com o código ${comando.codigo} no seu perfil. Veja os códigos enviando FOTOS.`;
+      }
       case "ajuda":
       default:
         return ajuda({ slug: p.slug, publicado: p.perfilPublicoOptIn, whatsappPublico: p.perfilWhatsappPublico, bio: p.perfilBio, servicos: p.perfilServicos });
@@ -214,6 +304,82 @@ export async function tratarComandoPerfil(
     await responder(de, resposta);
   } catch {
     console.error("[perfil-publico] resposta do comando de perfil não enviada");
+  }
+  return true;
+}
+
+function mensagemRecusaFoto(motivo: MotivoRecusa): string {
+  switch (motivo) {
+    case "limite":
+      return `Você já tem o máximo de ${MAX_FOTOS_PUBLICADAS} fotos no perfil. Remova uma com REMOVER FOTO antes de enviar outra (veja os códigos em FOTOS).`;
+    case "muito_grande":
+      return "Essa imagem é muito grande (acima de 6 MB). Envie uma versão menor.";
+    case "formato_invalido":
+    case "ilegivel":
+    case "vazia":
+      return "Não consegui ler essa imagem. Envie uma foto em JPG, PNG, WebP ou HEIC.";
+    default:
+      return "Não consegui guardar essa foto agora. Tente de novo em alguns minutos.";
+  }
+}
+
+/**
+ * Foto enviada pelo WhatsApp por quem já publicou o perfil. Baixa a imagem pela Graph API, processa
+ * e grava como PENDENTE; avisa o operador para moderar. Ao enviar, o pedreiro declara a licença
+ * (foto própria/autorizada, sem rostos nem endereço de cliente), registrada em licencaAceitaEm.
+ *
+ * Não trava o webhook: qualquer imagem de quem não é profissional confirmado é ignorada com uma
+ * orientação curta. Com o perfil público ou o portfólio desligados, devolve false sem baixar nada.
+ */
+export async function tratarFotoRecebida(
+  de: string,
+  media: MidiaImagem,
+  responder: (para: string, texto: string) => Promise<void>,
+): Promise<boolean> {
+  if (!perfilPublicoHabilitado() || !portfolioHabilitado()) return false;
+  const nacional = de.slice(2);
+  const zap = canonicoWhatsApp(nacional);
+  const profissionais = await prisma.professional.findMany({
+    where: { whatsapp: { in: [...new Set([zap, nacional, de])] } }, take: 2,
+  });
+  if (profissionais.length !== 1) return false; // remetente desconhecido/ambíguo: a imagem é ignorada
+  const p = profissionais[0];
+
+  const resposta = await (async (): Promise<string> => {
+    if (!p.verifiedAt) {
+      return "Para enviar fotos ao seu perfil, confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros.";
+    }
+    if (STATUS_SEM_PERFIL.includes(p.status)) {
+      return "Seu cadastro não está ativo, então o perfil público fica indisponível. Para voltar, cadastre-se de novo em pedreirosbr.com.br/para-pedreiros.";
+    }
+    if (!p.perfilPublicoOptIn) {
+      return "Antes de adicionar fotos, publique seu perfil: envie PUBLICAR PERFIL. Depois é só mandar a imagem aqui.";
+    }
+    if ((await contarFotosPublicadas(p.id)) >= MAX_FOTOS_PUBLICADAS) {
+      return mensagemRecusaFoto("limite");
+    }
+    const midia = await baixarMidiaWhatsApp(media.id);
+    if (!midia.ok) {
+      return midia.motivo === "muito_grande"
+        ? mensagemRecusaFoto("muito_grande")
+        : midia.motivo === "tipo_invalido"
+          ? mensagemRecusaFoto("formato_invalido")
+          : "Não consegui baixar essa imagem. Tente enviar de novo.";
+    }
+    const r = await adicionarFotoPendente(p.id, midia.bytes, "whatsapp");
+    if (!r.ok) return mensagemRecusaFoto(r.motivo);
+    await notificarOperadorFotoNova(r.codigo);
+    return [
+      `Recebemos sua foto (código ${r.codigo}). 📸`,
+      "Ela passa por uma conferência rápida antes de aparecer no seu perfil, então pode levar um tempo (não é automático).",
+      "Para acompanhar, envie FOTOS. Para remover esta, envie REMOVER FOTO " + r.codigo + ".",
+    ].join("\n");
+  })();
+
+  try {
+    await responder(de, resposta);
+  } catch {
+    console.error("[perfil-publico] resposta de foto não enviada");
   }
   return true;
 }

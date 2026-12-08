@@ -1,4 +1,5 @@
-export interface MensagemMeta { id: string; from: string; text: { body: string }; timestamp?: number; }
+export interface MidiaImagem { id: string; mime?: string; }
+export interface MensagemMeta { id: string; from: string; type: "text" | "image"; text: { body: string }; image?: MidiaImagem; timestamp?: number; }
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("payload_invalido");
   return value as Record<string, unknown>;
@@ -60,18 +61,29 @@ export function mensagensDoNumero(payload: unknown, phoneId: string): MensagemMe
       if (!Array.isArray(value.messages)) throw new Error("payload_invalido");
       for (const item of value.messages) {
         const m = record(item);
-        if (m.type !== "text") continue;
-        const text = record(m.text);
-        if (typeof m.id !== "string" || !m.id || m.id.length > 512 ||
-            typeof m.from !== "string" ||
-            typeof text.body !== "string" || text.body.length > 4096) throw new Error("payload_invalido");
+        // Só texto e imagem interessam; outros tipos (áudio, documento, status) são ignorados.
+        if (m.type !== "text" && m.type !== "image") continue;
+        if (typeof m.id !== "string" || !m.id || m.id.length > 512 || typeof m.from !== "string") throw new Error("payload_invalido");
         // Remetente de fora do Brasil não é erro do envelope: é só uma mensagem que não
         // atendemos. Rejeitar o lote inteiro com 400 fazia a Meta reenviar tudo, inclusive
         // as mensagens válidas que vieram junto.
         if (!/^55\d{10,11}$/.test(m.from)) continue;
         // timestamp da Meta em segundos (string). Inválido/ausente → undefined (o chamador usa o relógio).
-        const ts = typeof m.timestamp === "string" && /^\d{1,13}$/.test(m.timestamp) ? Number(m.timestamp) : undefined;
-        messages.push({ id: m.id, from: m.from, text: { body: text.body }, timestamp: ts });
+        const ts = timestampValido(m.timestamp);
+        if (m.type === "text") {
+          const text = record(m.text);
+          if (typeof text.body !== "string" || text.body.length > 4096) throw new Error("payload_invalido");
+          messages.push({ id: m.id, from: m.from, type: "text", text: { body: text.body }, timestamp: ts });
+        } else {
+          // Imagem: guardamos o media id (para baixar depois) e a legenda, se houver. Imagem sem media id
+          // usável é só ignorada (não derruba o lote com 400): a janela de 24h já é registrada à parte
+          // (entradasDoNumero), de qualquer tipo de mensagem.
+          const image = m.image && typeof m.image === "object" ? (m.image as Record<string, unknown>) : {};
+          if (typeof image.id !== "string" || !image.id || image.id.length > 512) continue;
+          const caption = typeof image.caption === "string" ? image.caption.slice(0, 1024) : "";
+          const mime = typeof image.mime_type === "string" ? image.mime_type.slice(0, 100) : undefined;
+          messages.push({ id: m.id, from: m.from, type: "image", text: { body: caption }, image: { id: image.id, mime }, timestamp: ts });
+        }
       }
     }
   }

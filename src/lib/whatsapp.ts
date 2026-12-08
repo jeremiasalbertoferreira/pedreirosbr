@@ -13,9 +13,13 @@
  * Setup completo: docs/WHATSAPP_META_SETUP.md
  */
 
-import { montarAvisoOperador, type SituacaoCidadeOperador } from "./aviso-operador";
+import { montarAvisoOperador, montarAvisoOperadorFoto, type SituacaoCidadeOperador } from "./aviso-operador";
 
 const GRAPH_VERSION = "v21.0";
+
+/** Tamanho máximo que aceitamos baixar de uma mídia do WhatsApp (6 MB na entrada). */
+const MAX_MIDIA_BYTES = 6 * 1024 * 1024;
+const TIPOS_MIDIA_ACEITOS = ["image/jpeg", "image/png", "image/webp", "image/heic", "image/heif"];
 
 export interface ResultadoEnvio {
   ok: boolean;
@@ -239,4 +243,54 @@ export async function enviarAvisoOperador(
 ): Promise<ResultadoEnvio> {
   const aviso = montarAvisoOperador({ cidade, resumo, whatsappCliente, situacao });
   return enviarTemplate(zap, aviso.template, aviso.parametros);
+}
+
+/** Aviso ao operador (fora da janela de 24h) de que há uma foto de perfil para moderar. */
+export async function enviarAvisoOperadorFoto(zap: string, codigo: string): Promise<ResultadoEnvio> {
+  const aviso = montarAvisoOperadorFoto(codigo);
+  return enviarTemplate(zap, aviso.template, aviso.parametros);
+}
+
+export type ResultadoMidia =
+  | { ok: true; bytes: Buffer; contentType: string }
+  | { ok: false; motivo: string };
+
+/**
+ * Baixa uma mídia recebida no webhook pela Graph API, em dois passos: primeiro a URL da mídia
+ * (pelo media id), depois os bytes. Usa o mesmo token já configurado. Sem token configurado, ou
+ * com tipo não suportado / tamanho acima de 6 MB, devolve ok:false sem baixar os bytes.
+ */
+export async function baixarMidiaWhatsApp(mediaId: string): Promise<ResultadoMidia> {
+  const token = process.env.WHATSAPP_TOKEN;
+  if (!token) return { ok: false, motivo: "nao_configurado" };
+  if (typeof mediaId !== "string" || !/^[a-zA-Z0-9._-]{1,512}$/.test(mediaId)) return { ok: false, motivo: "media_id_invalido" };
+  try {
+    const metaResp = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${mediaId}`, {
+      method: "GET",
+      signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!metaResp.ok) return { ok: false, motivo: `http_${metaResp.status}` };
+    const info = (await metaResp.json().catch(() => ({}))) as { url?: string; mime_type?: string; file_size?: number };
+    if (typeof info.url !== "string" || !info.url.startsWith("https://")) return { ok: false, motivo: "sem_url" };
+    const mime = (info.mime_type ?? "").split(";")[0].trim().toLowerCase();
+    if (mime && !TIPOS_MIDIA_ACEITOS.includes(mime)) return { ok: false, motivo: "tipo_invalido" };
+    if (typeof info.file_size === "number" && info.file_size > MAX_MIDIA_BYTES) return { ok: false, motivo: "muito_grande" };
+    // A URL da mídia fica no domínio da Meta; exige o mesmo token no Authorization.
+    const host = new URL(info.url).hostname;
+    if (!/(^|\.)(facebook\.com|fbcdn\.net|whatsapp\.net)$/.test(host)) return { ok: false, motivo: "host_invalido" };
+    const bytesResp = await fetch(info.url, {
+      method: "GET",
+      signal: AbortSignal.timeout(15_000),
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!bytesResp.ok) return { ok: false, motivo: `http_${bytesResp.status}` };
+    const buf = Buffer.from(await bytesResp.arrayBuffer());
+    if (buf.length === 0) return { ok: false, motivo: "vazia" };
+    if (buf.length > MAX_MIDIA_BYTES) return { ok: false, motivo: "muito_grande" };
+    return { ok: true, bytes: buf, contentType: mime || "application/octet-stream" };
+  } catch {
+    console.error("[whatsapp] erro ao baixar mídia");
+    return { ok: false, motivo: "erro_rede" };
+  }
 }

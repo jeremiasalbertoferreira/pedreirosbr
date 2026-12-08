@@ -29,8 +29,13 @@ export async function generateMetadata({ params }: { params: Promise<{ slug: str
     title: { absolute: `${titulo(p)} | PedreirosBR` },
     description: descricao(p),
     alternates: { canonical: url },
-    openGraph: { title: titulo(p), description: descricao(p), url, type: "profile", siteName: "PedreirosBR", locale: "pt_BR" },
-    twitter: { card: "summary", title: titulo(p), description: descricao(p) },
+    // Só indexa um perfil com bio e, com o portfólio ligado, ao menos 1 foto aprovada (coerente com o sitemap).
+    robots: p.indexavel ? { index: true, follow: true } : { index: false, follow: true },
+    openGraph: {
+      title: titulo(p), description: descricao(p), url, type: "profile", siteName: "PedreirosBR", locale: "pt_BR",
+      ...(p.fotos.length ? { images: [{ url: `${url}/foto/${p.fotos[0].codigo}` }] } : {}),
+    },
+    twitter: { card: p.fotos.length ? "summary_large_image" : "summary", title: titulo(p), description: descricao(p) },
   };
 }
 
@@ -61,8 +66,15 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
     url,
     ...(p.bio ? { description: p.bio } : {}),
     ...(p.servicos.length ? { knowsAbout: p.servicos } : {}),
+    ...(p.fotos.length ? { image: p.fotos.map((f) => `${url}/foto/${f.codigo}`) } : {}),
     ...(p.cidade ? { address: { "@type": "PostalAddress", addressLocality: p.cidade.nome, addressRegion: p.cidade.uf, addressCountry: "BR" } } : {}),
   };
+  const disponibilidadeTexto = p.disponibilidade
+    ? [
+        p.disponibilidade.aPartirDe ? `Disponível a partir de ${p.disponibilidade.aPartirDe}` : null,
+        p.disponibilidade.dias.length ? `Atende: ${p.disponibilidade.dias.join(", ")}` : null,
+      ].filter(Boolean).join(". ")
+    : null;
   const jsonLd: Record<string, unknown>[] = [
     {
       "@context": "https://schema.org",
@@ -124,6 +136,43 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
         <section aria-labelledby="sobre-titulo" className="rounded-2xl border border-ink/10 bg-white p-5 sm:p-8">
           <h2 id="sobre-titulo" className="font-display text-xl font-black text-ink">Sobre</h2>
           <p className="mt-3 whitespace-pre-line leading-relaxed text-ink-soft">{p.bio}</p>
+        </section>
+      )}
+
+      {p.fotos.length > 0 && (
+        <section aria-labelledby="fotos-titulo" className="rounded-2xl border border-ink/10 bg-white p-5 sm:p-8">
+          <h2 id="fotos-titulo" className="font-display text-xl font-black text-ink">Fotos de obras</h2>
+          <ul className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {p.fotos.map((f, i) => (
+              <li key={f.codigo} className="overflow-hidden rounded-xl border border-ink/10 bg-paper-deep">
+                {/* eslint-disable-next-line @next/next/no-img-element -- imagem servida por rota própria com cache; sem otimizador */}
+                <img
+                  src={`${url}/foto/${f.codigo}`}
+                  alt={`Foto de obra de ${primeiroNome}${cidadeLabel ? ` em ${cidadeLabel}` : ""}`}
+                  width={f.largura}
+                  height={f.altura}
+                  loading={i === 0 ? "eager" : "lazy"}
+                  className="h-44 w-full object-cover sm:h-48"
+                />
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-ink-soft">Fotos publicadas pelo profissional e conferidas pelo PedreirosBR. Podem não representar obras recentes.</p>
+        </section>
+      )}
+
+      {disponibilidadeTexto && p.disponibilidade && (
+        <section aria-labelledby="disp-titulo" className="rounded-2xl border border-ink/10 bg-white p-5 sm:p-8">
+          <h2 id="disp-titulo" className="font-display text-xl font-black text-ink">Disponibilidade</h2>
+          {p.disponibilidade.aPartirDe && (
+            <p className="mt-2 text-ink-soft">Disponível a partir de <strong className="text-ink">{p.disponibilidade.aPartirDe}</strong>.</p>
+          )}
+          {p.disponibilidade.dias.length > 0 && (
+            <p className="mt-1 text-ink-soft">Dias de atendimento: <strong className="text-ink">{p.disponibilidade.dias.join(", ")}</strong>.</p>
+          )}
+          <p className="mt-2 text-xs text-ink-soft">
+            Informado pelo profissional, atualizado em {p.disponibilidade.atualizadoEm.toLocaleDateString("pt-BR")}. Confirme com ele antes de combinar a obra.
+          </p>
         </section>
       )}
 
