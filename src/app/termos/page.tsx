@@ -1,6 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { pedidosGratisLimite, textoPrecoPorCliente, textoAssinaturaMensal, modeloPorClienteAtivo } from "../../lib/proposta";
+// O corpo mostra os números e o estado "em implantação" da cobrança: renderiza a cada requisição
+// para refletir um redeploy que só ligou a cobrança em runtime (fase 3b). A metadata não traz número
+// nem o estado, então segue estática.
+export const dynamic = "force-dynamic";
 export const metadata: Metadata = { title: "Termos de uso", description: "Condições de uso das calculadoras, pedidos e cobrança do PedreirosBR: perfil grátis, primeiros clientes grátis, depois por cliente ou assinatura, sempre com aceite antes de cobrar, e regras de cancelamento.", alternates: { canonical: "/termos" } };
 export default function Termos() {
   const gratis = pedidosGratisLimite();

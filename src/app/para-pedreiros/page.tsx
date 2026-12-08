@@ -12,21 +12,26 @@ import {
   propostaFormulario,
 } from "../../lib/proposta";
 
-const gratis = pedidosGratisLimite();
-const precoCliente = textoPrecoPorCliente();
-const assinatura = textoAssinaturaMensal();
+// Lê o estado da cobrança a cada requisição (fase 3b): os números e o texto "em implantação"
+// são calculados no request, para um redeploy que só liga a cobrança em runtime passar a valer.
+export const dynamic = "force-dynamic";
 
-const metaCobranca = modeloPorClienteAtivo()
-  ? `Os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`
-  : `A cobrança está em implantação: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`;
-
-export const metadata: Metadata = {
-  title: "Para pedreiros: perfil grátis e clientes de obra no WhatsApp",
-  description:
-    `Crie seu perfil de pedreiro grátis e escolha receber contatos de clientes da sua cidade. ${metaCobranca} — ` +
-    `você recebe o preço antes e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.`,
-  alternates: { canonical: `${SITE_URL}/para-pedreiros` },
-};
+// generateMetadata (não `export const metadata`): a descrição contém os números e o estado da
+// cobrança, que precisam ser lidos do ambiente vivo, não congelados no build.
+export async function generateMetadata(): Promise<Metadata> {
+  const gratis = pedidosGratisLimite();
+  const precoCliente = textoPrecoPorCliente();
+  const metaCobranca = modeloPorClienteAtivo()
+    ? `Os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`
+    : `A cobrança está em implantação: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`;
+  return {
+    title: "Para pedreiros: perfil grátis e clientes de obra no WhatsApp",
+    description:
+      `Crie seu perfil de pedreiro grátis e escolha receber contatos de clientes da sua cidade. ${metaCobranca} — ` +
+      `você recebe o preço antes e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.`,
+    alternates: { canonical: `${SITE_URL}/para-pedreiros` },
+  };
+}
 
 /**
  * Página de oferta ao pedreiro (modelo novo). Perfil grátis e preferência de receber contatos já
@@ -35,6 +40,9 @@ export const metadata: Metadata = {
  */
 export default function ParaPedreirosPage() {
   const proposta = propostaFormulario();
+  const gratis = pedidosGratisLimite();
+  const precoCliente = textoPrecoPorCliente();
+  const assinatura = textoAssinaturaMensal();
   const emImplantacao = !modeloPorClienteAtivo();
   const prefixo = emImplantacao ? "Em implantação: " : "";
   return (

@@ -80,8 +80,12 @@ Valores com `$` precisam de `is_literal: true` no Coolify.
 ## Variáveis da proposta (fonte única: `src/lib/proposta.ts`)
 
 Lidas com padrão seguro (parse fail-closed). Toda página e mensagem ao pedreiro deriva os números daqui —
-nunca número fixo. **As páginas estáticas leem no build; as mensagens do webhook leem em runtime —
-trocar no Coolify exige redeploy para refletir nas páginas.**
+nunca número fixo. **Desde a fase 3b as páginas que exibem a cobrança são `force-dynamic` e leem o
+ambiente a cada requisição**, igual às mensagens do webhook: ligar `ASAAS_BILLING_ENABLED` /
+`ASSINATURA_VALOR_CENTAVOS` no Coolify e **fazer o redeploy** passa a valer mesmo que a imagem seja
+reaproveitada (build pulado) — não é mais preciso um rebuild para o texto das páginas mudar. As páginas
+afetadas: `/`, `/para-pedreiros`, `/termos`, `/quanto-cobrar` e `/pedreiro-em/[cidade]` (esta tem
+`generateStaticParams`, mas `force-dynamic` prevalece e a renderiza por requisição).
 
 | Variável | Padrão | Efeito |
 |---|---|---|
