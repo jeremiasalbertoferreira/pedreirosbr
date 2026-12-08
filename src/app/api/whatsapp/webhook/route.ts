@@ -5,7 +5,11 @@ import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada,
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
-import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos, ehComandoPainel } from "../../../../lib/comandos-whatsapp";
+import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos, ehComandoPainel, ehComandoMeuLink, ehComandoOrcamento } from "../../../../lib/comandos-whatsapp";
+import { perfilPublicoHabilitado } from "../../../../lib/perfil-publico/config";
+import { criarLinkEdicao } from "../../../../lib/perfil-publico/sessao";
+import { mensagemMeuLink } from "../../../../lib/perfil-publico/anuncio";
+import { registrarEventoNegocio } from "../../../../lib/metricas/eventos";
 import { criarLinkPainel, ehOperadorDono } from "../../../../lib/metricas/painel-sessao";
 import { interpretarRespostaFechamento, registrarRespostaFechamento } from "../../../../lib/metricas/fechamento";
 import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "../../../../lib/proposta";
@@ -191,6 +195,55 @@ async function ligarRecebePedidos(de: string, profissional: ProfissionalBasico, 
     : `${primeiroNome}, o recebimento de contatos de clientes de ${cidadeLabel} já estava ativado. Nada mudou. Para parar quando quiser, envie PARAR PEDIDOS.`);
 }
 
+/**
+ * MEU LINK (fase 10): devolve o link pessoal /ir/[slug], um texto pronto e o cartão para o pedreiro
+ * divulgar. Só com perfil público ligado, cadastro confirmado e perfil PUBLICADO (o link só existe no ar).
+ * Registra um evento por uso (link_pedreiro_gerado), sem PII.
+ */
+async function responderMeuLink(
+  de: string,
+  prof: { id: string; nome: string; slug: string | null; territorySlug: string; verifiedAt: Date | null; perfilPublicoOptIn: boolean },
+  primeiroNome: string,
+) {
+  if (!perfilPublicoHabilitado()) {
+    await enviarMensagemTexto(de, `${primeiroNome}, o link pessoal está indisponível no momento.`);
+    return;
+  }
+  if (!prof.verifiedAt) {
+    await enviarMensagemTexto(de, "Confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros antes de usar seu link pessoal.");
+    return;
+  }
+  if (!prof.perfilPublicoOptIn || !prof.slug) {
+    await enviarMensagemTexto(de, `${primeiroNome}, seu link pessoal fica pronto quando seu perfil estiver no ar. Monte seu perfil (envie PERFIL) e, quando gostar, envie PUBLICAR PERFIL. Depois é só pedir MEU LINK.`);
+    return;
+  }
+  await enviarMensagemTexto(de, mensagemMeuLink(primeiroNome, prof.nome, prof.slug, prof.territorySlug));
+  await registrarEventoNegocio({ tipo: "link_pedreiro_gerado", territorySlug: prof.territorySlug, professionalId: prof.id });
+}
+
+/**
+ * ORCAMENTO (fase 10): devolve o link mágico da área logada, onde o pedreiro gera o orçamento em PDF
+ * (mesmo link de EDITAR PERFIL, sessão de 2 h). Só com perfil público ligado e cadastro confirmado.
+ */
+async function responderOrcamento(de: string, prof: { id: string; whatsapp: string; verifiedAt: Date | null }, primeiroNome: string) {
+  if (!perfilPublicoHabilitado()) {
+    await enviarMensagemTexto(de, `${primeiroNome}, o gerador de orçamento está indisponível no momento.`);
+    return;
+  }
+  if (!prof.verifiedAt) {
+    await enviarMensagemTexto(de, "Confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros antes de gerar orçamentos.");
+    return;
+  }
+  const link = await criarLinkEdicao(prof.id, prof.whatsapp);
+  await enviarMensagemTexto(de, [
+    `${primeiroNome}, aqui está seu link para gerar orçamento em PDF pelo site:`,
+    "",
+    link,
+    "",
+    "Abra e toque em \"Gerar orçamento em PDF\". As quantidades e os materiais vêm das calculadoras; você digita a mão de obra e os valores. O link vale por 30 minutos e abre uma sessão de 2 horas. Não compartilhe.",
+  ].join("\n"));
+}
+
 /** Comando PARAR PEDIDOS: desliga o recebimento. Não cancela assinatura. Idempotente. */
 async function desligarRecebePedidos(de: string, profissional: ProfissionalBasico, primeiroNome: string) {
   const parou = await desativarRecebePedidos(profissional.id);
@@ -281,6 +334,11 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // Comandos do perfil público (PERFIL, PUBLICAR PERFIL, BIO:, SERVICOS:...). Só com PERFIL_PUBLICO_ENABLED=true;
   // desligado, devolve false sem ler nem alterar nada e o fluxo abaixo segue igual.
   if (await tratarComandoPerfil(de, texto, enviarMensagemTexto)) return;
+
+  // Ferramentas do pedreiro (fase 10): MEU LINK (link pessoal /ir + anúncio pronto) e ORCAMENTO (link
+  // mágico para gerar orçamento em PDF). Só para o profissional cadastrado; nunca cobram nada.
+  if (ehComandoMeuLink(texto)) { await responderMeuLink(de, profissional, primeiroNome); return; }
+  if (ehComandoOrcamento(texto)) { await responderOrcamento(de, profissional, primeiroNome); return; }
 
   // Resposta D+14 "fechou?" (fase 7): FECHOU 1500 / NAO FECHOU / AINDA NAO. Só intercepta quando há uma
   // pergunta ABERTA para este profissional (registrarRespostaFechamento devolve null caso contrário).

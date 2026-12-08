@@ -2,6 +2,22 @@ import { jsPDF } from "jspdf";
 const brlFmt = (value: number) => value.toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
 export interface ItemOrcamento { descricao: string; quantidade: number; unidade: string; valorUnitario: number; }
+
+/**
+ * Rodapé do orçamento (fonte única, testável). Na área logada do pedreiro (fase 10) passamos o link do
+ * perfil: "Feito no PedreirosBR — perfil: <link> · orçamento do profissional". Sem o perfil (uso público em
+ * /orcamento) mantém o rodapé de sempre. Em todos os casos deixa claro que o orçamento é do profissional.
+ */
+export function rodapeOrcamento(opts: { dominio: string; perfilUrl?: string }): string {
+  return opts.perfilUrl
+    ? `Feito no PedreirosBR — perfil: ${opts.perfilUrl} · orçamento do profissional`
+    : `Criado com ${opts.dominio} - orçamento de responsabilidade do profissional`;
+}
+
+/** Soma do orçamento, em reais, a partir SÓ dos valores digitados (nunca inventada). */
+export function totalDoOrcamento(itens: ItemOrcamento[]): number {
+  return itensDoOrcamento(itens).reduce((sum, item) => sum + Math.round(item.quantidade * item.valorUnitario * 100), 0) / 100;
+}
 export function itensDoOrcamento(itens: ItemOrcamento[]) {
   const nonEmpty = itens.filter(i => i.descricao.trim() || i.valorUnitario !== 0);
   if (!nonEmpty.length || nonEmpty.length > 100) throw new Error("Adicione de 1 a 100 itens ao orçamento.");
@@ -14,9 +30,10 @@ export function itensDoOrcamento(itens: ItemOrcamento[]) {
   return nonEmpty;
 }
 
-export function criarOrcamentoPdf(opts: { profissional: string; whatsapp: string; cliente: string; local: string; validade: string; obs: string; dominio: string; itens: ItemOrcamento[] }) {
+export function criarOrcamentoPdf(opts: { profissional: string; whatsapp: string; cliente: string; local: string; validade: string; obs: string; dominio: string; itens: ItemOrcamento[]; oficios?: string[]; perfilUrl?: string }) {
   const items = itensDoOrcamento(opts.itens);
   if (!opts.profissional.trim() || opts.profissional.length > 120 || opts.cliente.length > 150 || opts.obs.length > 4000 || opts.validade.length > 80) throw new Error("Confira o tamanho dos dados e observações do orçamento.");
+  const oficios = (opts.oficios ?? []).map((o) => o.trim()).filter(Boolean).slice(0, 8).join(" · ");
   const total = items.reduce((sum, item) => sum + Math.round(item.quantidade * item.valorUnitario * 100), 0) / 100;
   const doc = new jsPDF({ unit: "mm", format: "a4" });
   let y = 20;
@@ -28,6 +45,7 @@ export function criarOrcamentoPdf(opts: { profissional: string; whatsapp: string
     y += 3;
   }
   text(opts.profissional, 18, true);
+  if (oficios) text(oficios, 11);
   if (opts.whatsapp.trim()) text(`WhatsApp: ${opts.whatsapp.slice(0, 30)}`);
   text(`Data: ${new Date().toLocaleDateString("pt-BR")} - Validade: ${opts.validade}`);
   text("ORÇAMENTO", 14, true);
@@ -60,7 +78,7 @@ export function criarOrcamentoPdf(opts: { profissional: string; whatsapp: string
   const ctaUrl = `https://${opts.dominio}/para-pedreiros?utm_source=site&utm_medium=cta&utm_campaign=para-pedreiros`;
   for (let p = 1; p <= pages; p++) {
     doc.setPage(p); doc.setFontSize(8); doc.setFont("helvetica", "normal"); doc.setTextColor(110);
-    doc.text(`Criado com ${opts.dominio} - orçamento de responsabilidade do profissional`, 15, 286);
+    doc.text(rodapeOrcamento({ dominio: opts.dominio, perfilUrl: opts.perfilUrl }), 15, 286);
     doc.text(`${p}/${pages}`, 195, 286, { align: "right" });
     if (p === pages) {
       doc.setTextColor(150);
