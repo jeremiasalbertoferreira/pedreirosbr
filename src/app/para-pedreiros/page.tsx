@@ -16,11 +16,14 @@ const gratis = pedidosGratisLimite();
 const precoCliente = textoPrecoPorCliente();
 const assinatura = textoAssinaturaMensal();
 
+const metaCobranca = modeloPorClienteAtivo()
+  ? `Os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`
+  : `A cobrança está em implantação: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`;
+
 export const metadata: Metadata = {
   title: "Para pedreiros: perfil grátis e clientes de obra no WhatsApp",
   description:
-    `Crie seu perfil de pedreiro grátis e escolha receber contatos de clientes da sua cidade. A cobrança está em ` +
-    `implantação: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal — ` +
+    `Crie seu perfil de pedreiro grátis e escolha receber contatos de clientes da sua cidade. ${metaCobranca} — ` +
     `você recebe o preço antes e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.`,
   alternates: { canonical: `${SITE_URL}/para-pedreiros` },
 };

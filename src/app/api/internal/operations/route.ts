@@ -12,10 +12,10 @@ export async function GET(req: NextRequest) {
   }
   try {
     const stale = new Date(Date.now() - 15 * 60000);
-    const [outbox, billing, receipts] = await Promise.all([
+    const [outbox, billing, receipts, entregas] = await Promise.all([
       prisma.outboundMessage.findMany({ where: { OR: [{ state: "REVIEW" }, { state: "SENDING", updatedAt: { lt: stale } }] },
         select: { key: true, kind: true, state: true, attempts: true, updatedAt: true }, take: 50, orderBy: { updatedAt: "asc" } }),
-      prisma.billingSubscription.findMany({ where: { OR: [{ state: "REVIEW" }, { state: "CREATING", updatedAt: { lt: stale } },
+      prisma.billingSubscription.findMany({ where: { OR: [{ state: "REVIEW" }, { state: "CREATING", updatedAt: { lt: stale } }, { state: "EMITINDO", updatedAt: { lt: stale } },
         { cancellationState: "REVIEW" }, { cancellationState: { in: ["PROCESSING", "SUBMITTED"] }, updatedAt: { lt: stale } },
         { overdueSince: { not: null } },
         // Titular pediu cancelamento enquanto a emissão estava em conferência: concluir à mão.
@@ -26,6 +26,9 @@ export async function GET(req: NextRequest) {
         take: 50, orderBy: { updatedAt: "asc" } }),
       prisma.webhookReceipt.findMany({ where: { OR: [{ state: "FAILED" }, { state: "PROCESSING", updatedAt: { lt: stale } }] },
         select: { provider: true, eventId: true, state: true, updatedAt: true }, take: 50, orderBy: { updatedAt: "asc" } }),
+      // Cobrança avulsa (contato de cliente) que recebeu pagamento mas não pôde entregar: estorno manual.
+      prisma.leadDelivery.findMany({ where: { tipo: "PAGO", cobrancaEstado: "REVIEW" },
+        select: { id: true, estado: true, cobrancaEstado: true, updatedAt: true }, take: 50, orderBy: { updatedAt: "asc" } }),
     ]);
     // Pedidos autorizados esperando profissional, por cidade, e o tamanho da fila de cada uma.
     // Só contagens: nenhum telefone, nome ou conteúdo. O número vem da mesma função das
@@ -58,7 +61,7 @@ export async function GET(req: NextRequest) {
         naFila: await prisma.professional.count({ where: { territorySlug: cidade, verifiedAt: { not: null }, status: "capturado" } }) });
     }
     const ultima = await prisma.systemState.findUnique({ where: { key: "jobs:lastRunAt" } });
-    return NextResponse.json({ ok: true, attentionRequired: !!(outbox.length || billing.length || receipts.length),
+    return NextResponse.json({ ok: true, attentionRequired: !!(outbox.length || billing.length || receipts.length || entregas.length), entregas,
       pedidosAguardando, pedidosSemFila: pedidosAguardando.filter(p => !p.assinante && !p.naFila && !p.convidados).length,
       demandaPorCidade, demandaMayHaveMore: todasCidadesDemanda.length > cidadesDemanda.length,
       worker: { ultimaExecucao: ultima?.value ?? null },

@@ -116,12 +116,14 @@ Exemplo de preenchimento (a Meta pede amostras das variáveis):
 
 Aprovação costuma sair em minutos (templates de utilidade sem marketing).
 
-### Template 2: `convite_territorio` (fase 2 — chamar a fila de pedreiros)
+### Template 2: `convite_territorio` (LEGADO — oferta de vaga por cidade, DESATIVADO)
 
-> **Transitório (até a fase 3).** Este convite pertence à oferta antiga de vaga por cidade e só é
-> enviado com `OFERTA_VAGA_CIDADE_ENABLED=true` (padrão `false` desde 08/12/2026). Com a flag
-> desligada, o convite não sai (nem para registros já pendentes na outbox). O texto do template na
-> Meta não muda por este repositório; apenas deixa de ser disparado.
+> **Desativado no código (fase 3).** Este convite pertence à oferta antiga de "vaga por cidade", que
+> foi **travada em false no código** (`ofertaVagaCidadeHabilitada()` retorna sempre false; a variável
+> `OFERTA_VAGA_CIDADE_ENABLED` é ignorada — ver `src/lib/proposta.ts`). O convite **não é mais disparado**
+> por nenhuma via de produção; o template pode ser mantido/arquivado na Meta, mas não é usado. NÃO oriente
+> ninguém por este fluxo. O modelo em produção é o novo (ver `docs/ATIVACAO_COBRANCA.md`): grátis por
+> profissional, depois `pedido_disponivel` (oferta paga) ou assinatura via comando ASSINAR.
 
 Disparado automaticamente quando a cidade passa no portão de demanda (mínimo de pedidos
 válidos ou liberação manual) e há pedido confirmado e autorizado aguardando na
@@ -196,6 +198,47 @@ Amostras:
 - `{{3}}` → `11987654321`
 
 Env var opcional: `WHATSAPP_TEMPLATE_LEAD` (default `novo_lead`).
+
+> No modelo novo (fase 3), dentro da janela de 24 h do profissional a entrega do
+> telefone é feita em **texto livre** (com a nota de quantos clientes grátis restam ou
+> "você é assinante"); `novo_lead` é usado só fora da janela. O template não muda.
+
+### Template 3b: `pedido_disponivel` (oferta paga — SEM telefone do cliente)
+
+Modelo novo (fase 3). Disparado quando o profissional **já usou seus clientes grátis** e
+**não tem assinatura ativa**: ele recebe a OFERTA de um pedido (serviço, cidade e preço),
+**sem o telefone**, e decide se paga por aquele cliente. Usado só **fora da janela de 24 h**
+do profissional (dentro da janela a oferta vai em texto livre). Enquanto este modelo **não**
+estiver aprovado/configurado em `WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL`, a oferta fora da janela
+**não é enviada**: fica pendente e o operador é avisado uma vez por dia (ver
+`src/lib/outbox.ts`). O modelo nunca contém telefone de cliente.
+
+- **Nome:** `pedido_disponivel`
+- **Categoria:** Utilidade (Utility)
+- **Idioma:** Português (BR)
+- **Cabeçalho:** nenhum
+- **Corpo:**
+
+```
+Novo pedido em {{1}}: {{2}}.
+
+Para receber o telefone deste cliente, responda QUERO ESTE — {{3}} por este cliente
+(Pix; você só paga depois de aceitar). Ou responda ASSINAR para receber todos os
+clientes por {{4}}/mês, sem pagar por contato. Para dispensar, responda NAO QUERO.
+```
+
+- **Rodapé:** `PedreirosBR • você só paga se aceitar`
+- **Botões:** nenhum
+
+Variáveis (NUNCA telefone do cliente):
+
+- `{{1}}` → cidade, ex.: `Osasco/SP`
+- `{{2}}` → serviço, ex.: `Reboco de parede`
+- `{{3}}` → preço por cliente, ex.: `R$ 20`
+- `{{4}}` → mensalidade da assinatura, ex.: `R$ 97`
+
+Env var: `WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL` (sem default). Sem ela, a oferta só sai
+em texto livre (janela aberta); fora da janela fica pendente até o modelo ser configurado.
 
 ### Template 4: `aviso_operador` (aviso interno ao operador)
 
@@ -280,52 +323,64 @@ Para o ciclo fechar (convite → resposta → interessado), cadastre o webhook:
    confira se o redeploy já subiu)
 5. Em **Campos de webhook**, assine: **`messages`**
 
-Comportamento do webhook (`src/app/api/whatsapp/webhook/route.ts`):
+Comportamento do webhook no MODELO NOVO (`src/app/api/whatsapp/webhook/route.ts`):
 
-- Pedreiro responde **"QUERO"** → status vira `interessado` + recebe confirmação
-  na hora (mensagem livre dentro da janela de 24h) + evento registrado no organismo
-- Responde só **"sair"**, **"parar"**, **"não"** ou **"não quero"** → status `recusado`, sai da fila com mensagem educada
-- Qualquer outra frase (inclusive dúvidas com a palavra "não") → recebe uma orientação curta, no máximo uma por hora, e o cadastro não muda
-- Sem resposta em 48 h (`FILA_CONVITE_HORAS`) → status `expirado` e a vez passa ao próximo da fila
-- Só processa quem está com status `contatado`; o resto é ignorado
+- **RECEBER PEDIDOS** liga o recebimento de contatos; **PARAR PEDIDOS** pausa (não cancela assinatura).
+- **QUERO ESTE** aceita a oferta paga de um cliente → pede CPF/CNPJ se faltar → cria cobrança avulsa Pix
+  e envia o link. Só isto (ou ASSINAR) inicia cobrança.
+- **NAO QUERO** dispensa a oferta; o pedido segue ao próximo profissional apto.
+- **ASSINAR** inicia a assinatura mensal (só depois de esgotar os clientes grátis); pede CPF se faltar.
+- **CANCELAR ASSINATURA** (ou CANCELAR) encerra a assinatura em um passo.
+- **MEUS PEDIDOS** responde a situação (grátis restantes, assinatura).
+- Mensagem só com dígitos (CPF/CNPJ) conclui a cobrança/assinatura que está aguardando documento.
+- Qualquer outra frase → orientação curta, no máximo uma por hora; o cadastro não muda.
 
-**Este webhook é também a base futura para receber respostas dos CLIENTES**
-(leads que responderem o resultado da calculadora).
+Também recebe as respostas dos CLIENTES (confirmação do pedido e SAIR) e as fotos do portfólio.
 
-## 10. Asaas — cobrança da assinatura de território
+## 10. Asaas — cobrança por cliente e assinatura (modelo novo)
 
-Quando o pedreiro responde "QUERO", o sistema já cria a assinatura no Asaas e
-manda o link da 1ª fatura no WhatsApp dele (Pix, boleto ou cartão). Quando o
-pagamento confirma, o webhook do Asaas o torna **assinante** automaticamente.
+Depois dos clientes grátis, o profissional decide: **QUERO ESTE** gera uma cobrança avulsa Pix por
+aquele cliente (só recebe o telefone após o pagamento); **ASSINAR** cria uma assinatura mensal (recebe
+todos sem pagar por contato). Sem vaga por cidade, sem exclusividade. O webhook do Asaas confirma o
+pagamento e libera a entrega/ativação.
 
 ### Setup (~15 min)
 
-1. Crie a conta em https://www.asaas.com (ou use a sandbox
-   https://sandbox.asaas.com para testar sem dinheiro real)
-2. **Integrações → Chave de API** → gere a chave
+1. Crie a conta em https://www.asaas.com (ou use a sandbox https://sandbox.asaas.com para testar).
+2. **Integrações → Chave de API** → gere a chave.
 3. No Coolify (PedreirosBR → Environment Variables):
 
 | Variável | Valor |
 |---|---|
 | `ASAAS_API_KEY` | chave gerada no passo 2 |
 | `ASAAS_ENV` | `sandbox` para testar / `production` para valer |
-| `ASAAS_VALOR_ASSINATURA` | `97` (mensalidade por território, em R$) |
+| `ASAAS_BILLING_ENABLED` | `true` para habilitar a cobrança por cliente e a assinatura |
 | `ASAAS_WEBHOOK_TOKEN` | string forte inventada por você (ex.: `uuidgen`) |
+| `WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL` | `pedido_disponivel` (oferta paga fora da janela de 24 h) |
+
+Os valores (R$ por cliente, mensalidade, clientes grátis) vêm de `src/lib/proposta.ts`
+(`PRECO_POR_CLIENTE_CENTAVOS`, `ASSINATURA_VALOR_CENTAVOS` — fallback do legado `ASAAS_VALOR_ASSINATURA`,
+`PEDIDOS_GRATIS_LIMITE`). Ver `docs/ATIVACAO_COBRANCA.md`.
 
 4. **Integrações → Webhooks** na Asaas:
    - URL: `https://pedreirosbr.com.br/api/asaas/webhook`
    - Token de autenticação: o mesmo de `ASAAS_WEBHOOK_TOKEN`
-   - Eventos: pagamentos (recebido, confirmado, estornado) e assinaturas
-5. Redeploy no Coolify
+   - Eventos: pagamentos (recebido, confirmado, atraso, estornado, excluído) e assinaturas. Inclui as
+     cobranças avulsas de "contato de cliente" (identificadas por externalReference = id da LeadDelivery).
+5. Redeploy no Coolify.
 
 ### Fluxo automático resultante
 
 ```
-pedido confirmado aguardando na cidade → convite_territorio ao primeiro da fila
-→ pedreiro responde "QUERO" → assinatura Asaas criada + link no WhatsApp
-→ ele paga (Pix confirma em segundos) → webhook Asaas → status "assinante"
-→ mensagem de boas-vindas → leads da cidade passam a ir para ele*
+cliente autoriza o pedido → vai a UM profissional apto (assinante → grátis → oferta paga)
+grátis/assinante: telefone entregue na hora (texto livre na janela, senão modelo novo_lead)
+esgotou o grátis, sem assinatura: OFERTA sem telefone (texto livre / pedido_disponivel)
+  → QUERO ESTE → cobrança avulsa Pix → pagamento → telefone entregue
+  → ASSINAR → assinatura mensal → pagamento → recebe todos sem cobrança por cliente
 ```
+
+> O fluxo antigo "convite_territorio → QUERO → assinatura de vaga por cidade" está DESATIVADO no
+> código (ver §Template 2 e `src/lib/proposta.ts`). Não use.
 
 \* A distribuição dos leads ao assinante é a última peça (rota de entrega dos
 leads novos da cidade direto no WhatsApp do assinante) — ver update 18 na

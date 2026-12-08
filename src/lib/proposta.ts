@@ -54,23 +54,32 @@ export function assinaturaValorCentavos(env: Env = process.env): number {
 }
 
 /**
- * O modelo comercial por cliente/assinatura (cobrança por contato, contador de grátis e assinatura
- * nova) entra na fase 3. Nesta fase está DESLIGADO (`MODELO_POR_CLIENTE_ATIVO`, padrão `false`): o
- * perfil grátis e a preferência de receber contatos já valem, mas a cobrança é apresentada como
- * "em implantação". A fase 3 só precisa virar esta chave; os textos consultam este helper.
+ * O modelo por cliente/assinatura está ATIVO quando a cobrança está ligada (`ASAAS_BILLING_ENABLED=true`):
+ * aí os textos deixam de dizer "em implantação" e passam a descrever a cobrança real (depois dos grátis,
+ * R$ por cliente ou assinatura). Sem a cobrança ligada, os contatos seguem grátis "por enquanto" e o texto
+ * é honesto quanto a isso. `MODELO_POR_CLIENTE_ATIVO` continua aceito como override explícito
+ * ("true"/"false") para cenários de homologação; na ausência dele, vale o estado real da cobrança.
  */
 export function modeloPorClienteAtivo(env: Env = process.env): boolean {
-  return (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase() === "true";
+  const override = (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase();
+  if (override === "true") return true;
+  if (override === "false") return false;
+  // Mesma condição da emissão (asaas.cobrancaAutomaticaHabilitada): billing ligado E Asaas configurado.
+  // Replicado aqui para evitar ciclo de import; assim o texto não anuncia cobrança sem o Asaas pronto.
+  return (env.ASAAS_BILLING_ENABLED ?? "").trim().toLowerCase() === "true" &&
+    !!env.ASAAS_API_KEY && ["sandbox", "production"].includes((env.ASAAS_ENV ?? "").trim());
 }
 
 /**
- * Oferta antiga de "vaga exclusiva por cidade" (R$ 97/mês, um por cidade). Padrão FECHADO.
- * Com a flag false, nenhum fluxo convida para a vaga nem cria cobrança de território (ver a
- * trava em fila.ts, no webhook do WhatsApp e em asaas.ts). Assinaturas já existentes continuam
- * honradas e o cancelamento segue funcionando.
+ * Oferta antiga de "vaga exclusiva por cidade" (R$ 97/mês, um por cidade). TRAVADA EM FALSE NO CÓDIGO
+ * (decisão do dono, 08/12/2026): a variável de ambiente `OFERTA_VAGA_CIDADE_ENABLED` é IGNORADA — a
+ * venda de vaga não reativa por deploy. O código legado (convite da fila, assento, cobrança de
+ * território) permanece no repositório porém DORMENTE: nenhuma via de produção o alcança. Assinaturas
+ * já existentes continuam honradas (webhook/cancelamento compartilhados). O parâmetro `env` é mantido
+ * só por compatibilidade de assinatura; não é lido.
  */
-export function ofertaVagaCidadeHabilitada(env: Env = process.env): boolean {
-  return (env.OFERTA_VAGA_CIDADE_ENABLED ?? "").trim().toLowerCase() === "true";
+export function ofertaVagaCidadeHabilitada(): boolean {
+  return false;
 }
 
 /** "R$ 20", "R$ 97", "R$ 1.234,50" — espaço comum, sem ",00" quando o valor é redondo. */

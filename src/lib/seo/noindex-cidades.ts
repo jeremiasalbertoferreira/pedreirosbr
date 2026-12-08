@@ -51,28 +51,25 @@ export function cidadeDoTerritorio(slug: string): string {
 
 /**
  * Uma cidade TEM conteúdo próprio se existir no banco qualquer um destes sinais:
- * Territory.paginaAtiva = true (da cidade ou de um bairro dela); TerritorySeat da cidade
- * (enquanto a vaga existir, paga ou aguardando pagamento); Professional confirmado (verifiedAt);
- * Lead confirmado (verifiedAt). Profissional e pedido sem verifiedAt não contam.
- * Os slugs gravados são normalizados para o slug da cidade, para um registro de bairro contar
- * para a cidade. O Prisma só é carregado aqui, sob demanda: em "off" e "lista" o banco nunca é tocado.
+ * Territory.paginaAtiva = true (da cidade ou de um bairro dela, limiar de substância do organismo);
+ * ou um PROFISSIONAL ATIVO na cidade — verificado (verifiedAt) e com recebePedidos ligado.
+ * Um único pedido de cliente (Lead) NÃO basta: um pedido isolado não faz a cidade aparecer no
+ * sitemap (evita doorway por demanda passageira). TerritorySeat (vaga da oferta antiga) também não
+ * conta mais — o modelo novo não tem vaga por cidade. Os slugs são normalizados para o da cidade,
+ * para um registro de bairro contar para a cidade. O Prisma só é carregado aqui, sob demanda:
+ * em "off" e "lista" o banco nunca é tocado.
  */
 export const consultaConteudoPrisma: ConsultaConteudo = async (slugs) => {
   const { prisma } = await import("../db");
-  const verificado = { verifiedAt: { not: null } };
-  const [territorios, vagas, profissionais, pedidos] = await Promise.all([
+  const [territorios, profissionais] = await Promise.all([
     prisma.territory.findMany({ where: { paginaAtiva: true }, select: { slug: true } }),
-    prisma.territorySeat.findMany({ select: { territorySlug: true } }),
-    prisma.professional.groupBy({ by: ["territorySlug"], where: verificado }),
-    prisma.lead.groupBy({ by: ["territorySlug"], where: verificado }),
+    prisma.professional.groupBy({ by: ["territorySlug"], where: { verifiedAt: { not: null }, recebePedidos: true } }),
   ]);
   const pedidas = new Set(slugs);
   const comConteudo = new Set<string>();
   for (const bruto of [
     ...territorios.map((t) => t.slug),
-    ...vagas.map((v) => v.territorySlug),
     ...profissionais.map((p) => p.territorySlug),
-    ...pedidos.map((l) => l.territorySlug),
   ]) {
     const cidade = cidadeDoTerritorio(bruto);
     if (pedidas.has(cidade)) comConteudo.add(cidade);

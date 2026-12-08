@@ -1,6 +1,8 @@
 import { prisma } from "./db";
 import { getCidade } from "./data/cidades";
 import { filtroPedidosAguardando, inicioDaJanelaDeEntrega, recontarLeadsTerritorio } from "./pedidos";
+import { ofertaVagaCidadeHabilitada } from "./proposta";
+import { distribuirLeadModeloNovo } from "./modelo-novo";
 
 /** Teto de pedidos entregues a um assinante em 24 horas. O excedente espera o dia seguinte, dentro do prazo de entrega. */
 export function tetoDiarioDePedidos(): number {
@@ -8,7 +10,13 @@ export function tetoDiarioDePedidos(): number {
   return Number.isInteger(n) && n >= 1 ? n : 10;
 }
 
+/**
+ * Entrega um pedido a um profissional. Modelo novo (padrão): per-profissional, grátis → pago → assinatura,
+ * sem vaga/assento (lib/modelo-novo.ts). Só com a oferta antiga ligada (OFERTA_VAGA_CIDADE_ENABLED=true)
+ * vale o fluxo legado por assento abaixo, honrado para assinaturas de território já existentes.
+ */
 export async function distribuirLead(opts: { leadId: string }) {
+  if (!ofertaVagaCidadeHabilitada()) return distribuirLeadModeloNovo(opts.leadId);
   const lead = await prisma.lead.findUniqueOrThrow({ where: { id: opts.leadId } });
   if (!lead.verifiedAt || !lead.consentAt) return { distribuido: false, motivo: "sem_consentimento_confirmado" };
   const seat = await prisma.territorySeat.findUnique({ where: { territorySlug: lead.territorySlug } });

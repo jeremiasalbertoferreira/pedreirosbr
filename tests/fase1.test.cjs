@@ -35,6 +35,7 @@ beforeEach(async () => {
   await prisma.contatoWhatsapp.deleteMany();
   await prisma.verificationRequest.deleteMany();
   await prisma.territorySeat.deleteMany();
+  await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
   await prisma.billingPayment.deleteMany();
   await prisma.billingSubscription.deleteMany();
@@ -86,7 +87,8 @@ async function criarAssinanteComAssento(recebePedidos = true) {
   await criarCidade();
   await prisma.professional.create({ data: { id: 'p1', nome: 'João Silva', whatsapp: '11900000001',
     territorySlug: 'sao-paulo-sp', status: 'assinante', verifiedAt: new Date(), recebePedidos, recebePedidosEm: recebePedidos ? new Date() : null } });
-  await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: 'p1' } });
+  // Assinante em dia no modelo novo exige registro financeiro com ciclo pago e não cancelado.
+  await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_p1', activePaymentId: 'pay_p1' } });
 }
 
 // ---- proposta.ts: fonte única, parse fail-closed e helpers de texto ----
@@ -119,10 +121,13 @@ test('proposta: formatação de reais e textos', () => {
   // A descrição ao pedreiro nunca fala em vaga nem exclusividade.
   assert.doesNotMatch(proposta.descricaoPropostaPedreiro({}), /vaga|exclusiv/i);
 });
-test('proposta: flag da oferta de vaga nasce fechada', () => {
-  assert.equal(proposta.ofertaVagaCidadeHabilitada({}), false);
-  assert.equal(proposta.ofertaVagaCidadeHabilitada({ OFERTA_VAGA_CIDADE_ENABLED: 'false' }), false);
-  assert.equal(proposta.ofertaVagaCidadeHabilitada({ OFERTA_VAGA_CIDADE_ENABLED: ' TRUE ' }), true);
+test('proposta: oferta de vaga travada em false no código, ignorando o ambiente', () => {
+  assert.equal(proposta.ofertaVagaCidadeHabilitada(), false);
+  // Mesmo com a variável de ambiente ligada, NÃO reativa (decisão do dono).
+  const anterior = process.env.OFERTA_VAGA_CIDADE_ENABLED;
+  process.env.OFERTA_VAGA_CIDADE_ENABLED = 'true';
+  assert.equal(proposta.ofertaVagaCidadeHabilitada(), false);
+  if (anterior === undefined) delete process.env.OFERTA_VAGA_CIDADE_ENABLED; else process.env.OFERTA_VAGA_CIDADE_ENABLED = anterior;
 });
 
 // ---- Expiração de 7 dias (EXPIRED) ----
@@ -268,7 +273,9 @@ test('elegibilidade: titular pausado não é anunciado como apto ao cliente nem 
   assert.equal(await cidadeTemAssinanteAtivo(prisma, 'sao-paulo-sp'), false);
   const lead = await pedidoAguardando({ whatsapp: '11955550009' });
   const d = await distribuirLead({ leadId: lead.id });
-  assert.equal(d.motivo, 'recebimento_pausado');
+  // Modelo novo: pausado (recebePedidos=false) não é profissional apto; o pedido não é entregue.
+  assert.equal(d.motivo, 'sem_profissional_apto');
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead.id } })).deliveryState, 'WAITING_PROFESSIONAL');
   // Com o recebimento ligado, passa a ser apto e a entrega acontece.
   await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: true, recebePedidosEm: new Date() } });
   assert.equal(await cidadeTemAssinanteAtivo(prisma, 'sao-paulo-sp'), true);
@@ -283,28 +290,28 @@ test('trava: convite_territorio pendente na outbox não é enviado com a flag au
   assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 0);
 });
 
-// ---- PARAR PEDIDOS pausa a entrega de verdade (novos e enfileirados), sem mexer na assinatura ----
-test('PARAR PEDIDOS: distribuição e outbox respeitam recebePedidos; assinatura preservada', async () => {
+// ---- PARAR PEDIDOS pausa a entrega de verdade: o telefone NÃO sai, nem o enfileirado; assinatura intacta ----
+test('PARAR PEDIDOS: entrega enfileirada não sai após a pausa; novo pedido não é distribuído; assinatura preservada', async () => {
   await criarAssinanteComAssento(true);
   const lead1 = await pedidoAguardando({ whatsapp: '11955550001' });
   const d1 = await distribuirLead({ leadId: lead1.id });
-  assert.equal(d1.motivo, 'enfileirado');
+  assert.equal(d1.motivo, 'entregue');
+  assert.equal(d1.tipo, 'ASSINATURA');
   assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'QUEUED');
-  // Pausa: PARAR PEDIDOS → recebePedidos=false (assinatura/assento intactos).
+  const entrega = await prisma.leadDelivery.findFirst({ where: { leadId: lead1.id } });
+  // Pausa ANTES do envio: o telefone NÃO sai; a entrega é cancelada (cota não consumida) e o pedido volta à fila.
   await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: false, recebePedidosEm: null } });
-  // O LEAD enfileirado cujo envio não começou volta à fila (retomável/expirável) e o job é removido.
   await processarOutbox();
-  assert.equal(await prisma.outboundMessage.findUnique({ where: { key: `lead:${lead1.id}` } }), null);
+  assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 0);
+  assert.equal((await prisma.leadDelivery.findUnique({ where: { id: entrega.id } })).estado, 'CANCELADO');
   assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'WAITING_PROFESSIONAL');
-  assert.equal(calls.filter(c => c.body?.template?.name === 'novo_lead').length, 0);
-  // Novo pedido não é distribuído enquanto pausado; continua aguardando.
+  // Novo pedido enquanto pausado: sem profissional apto, continua aguardando.
   const lead2 = await pedidoAguardando({ whatsapp: '11955550002' });
   const d2 = await distribuirLead({ leadId: lead2.id });
-  assert.equal(d2.motivo, 'recebimento_pausado');
+  assert.equal(d2.motivo, 'sem_profissional_apto');
   assert.equal((await prisma.lead.findUnique({ where: { id: lead2.id } })).deliveryState, 'WAITING_PROFESSIONAL');
-  // Assinatura e assento continuam de pé.
+  // Assinatura continua de pé.
   assert.equal((await prisma.professional.findUnique({ where: { id: 'p1' } })).status, 'assinante');
-  assert.equal(await prisma.territorySeat.count(), 1);
 });
 
 // ---- SAIR do cliente vale mesmo quando o número também é profissional ----
@@ -336,11 +343,21 @@ test('aviso ao operador não é enviado para pedido fora do prazo ou EXPIRED', a
 
 // ---- Janela 24h: só avança; registra qualquer tipo de mensagem; sem timestamp não atualiza ----
 test('registrarEntrada só avança o instante (reenvio/lote fora de ordem não regride)', async () => {
-  const t1 = new Date('2026-12-08T12:00:00Z');
-  const t0 = new Date('2026-12-08T10:00:00Z');
+  const t1 = new Date(Date.now() - 3600000); // 1h atrás
+  const t0 = new Date(Date.now() - 7200000); // 2h atrás (mais antigo)
   await registrarEntrada(prisma, '5511900000001', t1);
   await registrarEntrada(prisma, '5511900000001', t0); // mais antigo: não regride
   assert.deepEqual((await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } })).ultimaEntradaEm, t1);
+});
+test('registrarEntrada ignora instante no futuro; janelaAberta é fail-closed com registro adiantado', async () => {
+  const futuro = new Date(Date.now() + 3600000); // relógio do remetente adiantado
+  await registrarEntrada(prisma, '5511900000001', futuro);
+  // Não gravou nada (não abre a janela com data no futuro).
+  assert.equal(await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } }), null);
+  assert.equal(await janelaAberta(prisma, '5511900000001'), false);
+  // Mesmo que um registro adiantado tenha sido persistido por outra via, a leitura é fail-closed.
+  await prisma.contatoWhatsapp.create({ data: { whatsapp: '5511900000002', ultimaEntradaEm: futuro } });
+  assert.equal(await janelaAberta(prisma, '5511900000002'), false);
 });
 test('webhook: reenvio não reabre a janela e mensagem SEM TEXTO (imagem) também registra entrada', async () => {
   const ts = Math.floor(Date.now() / 1000) - 3600; // 1h atrás

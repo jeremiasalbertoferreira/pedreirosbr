@@ -229,6 +229,28 @@ export async function enviarNovoLead(
   ]);
 }
 
+/** Nome do modelo da oferta paga sem telefone (fase 3). SEM padrão: só envia fora da janela se configurado. */
+export function nomeModeloPedidoDisponivel(): string | undefined {
+  const nome = (process.env.WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL ?? "").trim();
+  return nome || undefined;
+}
+
+/**
+ * Oferta de um pedido disponível ao profissional, SEM o telefone do cliente (fase 3), pelo modelo
+ * aprovado `pedido_disponivel` (WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL). Usado só fora da janela de 24 h;
+ * dentro da janela a oferta vai em texto livre. Variáveis: {{1}} cidade, {{2}} serviço, {{3}} preço.
+ */
+export async function enviarPedidoDisponivel(zap: string, cidade: string, servico: string, preco: string, mensalidade: string): Promise<ResultadoEnvio> {
+  const template = nomeModeloPedidoDisponivel();
+  if (!template) return { ok: false, motivo: "modelo_pedido_disponivel_ausente" };
+  return enviarTemplate(zap, template, [
+    { type: "text", text: cidade.slice(0, 200) },
+    { type: "text", text: servico.slice(0, 200) },
+    { type: "text", text: preco.slice(0, 40) },
+    { type: "text", text: mensalidade.slice(0, 40) },
+  ]);
+}
+
 /**
  * Aviso interno ao operador sobre um pedido autorizado.
  * Usa o modelo aprovado "aviso_operador" (ou WHATSAPP_TEMPLATE_ALERT).

@@ -5,8 +5,9 @@ import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada,
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
-import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos } from "../../../../lib/comandos-whatsapp";
+import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos } from "../../../../lib/comandos-whatsapp";
 import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "../../../../lib/proposta";
+import { aceitarOfertaPaga, recusarOfertaPaga, assinarModeloNovo, confirmarAssinaturaModeloNovo, resumoMeusPedidos, tratarCpfModeloNovo } from "../../../../lib/modelo-novo";
 import { registrarEntrada } from "../../../../lib/contato-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
@@ -14,7 +15,7 @@ import { processarUmaVez } from "../../../../lib/webhook-receipt";
 import { mensagensDoNumero, entradasDoNumero, type MensagemMeta, type EntradaMeta } from "../../../../lib/whatsapp-payload";
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
-import { canonicoWhatsApp } from "../../../../lib/public-request";
+import { canonicoWhatsApp, CONSENT_VERSION_PROFISSIONAL } from "../../../../lib/public-request";
 import { tratarComandoPerfil, tratarFotoRecebida } from "../../../../lib/perfil-publico/comandos";
 import { tratarComandoModeracaoFoto } from "../../../../lib/perfil-publico/moderacao";
 import type { MidiaImagem } from "../../../../lib/whatsapp-payload";
@@ -92,7 +93,7 @@ export async function POST(req: NextRequest) {
     // A janela de 24h já foi registrada acima (entradas, com o timestamp da Meta). Aqui só processamos
     // as respostas: comandos em texto e, na fase 2, imagem de foto (media id) tratada por processarResposta.
     for (const m of mensagens) {
-      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined, m.id));
+      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined, m.id, m.timestamp));
     }
     await processarOutbox();
   } catch {
@@ -153,11 +154,11 @@ async function responderCliente(de: string, zap: string, normalizado: string) {
 
 type ProfissionalBasico = { id: string; verifiedAt: Date | null; status: string };
 
-/** Liga recebePedidos (idempotente). true se acabou de ligar; false se já estava ligado. */
+/** Liga recebePedidos (idempotente). true se acabou de ligar; false se já estava ligado. Grava versão/origem do aceite. */
 async function ativarRecebePedidos(professionalId: string): Promise<boolean> {
   const r = await prisma.professional.updateMany({
     where: { id: professionalId, recebePedidos: false },
-    data: { recebePedidos: true, recebePedidosEm: new Date() },
+    data: { recebePedidos: true, recebePedidosEm: new Date(), recebePedidosVersao: CONSENT_VERSION_PROFISSIONAL, recebePedidosOrigem: "whatsapp" },
   });
   return r.count > 0;
 }
@@ -223,10 +224,10 @@ async function responderModeloNovo(
     return;
   }
   await orientarUmaVezPorHora(de, "proposta-help",
-    `${primeiroNome}, ${descricaoPropostaPedreiro()} Para receber os contatos de clientes de ${cidadeLabel}, envie RECEBER PEDIDOS; para parar, PARAR PEDIDOS. Como funciona: pedreirosbr.com.br/para-pedreiros`);
+    `${primeiroNome}, ${descricaoPropostaPedreiro()} Comandos: RECEBER PEDIDOS (ativar) · PARAR PEDIDOS (pausar) · QUERO ESTE (aceitar um pedido pago) · NAO QUERO (dispensar) · ASSINAR (assinatura mensal) · CANCELAR ASSINATURA (encerrar) · MEUS PEDIDOS (sua situação). Como funciona: pedreirosbr.com.br/para-pedreiros`);
 }
 
-async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string) {
+async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string, msgTimestamp?: number) {
   // Imagem SEMPRE encerra aqui: a legenda nunca é interpretada como comando de texto (só a palavra FOTO,
   // tratada dentro de tratarFotoRecebida, vale como aceite de licença). Assim uma legenda "CANCELAR
   // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
@@ -234,7 +235,9 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId); return; }
   const normalizado = texto.trim().toLowerCase();
   const comandoCancelamento = ehComandoCancelamento(texto);
-  if (!comandoCancelamento && await confirmarWhatsApp(de, texto)) return;
+  const comandoConfirmarAssinatura = ehComandoConfirmarAssinatura(texto);
+  // "CONFIRMAR ASSINATURA" começa com "confirmar"; não deixe a confirmação de telefone interceptá-lo.
+  if (!comandoCancelamento && !comandoConfirmarAssinatura && await confirmarWhatsApp(de, texto)) return;
   // Moderação de fotos pelo operador (APROVAR/REMOVER FOTO), só do número OWNER_ALERT_WHATSAPP.
   if (await tratarComandoModeracaoFoto(de, texto, enviarMensagemTexto)) return;
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
@@ -272,10 +275,34 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   }
   const recusa = RECUSA.test(normalizado);
 
-  // Modelo novo (padrão): sem a oferta de vaga por cidade não há fluxo de assinatura de território.
-  // QUERO liga o recebimento de contatos e explica a proposta; SAIR/NÃO interrompe o recebimento;
-  // dúvida recebe orientação. Nenhum caminho aqui cobra nem fala em "vaga" ou "exclusivo".
-  if (!ofertaVagaCidadeHabilitada()) { await responderModeloNovo(de, profissional, cidadeLabel, primeiroNome, normalizado, recusa); return; }
+  // Modelo novo (padrão): sem a oferta de vaga por cidade. Comandos da fase 3 (QUERO ESTE / NAO QUERO /
+  // ASSINAR / MEUS PEDIDOS) e, para oferta/assinatura aguardando documento, o CPF numérico. Depois,
+  // QUERO liga o recebimento; SAIR/NÃO interrompe; dúvida recebe orientação. Nenhum caminho cobra sem
+  // QUERO ESTE/ASSINAR explícito, nem fala em "vaga" ou "exclusivo".
+  if (!ofertaVagaCidadeHabilitada()) {
+    if (ehComandoMeusPedidos(texto)) { await enviarMensagemTexto(de, await resumoMeusPedidos(profissional)); return; }
+    if (ehComandoQueroEste(texto)) {
+      const resposta = await aceitarOfertaPaga(profissional, msgTimestamp);
+      if (resposta) await enviarMensagemTexto(de, resposta);
+      else await orientarUmaVezPorHora(de, "quero-este-sem-oferta", `${primeiroNome}, não há um pedido aguardando sua resposta agora. Responda MEUS PEDIDOS para ver sua situação. Nada foi cobrado.`);
+      return;
+    }
+    if (ehComandoNaoQuero(texto)) {
+      const resposta = await recusarOfertaPaga(profissional);
+      if (resposta) await enviarMensagemTexto(de, resposta);
+      else await orientarUmaVezPorHora(de, "nao-quero-sem-oferta", `${primeiroNome}, não há um pedido aguardando agora. Para parar de receber contatos, envie PARAR PEDIDOS.`);
+      return;
+    }
+    if (ehComandoAssinar(texto)) { await enviarMensagemTexto(de, await assinarModeloNovo(profissional)); return; }
+    if (comandoConfirmarAssinatura) { await enviarMensagemTexto(de, await confirmarAssinaturaModeloNovo(profissional)); return; }
+    const soNumeros = texto.replace(/\D/g, "");
+    if ((soNumeros.length === 11 || soNumeros.length === 14) && texto.replace(/[\d\s.\-/]/g, "") === "") {
+      const resposta = await tratarCpfModeloNovo(profissional, soNumeros);
+      if (resposta) { await enviarMensagemTexto(de, resposta); return; }
+    }
+    await responderModeloNovo(de, profissional, cidadeLabel, primeiroNome, normalizado, recusa);
+    return;
+  }
 
   // --- Daqui para baixo, só com OFERTA_VAGA_CIDADE_ENABLED=true (oferta antiga de vaga por cidade, honrada). ---
   // Quem está só na fila também pode sair dela a qualquer momento.

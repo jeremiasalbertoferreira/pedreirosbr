@@ -1,4 +1,10 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
+import { ofertaVagaCidadeHabilitada, pedidosGratisLimite } from "./proposta";
+
+/** Cobrança por cliente/assinatura ligada (réplica de asaas.cobrancaAutomaticaHabilitada, evitando ciclo de import). */
+function cobrancaLigada(): boolean {
+  return process.env.ASAAS_BILLING_ENABLED === "true" && !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "");
+}
 
 /**
  * Prazo em que um pedido confirmado e autorizado pode ser entregue a um
@@ -88,11 +94,28 @@ export async function recontarLeadsTerritorio(db: Db, territorySlug: string): Pr
 }
 
 /**
- * A cidade tem um profissional apto a receber pedidos AGORA? Mesma regra de elegibilidade da
- * distribuição (ver distribuicao.ts): assento + verificado + status assinante + recebimento não
- * pausado (recebePedidos). Assim a confirmação ao cliente não promete repasse a quem está pausado.
+ * A cidade tem um profissional apto a receber pedidos AGORA? Modelo novo (padrão): qualquer
+ * profissional verificado com recebePedidos ligado na cidade — grátis, pago ou assinante, não há
+ * exclusividade. Só com a oferta antiga ligada (OFERTA_VAGA_CIDADE_ENABLED=true) vale a regra legada
+ * por assento (assinante com recebimento não pausado). Assim a confirmação ao cliente é honesta.
  */
 export async function cidadeTemAssinanteAtivo(db: Db, territorySlug: string): Promise<boolean> {
+  if (!ofertaVagaCidadeHabilitada()) {
+    const aptos = await db.professional.findMany({
+      where: { territorySlug, verifiedAt: { not: null }, recebePedidos: true }, select: { id: true, status: true },
+    });
+    if (!aptos.length) return false;
+    // Com a cobrança ligada, qualquer apto recebe (grátis, assinante ou oferta paga).
+    if (cobrancaLigada()) return true;
+    // Cobrança desligada: só recebe quem é assinante em dia ou ainda tem clientes grátis.
+    if (aptos.some(a => a.status === "assinante")) return true;
+    const limite = pedidosGratisLimite();
+    for (const a of aptos) {
+      const usados = await db.leadDelivery.count({ where: { professionalId: a.id, tipo: "GRATIS", estado: "ENTREGUE" } });
+      if (usados < limite) return true;
+    }
+    return false;
+  }
   const seat = await db.territorySeat.findUnique({ where: { territorySlug } });
   if (!seat) return false;
   const professional = await db.professional.findUnique({ where: { id: seat.professionalId } });

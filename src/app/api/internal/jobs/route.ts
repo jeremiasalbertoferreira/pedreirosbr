@@ -6,16 +6,39 @@ import { distribuirLead } from "../../../../lib/distribuicao";
 import { expirarConvites, notificarFilaCidade } from "../../../../lib/fila";
 import { processarInadimplencia } from "../../../../lib/asaas";
 import { inicioDaJanelaDeEntrega, expirarPedidosAntigos } from "../../../../lib/pedidos";
+import { expirarOfertasPagas, expirarEntregasVencidas } from "../../../../lib/modelo-novo";
 import { limparAguardandoExpiradas } from "../../../../lib/perfil-publico/fotos";
+
+/** Limite de segurança de pedidos distribuídos por execução do worker. */
+function maxDistribuicaoPorExecucao(): number {
+  const n = Number(process.env.DISTRIBUICAO_MAX_POR_EXECUCAO ?? "1000");
+  return Number.isInteger(n) && n >= 1 ? n : 1000;
+}
 
 export async function POST(req: NextRequest) {
   if (!segredoIgual(req.headers.get("authorization"), process.env.INTERNAL_JOB_TOKEN ? `Bearer ${process.env.INTERNAL_JOB_TOKEN}` : undefined)) return NextResponse.json({ ok: false }, { status: 403 });
   try {
     await processarInadimplencia();
+    // Modelo novo: libera ofertas paradas (24 h) e cancela ofertas de pedidos já vencidos (7 dias).
+    await expirarOfertasPagas();
+    await expirarEntregasVencidas();
     // Pedido que passou do prazo de entrega vira EXPIRED: nunca é repassado e os dados não vão a ninguém.
     await expirarPedidosAntigos(prisma);
-    const leads = await prisma.lead.findMany({ where: { verifiedAt: { not: null }, consentAt: { not: null }, deliveryState: "WAITING_PROFESSIONAL", createdAt: { gte: inicioDaJanelaDeEntrega() } }, orderBy: { createdAt: "asc" }, take: 50 });
-    for (const lead of leads) await distribuirLead({ leadId: lead.id });
+    // Percorre a fila inteira em lotes (cursor por id), até acabar ou atingir o limite de segurança
+    // por execução — não só os 50 mais antigos. Pedido que fica sem profissional segue aguardando.
+    const maxDistribuir = maxDistribuicaoPorExecucao();
+    let distribuidos = 0;
+    let cursor: string | undefined;
+    for (;;) {
+      const lote = await prisma.lead.findMany({
+        where: { verifiedAt: { not: null }, consentAt: { not: null }, deliveryState: "WAITING_PROFESSIONAL", createdAt: { gte: inicioDaJanelaDeEntrega() } },
+        orderBy: { id: "asc" }, take: 200, ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}), select: { id: true },
+      });
+      if (!lote.length) break;
+      for (const lead of lote) { await distribuirLead({ leadId: lead.id }); if (++distribuidos >= maxDistribuir) break; }
+      cursor = lote[lote.length - 1].id;
+      if (lote.length < 200 || distribuidos >= maxDistribuir) break;
+    }
     await expirarConvites();
     const cities = await prisma.territory.findMany({ where: { assinaturaAtiva: true }, take: 100 });
     for (const city of cities) await notificarFilaCidade(city.slug);

@@ -21,7 +21,7 @@ const { NextRequest } = require('next/server');
 const { prisma } = require('../src/lib/db.ts');
 const meta = require('../src/app/api/whatsapp/webhook/route.ts');
 const asaas = require('../src/app/api/asaas/webhook/route.ts');
-const { gerarCobrancaTerritorio, cancelarAssinatura } = require('../src/lib/asaas.ts');
+const { cancelarAssinatura } = require('../src/lib/asaas.ts');
 const { processarUmaVez } = require('../src/lib/webhook-receipt.ts');
 const { assinaturaMetaValida } = require('../src/lib/webhook-security.ts');
 
@@ -36,6 +36,7 @@ beforeEach(async () => {
   await prisma.verificationRequest.deleteMany();
   await prisma.requestLimit.deleteMany();
   await prisma.territorySeat.deleteMany();
+  await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
   await prisma.territory.deleteMany();
   await prisma.billingPayment.deleteMany();
@@ -120,6 +121,17 @@ function request(data, signature) {
     headers: { 'x-hub-signature-256': sig, 'content-type': 'application/json' } });
 }
 function subscriptionPosts() { return calls.filter(c => c.method === 'POST' && c.path === '/v3/subscriptions'); }
+/**
+ * Setup de uma assinatura READY equivalente à que o fluxo novo (ASSINAR) deixa no banco, para exercitar
+ * a MÁQUINA COMPARTILHADA de cobrança (webhook Asaas, cancelamento, inadimplência) sem passar pela venda
+ * de vaga (travada). Cria também o seat legado só por compatibilidade dos asserts desses testes.
+ */
+async function criarAssinatura(opts = billingOptions) {
+  await prisma.professional.update({ where: { id: opts.professionalId }, data: { cpf: opts.cpf } });
+  await prisma.billingSubscription.create({ data: { professionalId: opts.professionalId, territorySlug: 'sao-paulo-sp',
+    environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_test' } });
+  await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: opts.professionalId } });
+}
 function publicRequest(route, body) {
   return new NextRequest('https://pedreirosbr.com.br/api/' + route, { method: 'POST',
     headers: { 'content-type': 'application/json', origin: 'https://pedreirosbr.com.br' }, body: JSON.stringify(body) });
@@ -219,21 +231,6 @@ test('lead só conta como demanda após confirmação e autorização de compart
   assert.ok(calls.some(c => c.body?.text?.body.includes('Cimento CP-II')));
   assert.equal(calls.some(c => JSON.stringify(c.body).includes('DO-FORMULARIO')), false);
 });
-test('dois profissionais concorrendo pela mesma cidade não geram duas assinaturas', async () => {
-  await prisma.professional.create({ data: { id: 'other', nome: 'Outro', whatsapp: '11900000002', territorySlug: 'sao-paulo-sp', status: 'contatado', verifiedAt: new Date(), cpf: '52998224725' } });
-  await Promise.all([gerarCobrancaTerritorio(billingOptions), gerarCobrancaTerritorio({...billingOptions, professionalId: 'other', whatsapp: '11900000002'})]);
-  assert.equal(await prisma.territorySeat.count(), 1);
-  assert.equal(subscriptionPosts().length, 1);
-});
-test('fila simultânea convida somente um profissional por cidade', async () => {
-  const {notificarFilaCidade} = require('../src/lib/fila.ts');
-  await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'capturado'}});
-  await prisma.professional.create({ data: { id:'other',nome:'Outro',whatsapp:'11900000002',territorySlug:'sao-paulo-sp',verifiedAt:new Date() } });
-  await pedidoAguardando();
-  await Promise.all(Array.from({length:10},()=>notificarFilaCidade('sao-paulo-sp')));
-  assert.equal(await prisma.outboundMessage.count({where:{kind:'INVITE'}}), 1);
-  assert.equal(await prisma.professional.count({where:{status:'contatado'}}), 1);
-});
 test('callback antecipado é reconciliado após envio e falha posterior não regride entrega', async () => {
   const {registrarEntregas,processarOutbox}=require('../src/lib/outbox.ts');
   await registrarEntregas(delivery('outbound-test-1'));
@@ -284,7 +281,7 @@ function asaasRequest(event, id, date = '2026-09-08 12:00:00', overrides = {}) {
 }
 
 test('renovação mantém ciclo mais recente mesmo com confirmação antiga entregue depois', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED','cycle-september'));
   await asaas.POST(asaasRequest('PAYMENT_CONFIRMED','cycle-october','2026-10-08 12:00:00',{
     payment:{id:'pay_october',subscription:'sub_test',customer:'cus_test',dueDate:'2026-10-08'},
@@ -297,7 +294,7 @@ test('renovação mantém ciclo mais recente mesmo com confirmação antiga entr
   assert.equal(await prisma.outboundMessage.count({where:{kind:'BILLING'}}),1);
 });
 test('atraso pausa pedidos, preserva cidade e pagamento do ciclo correto reativa', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED','paid-before-overdue'));
   const october={id:'pay_october',subscription:'sub_test',customer:'cus_test',dueDate:'2026-10-08'};
   await asaas.POST(asaasRequest('PAYMENT_OVERDUE','october-overdue','2026-10-09 12:00:00',{payment:october}));
@@ -312,24 +309,8 @@ test('atraso pausa pedidos, preserva cidade e pagamento do ciclo correto reativa
   assert.equal((await prisma.professional.findFirst()).status,'assinante');
   assert.equal((await prisma.billingSubscription.findFirst()).overdueSince,null);
 });
-test('PARAR PEDIDOS sobrevive a atraso e pagamento: o pagamento não reativa o recebimento', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
-  await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'p1'));
-  // Primeira ativação (status era 'contatado'): o recebimento liga.
-  assert.equal((await pro()).recebePedidos, true);
-  // Profissional pausa com PARAR PEDIDOS (assinatura intacta).
-  await meta.POST(request(payload('parar-pedidos', 'PARAR PEDIDOS')));
-  assert.equal((await pro()).recebePedidos, false);
-  // Atraso e nova mensalidade: renovação (inadimplente→assinante) NÃO reativa a preferência pausada.
-  const october = { id: 'pay_october', subscription: 'sub_test', customer: 'cus_test', dueDate: '2026-10-08' };
-  await asaas.POST(asaasRequest('PAYMENT_OVERDUE', 'ov', '2026-10-09 12:00:00', { payment: october }));
-  assert.equal((await pro()).status, 'inadimplente');
-  await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'oct-paid', '2026-10-12 12:00:00', { payment: october }));
-  assert.equal((await pro()).status, 'assinante');
-  assert.equal((await pro()).recebePedidos, false);
-});
 test('aviso de atraso atrasado não desfaz fatura paga e estorno é terminal por fatura', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED','paid-for-late-overdue'));
   await asaas.POST(asaasRequest('PAYMENT_OVERDUE','late-overdue','2026-09-09 12:00:00'));
   assert.equal((await prisma.professional.findFirst()).status,'assinante');
@@ -339,7 +320,7 @@ test('aviso de atraso atrasado não desfaz fatura paga e estorno é terminal por
   assert.equal((await prisma.professional.findFirst()).status,'interessado');
 });
 test('fatura sem vencimento válido, ciclo duplicado ou política ausente exige revisão sem commit', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   for (const dueDate of [undefined,'2026-02-30','bad']) {
     assert.equal((await asaas.POST(asaasRequest('PAYMENT_RECEIVED','invalid-'+dueDate,undefined,{
       payment:{id:'pay_test',subscription:'sub_test',customer:'cus_test',dueDate},
@@ -355,7 +336,7 @@ test('fatura sem vencimento válido, ciclo duplicado ou política ausente exige 
   assert.equal(await prisma.billingPayment.count(),1);
 });
 async function overdueCandidate(ageDays=8, jaPagou=true) {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   // Assinante com um ciclo anterior pago: vale a regra de 7 dias. Sem pagamento algum, vale o prazo curto da reserva.
   if (jaPagou) await asaas.POST(asaasRequest('PAYMENT_RECEIVED','paid-august','2026-08-08 12:00:00',{
     payment:{id:'pay_august',subscription:'sub_test',customer:'cus_test',dueDate:'2026-08-08'}}));
@@ -410,7 +391,7 @@ test('diagnóstico operacional é protegido, somente leitura e não contém dado
 test('evento Asaas com falha fica visível e pode ser retomado uma única vez',async()=>{
   assert.equal((await asaas.POST(asaasRequest('PAYMENT_RECEIVED','retry-after-link'))).status,503);
   assert.equal((await prisma.webhookReceipt.findFirst()).state,'FAILED');
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   const result=await Promise.all(Array.from({length:10},()=>asaas.POST(asaasRequest('PAYMENT_RECEIVED','retry-after-link'))));
   assert.ok(result.every(r=>r.status===200));
   assert.equal((await prisma.webhookReceipt.findFirst()).state,'DONE');
@@ -448,19 +429,6 @@ test('outro telefone e status de entrega são ignorados; texto sem ID é rejeita
   assert.equal((await meta.POST(request(missing))).status, 400);
   assert.equal(calls.length, 0);
 });
-test('reentrega do mesmo message ID não repete resposta nem assinatura', async () => {
-  assert.equal((await meta.POST(request(payload()))).status, 200);
-  const firstCalls = calls.length;
-  assert.equal((await meta.POST(request(payload()))).status, 200);
-  assert.equal(calls.length, firstCalls);
-  assert.equal(subscriptionPosts().length, 1);
-});
-test('20 QUERO simultâneos com IDs diferentes emitem apenas uma assinatura', async () => {
-  const results = await Promise.all(Array.from({ length: 20 }, (_, i) => meta.POST(request(payload(`concurrent-${i}`)))));
-  assert.ok(results.every(r => r.status === 200));
-  assert.equal(subscriptionPosts().length, 1);
-  assert.equal(await prisma.billingSubscription.count(), 1);
-});
 test('concorrência no mesmo ID não executa dois handlers', async () => {
   let runs = 0;
   const results = await Promise.allSettled(Array.from({ length: 20 }, () => processarUmaVez('test', 'same', async () => {
@@ -471,55 +439,10 @@ test('concorrência no mesmo ID não executa dois handlers', async () => {
   await processarUmaVez('test', 'same', async () => { runs++; });
   assert.equal(runs, 1);
 });
-test('timeout após POST permanece bloqueado mesmo com novo pedido', async () => {
-  mode = 'ambiguous';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).motivo, 'assinatura_requer_revisao');
-  mode = '';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).motivo, 'assinatura_requer_revisao');
-  assert.equal(subscriptionPosts().length, 1);
-  assert.equal((await prisma.billingSubscription.findUnique({ where: { professionalId: billingOptions.professionalId } })).state, 'REVIEW');
-});
-test('crash persistido em CREATING não permite nova emissão', async () => {
-  await prisma.billingSubscription.create({ data: { professionalId: billingOptions.professionalId, territorySlug: 'sao-paulo-sp', environment: 'sandbox' } });
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).motivo, 'assinatura_requer_revisao');
-  assert.equal(calls.length, 0);
-});
-test('falha de consulta da fatura reutiliza subscriptionId já salvo', async () => {
-  mode = 'invoice-failure';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).subscriptionId, 'sub_test');
-  mode = '';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).ok, true);
-  assert.equal(subscriptionPosts().length, 1);
-});
-test('assinatura legada e falha na consulta de cliente bloqueiam criação', async () => {
-  mode = 'legacy';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).motivo, 'assinatura_requer_revisao');
-  assert.equal(subscriptionPosts().length, 0);
-});
 test('falha ao consultar cliente não é interpretada como ausência', async () => {
   mode = 'customer-get-failure';
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   assert.equal(calls.filter(c => c.method === 'POST').length, 0);
-});
-test('billing desativado e ambiente indefinido impedem requisições financeiras', async () => {
-  process.env.ASAAS_BILLING_ENABLED = 'false';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).motivo, 'cobranca_desabilitada');
-  process.env.ASAAS_BILLING_ENABLED = 'true'; delete process.env.ASAAS_ENV;
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).motivo, 'cobranca_desabilitada');
-  assert.equal(calls.length, 0);
-});
-test('primeiro CPF recebido é utilizado na mesma tentativa', async () => {
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { cpf: null, status: 'interessado' } });
-  assert.equal((await meta.POST(request(payload('cpf-first', '529.982.247-25')))).status, 200);
-  assert.equal(calls.find(c => c.path === '/v3/customers' && c.method === 'POST').body.cpfCnpj, '52998224725');
-  assert.equal(subscriptionPosts().length, 1);
-});
-test('falha de resposta WhatsApp permite retry sem nova assinatura', async () => {
-  mode = 'message-failure';
-  assert.equal((await meta.POST(request(payload()))).status, 503);
-  mode = '';
-  assert.equal((await meta.POST(request(payload()))).status, 200);
-  assert.equal(subscriptionPosts().length, 1);
 });
 test('Asaas rejeita autenticação errada e assinatura sem vínculo', async () => {
   const bad = asaasRequest('PAYMENT_RECEIVED', 'e1'); bad.headers.set('asaas-access-token', 'bad');
@@ -537,21 +460,6 @@ test('cobranças de outros sistemas não bloqueiam fila Asaas nem alteram profis
   }))).status, 200);
   assert.equal(await prisma.territoryEvent.count(), 0);
 });
-test('CPF não é coletado pelo webhook enquanto cobrança estiver desabilitada', async () => {
-  process.env.ASAAS_BILLING_ENABLED = 'false';
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { cpf: null, status: 'interessado' } });
-  await meta.POST(request(payload('disabled-cpf', '52998224725')));
-  assert.equal((await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } })).cpf, null);
-  assert.equal(calls.length, 0);
-});
-test('não quero não gera cobrança; pedido de informação também não', async () => {
-  await meta.POST(request(payload('question', 'quero saber os preços')));
-  // A dúvida recebe só uma orientação por WhatsApp; nenhuma chamada financeira.
-  assert.equal(calls.filter(c => !c.path.endsWith('/messages')).length, 0);
-  await meta.POST(request(payload('optout', 'não quero')));
-  assert.equal(subscriptionPosts().length, 0);
-  assert.equal((await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } })).status, 'recusado');
-});
 test('cadastros ambíguos com e sem DDI são bloqueados antes de cobrar', async () => {
   await prisma.professional.create({ data: { nome: 'Outro cadastro', whatsapp: '55' + billingOptions.whatsapp,
     territorySlug: 'sao-paulo-sp', cpf: billingOptions.cpf, status: 'contatado' } });
@@ -559,7 +467,7 @@ test('cadastros ambíguos com e sem DDI são bloqueados antes de cobrar', async 
   assert.equal(calls.length, 0);
 });
 test('evento Asaas duplicado aplica alteração uma vez, cancelamento usa objeto subscription', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   const results = await Promise.all(Array.from({ length: 10 }, () => asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'paid'))));
   assert.ok(results.every(r => r.status === 200));
   assert.equal(await prisma.territoryEvent.count(), 1);
@@ -572,7 +480,7 @@ test('evento Asaas duplicado aplica alteração uma vez, cancelamento usa objeto
   assert.equal((await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } })).status, 'cancelado');
 });
 test('exclusão de fatura diferente e pagamento antigo não alteram período atual', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'paid', '2026-09-08 12:02:00'));
   await asaas.POST(asaasRequest('PAYMENT_DELETED', 'deleted-other', '2026-09-08 12:03:00', {
     payment: { id: 'pay_other', subscription: 'sub_test', customer: 'cus_test', dueDate: '2026-10-08' },
@@ -585,7 +493,7 @@ test('exclusão de fatura diferente e pagamento antigo não alteram período atu
 
 test('pagamento é commitado com aviso durável; falha Meta fica em revisão sem envio duplicado', async () => {
   const { processarOutbox } = require('../src/lib/outbox.ts');
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   mode = 'message-failure';
   assert.equal((await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'durable-paid'))).status, 200);
   const job = await prisma.outboundMessage.findFirst();
@@ -601,7 +509,7 @@ test('pagamento é commitado com aviso durável; falha Meta fica em revisão sem
 });
 test('avisos financeiros recebem callback de entrega pela outbox', async () => {
   const { processarOutbox, registrarEntregas } = require('../src/lib/outbox.ts');
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'delivery-paid'));
   await processarOutbox();
   const job = await prisma.outboundMessage.findFirst();
@@ -611,7 +519,7 @@ test('avisos financeiros recebem callback de entrega pela outbox', async () => {
 });
 test('cancelamento fora de ordem é terminal e bloqueia aviso de ativação ainda pendente', async () => {
   const { processarOutbox } = require('../src/lib/outbox.ts');
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'paid-newer', '2026-09-08 12:03:00'));
   await asaas.POST(asaasRequest('SUBSCRIPTION_DELETED', 'cancel-older', '2026-09-08 12:01:00'));
   await processarOutbox();
@@ -626,7 +534,7 @@ test('cancelamento fora de ordem é terminal e bloqueia aviso de ativação aind
 });
 test('aviso financeiro usa template pt_BR e cidade da assinatura, nunca texto legado', async () => {
   const { processarOutbox } = require('../src/lib/outbox.ts');
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'template-paid'));
   const job = await prisma.outboundMessage.findFirst();
   await prisma.outboundMessage.update({ where: { key: job.key }, data: {
@@ -645,7 +553,7 @@ test('aviso financeiro usa template pt_BR e cidade da assinatura, nunca texto le
 test('trava financeira ausente ou falsa preserva fila sem tentativas nem bloqueio de outros avisos', async () => {
   const { processarOutbox } = require('../src/lib/outbox.ts');
   const { enviarAvisoFinanceiro } = require('../src/lib/whatsapp.ts');
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'gated-paid'));
   const job = await prisma.outboundMessage.findFirst();
   await prisma.outboundMessage.createMany({ data: Array.from({ length: 12 }, (_, i) => ({
@@ -665,22 +573,10 @@ test('trava financeira ausente ou falsa preserva fila sem tentativas nem bloquei
   assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 1);
   assert.equal(calls.find(c => c.path.endsWith('/messages')).body.type, 'text');
 });
-test('aviso financeiro pendente pode retomar após liberação sem depender de habilitar cobranças', async () => {
-  const { processarOutbox } = require('../src/lib/outbox.ts');
-  await gerarCobrancaTerritorio(billingOptions);
-  await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'resume-paid'));
-  process.env.WHATSAPP_BILLING_TEMPLATES_ENABLED = 'false';
-  assert.equal((await processarOutbox()).processed, 0);
-  process.env.ASAAS_BILLING_ENABLED = 'false';
-  process.env.WHATSAPP_BILLING_TEMPLATES_ENABLED = 'true';
-  assert.equal((await processarOutbox()).processed, 1);
-  assert.equal((await prisma.outboundMessage.findFirst()).state, 'SENT');
-  assert.equal(subscriptionPosts().length, 1); // somente criação fictícia anterior à trava
-});
 for (const failureMode of ['message-timeout', 'message-no-id']) {
   test(`template financeiro ${failureMode} exige revisão sem repetição ou fallback em texto`, async () => {
     const { processarOutbox } = require('../src/lib/outbox.ts');
-    await gerarCobrancaTerritorio(billingOptions);
+    await criarAssinatura();
     await asaas.POST(asaasRequest('PAYMENT_RECEIVED', failureMode));
     mode = failureMode;
     await processarOutbox();
@@ -696,7 +592,7 @@ for (const failureMode of ['message-timeout', 'message-no-id']) {
 }
 test('template financeiro com destinatário divergente não é enviado', async () => {
   const { processarOutbox } = require('../src/lib/outbox.ts');
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'wrong-recipient'));
   await prisma.outboundMessage.updateMany({data:{recipient:'11900000002'}});
   await processarOutbox();
@@ -718,7 +614,7 @@ test('kind desconhecido da outbox não é tratado como convite', async () => {
   assert.equal(calls.length, 0);
 });
 test('cancelamento em um passo pelo titular autenticado; número estranho não cancela', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'assinante',recebePedidos:true,recebePedidosEm:new Date()}});
   await meta.POST(request(payload('cancel-foreign', 'CANCELAR ASSINATURA', 'test-phone', '5511900000002')));
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 0);
@@ -734,20 +630,20 @@ test('cancelamento em um passo pelo titular autenticado; número estranho não c
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
 });
 test('pedido legado REQUESTED (fluxo antigo) é concluído por um novo CANCELAR', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await prisma.billingSubscription.update({where:{professionalId:billingOptions.professionalId},data:{cancellationState:'REQUESTED',cancellationRequestedAt:new Date(Date.now()-31*60_000)}});
   assert.match(await cancelarAssinatura(billingOptions.professionalId), /^Pronto: cancelamos/);
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
   assert.equal((await prisma.billingSubscription.findFirst()).cancellationState, 'SUBMITTED');
 });
 test('dez cancelamentos concorrentes emitem somente um DELETE', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await Promise.all(Array.from({length:10},()=>cancelarAssinatura(billingOptions.professionalId)));
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
   assert.equal((await prisma.billingSubscription.findFirst()).cancellationState, 'SUBMITTED');
 });
 test('timeout de cancelamento exige revisão, não reemite DELETE nem libera cidade', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   mode = 'cancel-timeout';
   await cancelarAssinatura(billingOptions.professionalId);
   mode = '';
@@ -757,14 +653,14 @@ test('timeout de cancelamento exige revisão, não reemite DELETE nem libera cid
   assert.equal(await prisma.territorySeat.count(), 1);
 });
 test('cancelamento confere vínculo remoto antes de apagar assinatura', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   mode = 'cancel-mismatch';
   await cancelarAssinatura(billingOptions.professionalId);
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 0);
   assert.equal((await prisma.billingSubscription.findFirst()).cancellationState, 'REVIEW');
 });
 test('callback durante DELETE não regride cancelamento confirmado para submetido', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   mode = 'cancel-early-webhook';
   await cancelarAssinatura(billingOptions.professionalId);
   const billing = await prisma.billingSubscription.findFirst();
@@ -772,13 +668,13 @@ test('callback durante DELETE não regride cancelamento confirmado para submetid
   assert.equal(billing.cancellationState, 'CONFIRMED');
 });
 test('desativar novas cobranças não impede cancelamento de contrato já existente', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   process.env.ASAAS_BILLING_ENABLED = 'false';
   await cancelarAssinatura(billingOptions.professionalId);
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
 });
 test('titular não verificado e ambiente divergente não iniciam cancelamento', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await prisma.professional.update({where:{id:billingOptions.professionalId},data:{verifiedAt:null}});
   await cancelarAssinatura(billingOptions.professionalId);
   assert.equal((await prisma.billingSubscription.findFirst()).cancellationState, null);
@@ -787,20 +683,6 @@ test('titular não verificado e ambiente divergente não iniciam cancelamento', 
   await cancelarAssinatura(billingOptions.professionalId);
   assert.equal((await prisma.billingSubscription.findFirst()).cancellationState, null);
   assert.equal(calls.filter(c=>c.method==='DELETE').length,0);
-});
-test('não quero, quero cancelar e cancelar pedido não encerram contrato; cancelamento pendente não reenvia fatura', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
-  await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'assinante',recebePedidos:true,recebePedidosEm:new Date()}});
-  await meta.POST(request(payload('not-cancel', 'não quero')));
-  await meta.POST(request(payload('want-cancel', 'quero cancelar')));
-  await meta.POST(request(payload('cancel-order', 'cancelar pedido')));
-  assert.equal((await prisma.billingSubscription.findFirst()).cancellationState,null);
-  assert.equal(calls.filter(c=>c.method==='DELETE').length,0);
-  mode = 'cancel-timeout';
-  await cancelarAssinatura(billingOptions.professionalId);
-  mode = '';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).ok,false);
-  assert.equal(subscriptionPosts().length,1);
 });
 
 
@@ -837,22 +719,6 @@ test('nono dígito: cliente de DDD 35 confirma mesmo com remetente da Meta sem o
   assert.match(reply.key, /^verification:/);
   assert.equal(reply.recipient, '553587654321'); // responde ao identificador que a Meta enviou
 });
-test('nono dígito: profissional de DDD 31 confirma, é convidado e responde QUERO', async () => {
-  const route = require('../src/app/api/profissional/route.ts');
-  const { notificarFilaCidade } = require('../src/lib/fila.ts');
-  const r = await route.POST(publicRequest('profissional', { nome: 'Pedreiro Fictício', whatsapp: '31987654321',
-    territorySlug: 'belo-horizonte-mg', consent: true, consentVersion: '2026-12-08' }));
-  const command = new URL((await r.json()).verificationUrl).searchParams.get('text');
-  await meta.POST(request(payload('nono-pro', command, 'test-phone', '553187654321')));
-  const pro = await prisma.professional.findUnique({ where: { whatsapp: '31987654321' } });
-  assert.equal(pro.status, 'capturado');
-  await prisma.territory.create({ data: { slug: 'belo-horizonte-mg', nome: 'Belo Horizonte', tipo: 'cidade', uf: 'MG', assinaturaAtiva: true } });
-  process.env.COBRANCA_CIDADES_LIBERADAS = 'sao-paulo-sp,belo-horizonte-mg';
-  await pedidoAguardando('belo-horizonte-mg', '31955550001');
-  await notificarFilaCidade('belo-horizonte-mg');
-  await meta.POST(request(payload('nono-quero', 'QUERO', 'test-phone', '553187654321')));
-  assert.equal((await prisma.professional.findUnique({ where: { id: pro.id } })).status, 'interessado');
-});
 test('evento: teto por origem, nome da base interna e meta restrito', async () => {
   const route = require('../src/app/api/evento/route.ts');
   const body = { territorySlug: 'osasco-sp', nomeTerritorio: 'TEXTO DO VISITANTE', uf: 'SP', tipo: 'calculo', servico: 'reboco',
@@ -887,61 +753,11 @@ test('limpeza: pedido nunca confirmado é apagado em 7 dias; confirmado é prese
   assert.equal((await jobs.POST(jobRequest())).status, 200);
   assert.deepEqual((await prisma.lead.findMany({ select: { id: true }, orderBy: { id: 'asc' } })).map(l => l.id), ['antigo-confirmado', 'recente-nao-confirmado']);
 });
-test('fila: convite sem resposta expira e a vez passa ao próximo', async () => {
-  const jobs = require('../src/app/api/internal/jobs/route.ts');
-  await prisma.professional.create({ data: { id: 'segundo', nome: 'Segundo Fictício', whatsapp: '11900000002', territorySlug: 'sao-paulo-sp', status: 'capturado', verifiedAt: new Date() } });
-  await pedidoAguardando();
-  // Dentro do prazo (47 h): ninguém mais é convidado.
-  await prisma.$executeRawUnsafe(`UPDATE "Professional" SET "updatedAt" = (now() AT TIME ZONE 'UTC') - interval '47 hours' WHERE id = 'test-professional'`);
-  await jobs.POST(jobRequest());
-  assert.equal((await prisma.professional.findUnique({ where: { id: 'segundo' } })).status, 'capturado');
-  // Passado o prazo (49 h): o primeiro expira e o segundo recebe o convite.
-  await prisma.$executeRawUnsafe(`UPDATE "Professional" SET "updatedAt" = (now() AT TIME ZONE 'UTC') - interval '49 hours' WHERE id = 'test-professional'`);
-  await jobs.POST(jobRequest());
-  assert.equal((await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } })).status, 'expirado');
-  assert.equal((await prisma.professional.findUnique({ where: { id: 'segundo' } })).status, 'contatado');
-  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'INVITE', recipient: '11900000002' } }), 1);
-});
-test('fila: quem expirou volta à fila ao se cadastrar de novo e recebe novo convite', async () => {
-  const route = require('../src/app/api/profissional/route.ts');
-  const { notificarFilaCidade } = require('../src/lib/fila.ts');
-  // Convite antigo já enviado a este profissional, com a chave do cadastro anterior.
-  const antigo = await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } });
-  await prisma.outboundMessage.create({ data: { key: `invite:${antigo.id}:${antigo.createdAt.getTime() - 1000}`, recipient: antigo.whatsapp, kind: 'INVITE', payload: {}, state: 'DELIVERED' } });
-  await prisma.professional.update({ where: { id: antigo.id }, data: { status: 'expirado' } });
-  const r = await route.POST(publicRequest('profissional', { nome: 'Teste', whatsapp: billingOptions.whatsapp, territorySlug: 'sao-paulo-sp', consent: true, consentVersion: '2026-12-08' }));
-  const command = new URL((await r.json()).verificationUrl).searchParams.get('text');
-  await meta.POST(request(payload('volta-fila', command)));
-  assert.equal((await prisma.professional.findUnique({ where: { id: antigo.id } })).status, 'capturado');
-  await pedidoAguardando();
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal((await prisma.professional.findUnique({ where: { id: antigo.id } })).status, 'contatado');
-  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'INVITE' } }), 2);
-});
-test('fila: quem tem cobrança ou vaga reservada não expira pelo prazo do convite', async () => {
-  const jobs = require('../src/app/api/internal/jobs/route.ts');
-  await gerarCobrancaTerritorio(billingOptions);
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'interessado' } });
-  await prisma.$executeRawUnsafe(`UPDATE "Professional" SET "updatedAt" = now() - interval '30 days' WHERE id = 'test-professional'`);
-  await jobs.POST(jobRequest());
-  assert.equal((await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } })).status, 'interessado');
-  assert.ok(await prisma.territorySeat.findUnique({ where: { territorySlug: 'sao-paulo-sp' } }));
-});
-test('dúvida com a palavra "não" não tira da fila; recusa isolada tira', async () => {
-  await meta.POST(request(payload('duvida-1', 'Oi, não entendi. Como funciona e quanto custa?')));
-  await meta.POST(request(payload('duvida-2', 'Não sei se vale a pena, pode explicar?')));
-  assert.equal((await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } })).status, 'contatado');
-  // Uma única orientação por hora, sem chamada financeira.
-  assert.equal(await prisma.outboundMessage.count({ where: { key: { startsWith: 'invite-help:' } } }), 1);
-  assert.equal(calls.filter(c => !c.path.endsWith('/messages')).length, 0);
-  await meta.POST(request(payload('recusa', 'Não.')));
-  assert.equal((await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } })).status, 'recusado');
-});
 test('diagnóstico mostra vaga reservada há mais de 5 dias sem fatura registrada', async () => {
   const ops = require('../src/app/api/internal/operations/route.ts');
   process.env.INTERNAL_JOB_TOKEN = 'job-token';
   const read = async () => (await ops.GET(new NextRequest('http://localhost/api/internal/operations', { headers: { authorization: 'Bearer job-token' } }))).json();
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   assert.equal((await read()).billing.length, 0);
   await prisma.$executeRawUnsafe(`UPDATE "BillingSubscription" SET "createdAt" = now() - interval '6 days'`);
   const report = await read();
@@ -991,7 +807,6 @@ test('recusa temporária persistente vai para revisão após a 4ª tentativa', a
 // a tela promete. Dados fictícios; nenhuma rede real.
 // ---------------------------------------------------------------------------
 const textos = () => calls.filter(c => c.path.endsWith('/messages') && c.body?.type === 'text').map(c => c.body.text.body);
-const modelos = () => calls.filter(c => c.path.endsWith('/messages') && c.body?.type === 'template').map(c => c.body.template);
 const pro = () => prisma.professional.findUnique({ where: { id: billingOptions.professionalId } });
 const pedidoBody = (extra = {}) => ({ servico: 'reboco', territorySlug: 'sao-paulo-sp', uf: 'SP', whatsapp: '11955550001',
   valores: { area: 40, acabamento: 'liso' }, quoteConsent: true, consentVersion: '2026-09-08', ...extra });
@@ -1005,37 +820,7 @@ async function pedirEConfirmar(id, extra = {}, editar = t => t) {
   return command;
 }
 
-test('convite: só sai quando há pedido confirmado aguardando dentro do prazo de entrega', async () => {
-  const { notificarFilaCidade } = require('../src/lib/fila.ts');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado' } });
-  // Cidade aberta, mas sem pedido para entregar: ninguém é chamado.
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'INVITE' } }), 0);
-  // Pedido de 8 dias atrás já saiu do prazo de entrega.
-  await pedidoAguardando('sao-paulo-sp', '11955550009', { createdAt: new Date(Date.now() - 8 * 86400000) });
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'INVITE' } }), 0);
-  await pedidoAguardando();
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'INVITE' } }), 1);
-  assert.equal((await pro()).status, 'contatado');
-});
 
-test('primeiro pedido confirmado e autorizado abre a cidade e convida o primeiro da fila', async () => {
-  const jobs = require('../src/app/api/internal/jobs/route.ts');
-  await prisma.territory.deleteMany();
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado' } });
-  await jobs.POST(jobRequest());
-  assert.equal(modelos().length, 0);
-  await pedirEConfirmar('abre-cidade');
-  const cidade = await prisma.territory.findUnique({ where: { slug: 'sao-paulo-sp' } });
-  assert.equal(cidade.assinaturaAtiva, true);
-  assert.equal(cidade.leads, 1);
-  await jobs.POST(jobRequest());
-  assert.equal((await pro()).status, 'contatado');
-  assert.deepEqual(modelos().map(t => t.name), ['convite_territorio']);
-  assert.equal(subscriptionPosts().length, 0);
-});
 
 test('cidade aberta não volta a fechar quando chega pedido de quem não autorizou repasse', async () => {
   await pedirEConfirmar('sem-autorizacao', { quoteConsent: false, whatsapp: '11955550002' });
@@ -1078,67 +863,10 @@ test('cliente recebe a situação real da cidade: sem profissional ativo ou com 
   assert.ok(textos().some(t => t.includes('profissional do PedreirosBR em São Paulo')));
 });
 
-test('QUERO informa preço e pedidos aguardando antes de pedir o documento', async () => {
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { cpf: null } });
-  await pedidoAguardando();
-  await meta.POST(request(payload('quero-detalhes')));
-  const oferta = textos().find(t => t.includes('CPF ou CNPJ'));
-  assert.ok(oferta.includes('Há 1 pedido confirmado aguardando'));
-  assert.match(oferta, /R\$\s?97,00\/mês/);
-  assert.ok(oferta.includes('Não há garantia') && oferta.includes('CANCELAR ASSINATURA') && oferta.includes('SAIR'));
-  assert.equal((await pro()).status, 'interessado');
-  assert.equal(calls.filter(c => !c.path.endsWith('/messages')).length, 0);
-});
 
-test('documento que não confere não é gravado, não reserva vaga e não chega ao processador', async () => {
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { cpf: null, status: 'interessado' } });
-  await meta.POST(request(payload('cpf-invalido', '111.111.111-11')));
-  await meta.POST(request(payload('cpf-digito-errado', '52998224726')));
-  assert.equal((await pro()).cpf, null);
-  assert.equal(await prisma.territorySeat.count(), 0);
-  assert.equal(calls.filter(c => !c.path.endsWith('/messages')).length, 0);
-  assert.equal(textos().filter(t => t.includes('não confere')).length, 2);
-  await meta.POST(request(payload('cpf-valido', '529.982.247-25')));
-  assert.equal(subscriptionPosts().length, 1);
-  assert.ok(textos().some(t => t.includes('sandbox.asaas.com/i/test') && t.includes('dias depois do vencimento')));
-});
 
-test('dados recusados pelo processador desfazem a reserva e permitem corrigir', async () => {
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { cpf: null, status: 'interessado' } });
-  mode = 'customer-rejected';
-  assert.equal((await meta.POST(request(payload('recusado-pelo-asaas', '52998224725')))).status, 200);
-  assert.equal(await prisma.billingSubscription.count(), 0);
-  assert.equal(await prisma.territorySeat.count(), 0);
-  assert.equal((await pro()).cpf, null);
-  assert.equal(subscriptionPosts().length, 0);
-  assert.ok(textos().some(t => t.includes('não aceitou os dados') && t.includes('Nada foi cobrado')));
-  // A cidade não ficou presa: o mesmo profissional corrige e segue.
-  mode = '';
-  await meta.POST(request(payload('corrigido', '11144477735')));
-  assert.equal(subscriptionPosts().length, 1);
-  assert.equal(await prisma.territorySeat.count(), 1);
-});
 
-test('timeout na criação do cliente continua em revisão, sem desfazer a reserva', async () => {
-  mode = 'customer-get-failure';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).motivo, 'assinatura_requer_revisao');
-  assert.equal((await prisma.billingSubscription.findFirst()).state, 'REVIEW');
-  assert.equal(await prisma.territorySeat.count(), 1);
-});
 
-test('SAIR com cobrança emitida não solta a vaga; SAIR de quem só está na fila retira da fila', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'interessado' } });
-  await meta.POST(request(payload('sair-com-reserva', 'SAIR')));
-  assert.equal((await pro()).status, 'interessado');
-  assert.equal(await prisma.territorySeat.count(), 1);
-  assert.ok(textos().some(t => t.includes('CANCELAR ASSINATURA')));
-  await prisma.professional.create({ data: { id: 'na-fila', nome: 'Na Fila', whatsapp: '11900000007', territorySlug: 'sao-paulo-sp', status: 'capturado', verifiedAt: new Date() } });
-  await meta.POST(request(payload('duvida-na-fila', 'quando chega?', 'test-phone', '5511900000007')));
-  assert.equal((await prisma.professional.findUnique({ where: { id: 'na-fila' } })).status, 'capturado');
-  await meta.POST(request(payload('sair-da-fila', 'sair', 'test-phone', '5511900000007')));
-  assert.equal((await prisma.professional.findUnique({ where: { id: 'na-fila' } })).status, 'recusado');
-});
 
 test('reserva nunca paga é cancelada após o prazo curto; quem já pagou segue a regra de 7 dias', async () => {
   const { processarInadimplencia } = require('../src/lib/asaas.ts');
@@ -1164,29 +892,7 @@ test('assinante que já pagou não é cancelado no prazo curto da reserva', asyn
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 0);
 });
 
-test('vaga liberada de quem não pagou passa ao próximo da fila enquanto houver pedido aguardando', async () => {
-  const jobs = require('../src/app/api/internal/jobs/route.ts');
-  const { processarInadimplencia } = require('../src/lib/asaas.ts');
-  process.env.ASAAS_OVERDUE_AUTOCANCEL_ENABLED = 'true';
-  await prisma.professional.create({ data: { id: 'segundo', nome: 'Segundo Fictício', whatsapp: '11900000002', territorySlug: 'sao-paulo-sp', status: 'capturado', verifiedAt: new Date() } });
-  await pedidoAguardando();
-  await overdueCandidate(2.5, false);
-  await processarInadimplencia();
-  await jobs.POST(jobRequest());
-  assert.equal((await prisma.professional.findUnique({ where: { id: 'segundo' } })).status, 'capturado');
-  await asaas.POST(asaasRequest('SUBSCRIPTION_DELETED', 'libera-vaga'));
-  await jobs.POST(jobRequest());
-  assert.equal((await prisma.professional.findUnique({ where: { id: 'segundo' } })).status, 'contatado');
-});
 
-test('remetente de fora do Brasil é ignorado sem derrubar as mensagens válidas do mesmo lote', async () => {
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { cpf: null } });
-  const lote = payload('valida-no-lote');
-  lote.entry[0].changes[0].value.messages.unshift({ id: 'estrangeira', from: '14155550123', type: 'text', text: { body: 'hello' } });
-  assert.equal((await meta.POST(request(lote))).status, 200);
-  assert.equal((await pro()).status, 'interessado');
-  assert.equal(await prisma.webhookReceipt.count({ where: { eventId: 'estrangeira' } }), 0);
-});
 
 test('cliente que escreve recebe orientação limitada; SAIR retira a autorização de repasse', async () => {
   const pedido = await pedidoAguardando('sao-paulo-sp', '11955550006');
@@ -1207,42 +913,7 @@ test('cliente que escreve recebe orientação limitada; SAIR retira a autorizaç
   assert.equal(await prisma.outboundMessage.count({ where: { kind: 'INVITE' } }), 0);
 });
 
-test('entrega: telefone repetido não vira segundo pedido, teto diário segura o excedente e pedido antigo leva a data', async () => {
-  const { distribuirLead } = require('../src/lib/distribuicao.ts');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
-  await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
-  const primeiro = await pedidoAguardando('sao-paulo-sp', '11955550010', { createdAt: new Date(Date.now() - 3 * 86400000) });
-  const repetido = await pedidoAguardando('sao-paulo-sp', '11955550010');
-  assert.equal((await distribuirLead({ leadId: primeiro.id })).motivo, 'enfileirado');
-  assert.equal((await distribuirLead({ leadId: repetido.id })).motivo, 'pedido_repetido');
-  assert.equal((await prisma.lead.findUnique({ where: { id: repetido.id } })).deliveryState, 'DUPLICATE');
-  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'LEAD' } }), 1);
-  assert.match((await prisma.outboundMessage.findFirst({ where: { kind: 'LEAD' } })).payload.summary, /\(pedido feito em \d{2}\/\d{2}\)$/);
-  process.env.PEDIDOS_POR_DIA_MAX = '2';
-  try {
-    const segundo = await pedidoAguardando('sao-paulo-sp', '11955550011');
-    const terceiro = await pedidoAguardando('sao-paulo-sp', '11955550012');
-    assert.equal((await distribuirLead({ leadId: segundo.id })).motivo, 'enfileirado');
-    assert.equal((await distribuirLead({ leadId: terceiro.id })).motivo, 'teto_diario');
-    assert.equal((await prisma.lead.findUnique({ where: { id: terceiro.id } })).deliveryState, 'WAITING_PROFESSIONAL');
-    assert.equal(/pedido feito em/.test((await prisma.outboundMessage.findUnique({ where: { key: `lead:${segundo.id}` } })).payload.summary), false);
-  } finally { delete process.env.PEDIDOS_POR_DIA_MAX; }
-});
 
-test('assinante que acabou de pagar recebe os pedidos autorizados que estavam aguardando', async () => {
-  const jobs = require('../src/app/api/internal/jobs/route.ts');
-  const pedido = await pedidoAguardando('sao-paulo-sp', '11955550013', { createdAt: new Date(Date.now() - 2 * 86400000) });
-  const vencido = await pedidoAguardando('sao-paulo-sp', '11955550014', { createdAt: new Date(Date.now() - 9 * 86400000) });
-  await gerarCobrancaTerritorio(billingOptions);
-  await jobs.POST(jobRequest());
-  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'LEAD' } }), 0);
-  await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'ativou'));
-  await jobs.POST(jobRequest());
-  assert.equal((await prisma.lead.findUnique({ where: { id: pedido.id } })).deliveryState, 'QUEUED');
-  assert.equal((await prisma.lead.findUnique({ where: { id: vencido.id } })).deliveryState, 'EXPIRED');
-  const lead = modelos().find(t => t.name === 'novo_lead');
-  assert.equal(lead.components[0].parameters[2].text, '11955550013');
-});
 
 test('texto do aviso ao operador descreve a situação da cidade e não reusa o modelo do pedreiro', () => {
   const { montarAvisoOperador } = require('../src/lib/aviso-operador.ts');
@@ -1376,89 +1047,14 @@ test('CPF e CNPJ: dígitos verificadores', () => {
   for (const ruim of ['52998224726', '00000000000', '11111111111', '11222333000182', '00000000000000', '5299822472a']) assert.equal(cpfCnpjValido(ruim), false);
 });
 
-test('ponta a ponta: pedido autorizado → convite → QUERO → documento → pagamento → pedido entregue ao assinante', async () => {
-  const jobs = require('../src/app/api/internal/jobs/route.ts');
-  const { registrarEntregas } = require('../src/lib/outbox.ts');
-  await prisma.territory.deleteMany();
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado', cpf: null } });
-  // 1. Cliente pede e confirma com autorização; é informado de que ainda não há profissional ativo.
-  await pedirEConfirmar('e2e-cliente');
-  assert.ok(textos().some(t => t.includes('Ainda não há profissional disponível')));
-  // 2. O worker convida o primeiro da fila.
-  await jobs.POST(jobRequest());
-  assert.equal((await pro()).status, 'contatado');
-  // 3. QUERO: preço e pedidos aguardando, sem cobrança ainda.
-  await meta.POST(request(payload('e2e-quero')));
-  assert.ok(textos().some(t => t.includes('Há 1 pedido confirmado aguardando')));
-  assert.equal(subscriptionPosts().length, 0);
-  // 4. Documento válido: uma assinatura emitida no valor configurado, vaga reservada, link enviado.
-  await meta.POST(request(payload('e2e-cpf', '52998224725')));
-  assert.equal(subscriptionPosts().length, 1);
-  assert.equal(subscriptionPosts()[0].body.value, 97);
-  assert.equal(subscriptionPosts()[0].body.cycle, 'MONTHLY');
-  assert.equal(await prisma.territorySeat.count(), 1);
-  // Antes do pagamento nenhum pedido é entregue.
-  await jobs.POST(jobRequest());
-  assert.equal(modelos().filter(t => t.name === 'novo_lead').length, 0);
-  // 5. Pagamento confirmado pelo processador: vira assinante e recebe o pedido que aguardava.
-  await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'e2e-pago'));
-  assert.equal((await pro()).status, 'assinante');
-  await jobs.POST(jobRequest());
-  const entrega = calls.find(c => c.body?.template?.name === 'novo_lead');
-  assert.equal(entrega.body.to, '55' + billingOptions.whatsapp);
-  assert.equal(entrega.body.template.components[0].parameters[0].text, 'São Paulo/SP');
-  assert.equal(entrega.body.template.components[0].parameters[2].text, '11955550001');
-  assert.ok(modelos().some(t => t.name === 'pagamento_confirmado'));
-  // 6. A entrega só é dada como feita com o retorno da Meta.
-  const lead = await prisma.lead.findFirst();
-  assert.equal(lead.distribuido, false);
-  const enviada = await prisma.outboundMessage.findUnique({ where: { key: `lead:${lead.id}` } });
-  await registrarEntregas(delivery(enviada.messageId));
-  assert.equal((await prisma.lead.findUnique({ where: { id: lead.id } })).deliveryState, 'DELIVERED');
-  // 7. Um novo cliente da cidade agora é informado de que há profissional ativo, e o pedido segue no ciclo seguinte.
-  await pedirEConfirmar('e2e-cliente-2', { whatsapp: '11955550020' });
-  assert.ok(textos().some(t => t.includes('profissional do PedreirosBR em São Paulo')));
-  await jobs.POST(jobRequest());
-  assert.equal(modelos().filter(t => t.name === 'novo_lead').length, 2);
-});
 
-test('SAIR bloqueia repasse já enfileirado e ainda não enviado', async () => {
-  const { distribuirLead } = require('../src/lib/distribuicao.ts');
-  const { processarOutbox } = require('../src/lib/outbox.ts');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
-  await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
-  const pedido = await pedidoAguardando('sao-paulo-sp', '11955550024');
-  assert.equal((await distribuirLead({ leadId: pedido.id })).motivo, 'enfileirado');
 
-  await meta.POST(request(payload('cliente-sair-com-pedido-na-fila', 'SAIR', 'test-phone', '5511955550024')));
-  await processarOutbox();
-
-  assert.equal(modelos().filter(template => template.name === 'novo_lead').length, 0);
-  const revogado = await prisma.lead.findUniqueOrThrow({ where: { id: pedido.id } });
-  assert.equal(revogado.consentAt, null);
-  assert.equal(revogado.deliveryState, 'REVOKED');
-});
-
-test('pedido que venceu depois de enfileirado não é repassado', async () => {
-  const { distribuirLead } = require('../src/lib/distribuicao.ts');
-  const { processarOutbox } = require('../src/lib/outbox.ts');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
-  await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
-  const pedido = await pedidoAguardando('sao-paulo-sp', '11955550025');
-  assert.equal((await distribuirLead({ leadId: pedido.id })).motivo, 'enfileirado');
-
-  await prisma.lead.update({ where: { id: pedido.id }, data: { createdAt: new Date(Date.now() - 8 * 86400000) } });
-  await processarOutbox();
-
-  assert.equal(modelos().filter(template => template.name === 'novo_lead').length, 0);
-});
 
 // ---------------------------------------------------------------------------
 // Ajustes 05/12/2026 — portão de demanda, contador honesto, cancelamento em um passo.
 // Dados fictícios; nenhuma rede real.
 // ---------------------------------------------------------------------------
 const naoMeta = () => calls.filter(c => !c.path.endsWith('/messages'));
-const convites = () => prisma.outboundMessage.count({ where: { kind: 'INVITE' } });
 const cidadeSP = () => prisma.territory.findUnique({ where: { slug: 'sao-paulo-sp' } });
 function lead(whatsapp, extra = {}) { return pedidoAguardando('sao-paulo-sp', whatsapp, extra); }
 
@@ -1478,163 +1074,14 @@ test('portão: variáveis inválidas caem no padrão (nunca zero por erro de lei
   assert.deepEqual([...d.cidadesLiberadasPorVariavel()].sort(), ['campinas-sp', 'sao-paulo-sp']);
 });
 
-test('portão: cidade abaixo do mínimo não convida; só pedidos válidos, distintos e na janela contam', async () => {
-  const { notificarFilaCidade } = require('../src/lib/fila.ts');
-  delete process.env.COBRANCA_CIDADES_LIBERADAS;
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado' } });
-  await lead('11955550101');
-  await lead('11955550102');
-  await lead('11955550101'); // mesma pessoa de novo
-  await lead('11955550103', { consentAt: null, deliveryState: 'NOT_REQUESTED' });
-  await lead('11955550104', { verifiedAt: null, deliveryState: 'PENDING_VERIFICATION' });
-  await lead('11955550105', { consentAt: null, deliveryState: 'REVOKED' });
-  await lead('11955550106', { deliveryState: 'DUPLICATE' });
-  await lead('11955550107', { createdAt: new Date(Date.now() - 31 * 86400000) });
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await convites(), 0);
-  assert.equal((await pro()).status, 'capturado');
-  await lead('11955550108');
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await convites(), 1);
-});
 
-test('portão: liberação manual pela variável (caixa e espaços tolerados) convida com um pedido', async () => {
-  const { notificarFilaCidade } = require('../src/lib/fila.ts');
-  process.env.COBRANCA_CIDADES_LIBERADAS = ' Sao-Paulo-SP ,outra-cidade';
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado' } });
-  await lead('11955550111');
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await convites(), 1);
-});
 
-test('portão: liberação manual pelo banco (Territory.cobrancaLiberadaEm) convida com um pedido', async () => {
-  const { notificarFilaCidade } = require('../src/lib/fila.ts');
-  delete process.env.COBRANCA_CIDADES_LIBERADAS;
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado' } });
-  await lead('11955550121');
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await convites(), 0);
-  await prisma.territory.update({ where: { slug: 'sao-paulo-sp' }, data: { cobrancaLiberadaEm: new Date() } });
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await convites(), 1);
-});
 
-test('portão: QUERO em cidade sem demanda recebe resposta honesta, nada é cobrado e a posição na fila fica', async () => {
-  delete process.env.COBRANCA_CIDADES_LIBERADAS;
-  await lead('11955550131');
-  const antes = await pro();
-  await meta.POST(request(payload('quero-sem-demanda', 'QUERO')));
-  const resposta = textos().join('\n');
-  assert.match(resposta, /ainda não tem pedidos confirmados suficientes/);
-  assert.match(resposta, /Nada foi cobrado/);
-  assert.match(resposta, /continua na fila/);
-  const depois = await pro();
-  assert.equal(depois.status, 'capturado');
-  assert.equal(depois.createdAt.getTime(), antes.createdAt.getTime());
-  assert.equal(naoMeta().length, 0);
-  assert.equal(await prisma.billingSubscription.count(), 0);
-  assert.equal(await prisma.territorySeat.count(), 0);
-  assert.equal(await prisma.territoryEvent.count({ where: { tipo: 'profissional' } }), 0);
-});
 
-test('portão: CPF enviado em cidade sem demanda não é guardado nem chega ao processador', async () => {
-  delete process.env.COBRANCA_CIDADES_LIBERADAS;
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'interessado', cpf: null } });
-  await meta.POST(request(payload('cpf-sem-demanda', '529.982.247-25')));
-  assert.equal((await pro()).cpf, null);
-  assert.equal((await pro()).status, 'capturado');
-  assert.equal(naoMeta().length, 0);
-  assert.match(textos().join('\n'), /Nada foi cobrado/);
-});
 
-test('portão: emissão direta em cidade sem demanda é recusada; reserva existente continua recebendo o link', async () => {
-  delete process.env.COBRANCA_CIDADES_LIBERADAS;
-  assert.deepEqual(await gerarCobrancaTerritorio(billingOptions), { ok: false, motivo: 'demanda_insuficiente' });
-  assert.equal(naoMeta().length, 0);
-  assert.equal(await prisma.territorySeat.count(), 0);
-  process.env.COBRANCA_CIDADES_LIBERADAS = 'sao-paulo-sp';
-  assert.equal((await gerarCobrancaTerritorio(billingOptions)).ok, true);
-  delete process.env.COBRANCA_CIDADES_LIBERADAS;
-  const again = await gerarCobrancaTerritorio(billingOptions);
-  assert.equal(again.ok, true);
-  assert.equal(again.link, 'https://sandbox.asaas.com/i/test');
-  assert.equal(subscriptionPosts().length, 1);
-});
 
-test('portão: cobrança desligada mantém o comportamento atual (QUERO sem oferta, fila sem convite)', async () => {
-  const { notificarFilaCidade } = require('../src/lib/fila.ts');
-  process.env.ASAAS_BILLING_ENABLED = 'false';
-  for (const n of ['11955550141', '11955550142', '11955550143']) await lead(n);
-  await meta.POST(request(payload('quero-desligado', 'QUERO')));
-  assert.match(textos().join('\n'), /ativação comercial ainda não está disponível/);
-  assert.equal((await pro()).status, 'contatado');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado' } });
-  await notificarFilaCidade('sao-paulo-sp');
-  assert.equal(await convites(), 0);
-  assert.equal(naoMeta().length, 0);
-});
 
-test('portão: cobrança desligada e cidade sem demanda — QUERO e CPF recebem as respostas de sempre, não a do portão', async () => {
-  process.env.ASAAS_BILLING_ENABLED = 'false';
-  delete process.env.COBRANCA_CIDADES_LIBERADAS;
-  await lead('11955550144'); // abaixo do mínimo: o portão estaria fechado
-  await meta.POST(request(payload('quero-desligado-fechado', 'QUERO')));
-  assert.match(textos().join('\n'), /ativação comercial ainda não está disponível/);
-  assert.equal((await pro()).status, 'contatado');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'interessado', cpf: null } });
-  await meta.POST(request(payload('cpf-desligado-fechado', '529.982.247-25')));
-  const todas = textos().join('\n');
-  assert.doesNotMatch(todas, /pedidos confirmados suficientes/);
-  const depois = await pro();
-  assert.equal(depois.status, 'interessado');
-  assert.equal(depois.cpf, null);
-  assert.equal(naoMeta().length, 0);
-  assert.equal(await prisma.billingSubscription.count(), 0);
-});
 
-test('portão: reserva cancelada, com cancelamento enviado ou de outra cidade não dispensa o portão', async () => {
-  delete process.env.COBRANCA_CIDADES_LIBERADAS;
-  // Reserva não viva: volta a capturado com o mesmo createdAt. Reserva viva de outra cidade: status intacto, sem promessa de fila.
-  const casos = [
-    { state: 'CANCELLED', cancellationState: 'CONFIRMED', territorySlug: 'sao-paulo-sp', volta: true },
-    { state: 'CANCELLED', cancellationState: null, territorySlug: 'sao-paulo-sp', volta: true },
-    { state: 'READY', cancellationState: 'SUBMITTED', territorySlug: 'sao-paulo-sp', volta: true },
-    { state: 'READY', cancellationState: 'CONFIRMED', territorySlug: 'sao-paulo-sp', volta: true },
-    { state: 'READY', cancellationState: null, territorySlug: 'campinas-sp', volta: false },
-  ];
-  for (const [i, { volta, ...caso }] of casos.entries()) {
-    for (const statusInicial of ['contatado', 'interessado']) {
-      const rotulo = JSON.stringify({ ...caso, statusInicial });
-      await prisma.billingSubscription.deleteMany();
-      calls = [];
-      await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: statusInicial } });
-      const antes = await pro();
-      await prisma.billingSubscription.create({ data: { professionalId: billingOptions.professionalId, environment: 'sandbox',
-        subscriptionId: 'sub_antiga_' + i, customerId: 'cus_antigo', ...caso } });
-      assert.deepEqual(await gerarCobrancaTerritorio(billingOptions), { ok: false, motivo: 'demanda_insuficiente' }, rotulo);
-      await meta.POST(request(payload('quero-reserva-antiga-' + i + statusInicial, 'QUERO')));
-      const resposta = textos().join('\n');
-      const depois = await pro();
-      if (volta) {
-        assert.match(resposta, /ainda não tem pedidos confirmados suficientes/, rotulo);
-        assert.match(resposta, /continua na fila/, rotulo);
-        assert.equal(depois.status, 'capturado', rotulo);
-      } else {
-        assert.match(resposta, /já tem uma assinatura ou reserva ativa em Campinas\/SP/, rotulo);
-        assert.match(resposta, /Nada foi cobrado/, rotulo);
-        assert.doesNotMatch(resposta, /fila/, rotulo);
-        assert.equal(depois.status, statusInicial, rotulo);
-      }
-      assert.equal(depois.createdAt.getTime(), antes.createdAt.getTime(), rotulo);
-      assert.equal(naoMeta().length, 0, rotulo);
-    }
-  }
-  const { reservaDispensaPortao } = require('../src/lib/demanda.ts');
-  const viva = { state: 'READY', cancellationState: null, territorySlug: 'sao-paulo-sp', environment: 'sandbox' };
-  assert.equal(reservaDispensaPortao(viva, 'sao-paulo-sp'), true);
-  assert.equal(reservaDispensaPortao({ ...viva, environment: 'production' }, 'sao-paulo-sp'), false);
-  assert.equal(reservaDispensaPortao(null, 'sao-paulo-sp'), false);
-});
 
 test('diagnóstico: demanda por cidade com pedidos válidos, só cópia, mínimo e motivo da liberação', async () => {
   const ops = require('../src/app/api/internal/operations/route.ts');
@@ -1676,16 +1123,6 @@ test('contador: regressão 4×7 — Territory.leads acompanha só pedidos válid
   await invariante();
 });
 
-test('contador: quem só pediu cópia e pedido repetido nunca entram no número mostrado no QUERO', async () => {
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { cpf: null } });
-  await lead('11955550171');
-  await lead('11955550171');
-  for (const n of ['11955550172', '11955550173', '11955550174']) await lead(n, { consentAt: null, deliveryState: 'NOT_REQUESTED' });
-  await meta.POST(request(payload('quero-conta', 'QUERO')));
-  const resposta = textos().join('\n');
-  assert.match(resposta, /Há 1 pedido confirmado aguardando/);
-  assert.doesNotMatch(resposta, /cópia/);
-});
 
 test('contador: evento do tipo lead não altera Territory.leads', async () => {
   const { registrarEvento } = require('../src/lib/organismo.ts');
@@ -1750,7 +1187,7 @@ test('comando de cancelamento: frase inteira, sem depender de caixa, acento ou e
 
 for (const variacao of ['CANCELAR ASSINATURA', 'cancelar', 'Cancelar Assinatura!', '  CANCELAR   ASSINATURA  ', 'cancelar assinatúra', 'CONFIRMAR CANCELAMENTO']) {
   test(`cancelamento em um passo: assinante envia ${JSON.stringify(variacao)}`, async () => {
-    await gerarCobrancaTerritorio(billingOptions);
+    await criarAssinatura();
     await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
     await meta.POST(request(payload('um-passo', variacao)));
     assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
@@ -1760,7 +1197,7 @@ for (const variacao of ['CANCELAR ASSINATURA', 'cancelar', 'Cancelar Assinatura!
 }
 
 test('cancelamento em um passo: dois CANCELAR seguidos fazem um único DELETE', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
   await meta.POST(request(payload('cancelar-1', 'CANCELAR')));
   await meta.POST(request(payload('cancelar-2', 'CANCELAR')));
@@ -1769,7 +1206,7 @@ test('cancelamento em um passo: dois CANCELAR seguidos fazem um único DELETE', 
 });
 
 test('cancelamento em um passo: reserva sem pagamento é cancelada e a resposta diz o que foi cancelado', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'interessado' } });
   await meta.POST(request(payload('cancelar-reserva', 'cancelar assinatura')));
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
@@ -1795,7 +1232,7 @@ test('cancelamento: com a emissão em conferência, o pedido do titular fica reg
 });
 
 test('cancelamento: a resposta não afirma que a fatura foi apagada e orienta a não pagar fatura em aberto', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await meta.POST(request(payload('cancelar-fatura', 'CANCELAR')));
   const resposta = textos().at(-1);
   assert.doesNotMatch(resposta, /cobrança emitida/);
@@ -1817,7 +1254,7 @@ test('diagnóstico: pedidos aguardando do topo e por cidade saem da mesma contag
 });
 
 test('cancelamento: número desconhecido não cancela nada e recebe só a orientação geral', async () => {
-  await gerarCobrancaTerritorio(billingOptions);
+  await criarAssinatura();
   await meta.POST(request(payload('cancelar-estranho', 'CANCELAR', 'test-phone', '5511900000099')));
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 0);
   const billing = await prisma.billingSubscription.findFirst();
@@ -1845,21 +1282,25 @@ test('cancelamento: profissional só na fila, sem cobrança, recebe orientação
   assert.equal(naoMeta().length, 0);
 });
 
-test('noindex de cidades: regra sem-conteudo contra o banco conta bairro para a cidade e ignora não confirmados', async () => {
+test('noindex de cidades: regra sem-conteudo conta profissional ativo e paginaAtiva; um pedido isolado ou vaga antiga não bastam', async () => {
   const { consultaConteudoPrisma, cidadesComNoindex } = require('../src/lib/seo/noindex-cidades.ts');
-  // beforeEach: profissional confirmado em sao-paulo-sp e território sao-paulo-sp sem paginaAtiva.
-  await prisma.territory.create({ data: { slug: 'osasco-sp/jardim-rosa', nome: 'Jardim Rosa', tipo: 'bairro', uf: 'SP', paginaAtiva: true } });
+  // beforeEach: profissional confirmado em sao-paulo-sp. Ativar recebePedidos o torna profissional ativo (conteúdo).
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { recebePedidos: true } });
+  await prisma.territory.create({ data: { slug: 'osasco-sp/jardim-rosa', nome: 'Jardim Rosa', tipo: 'bairro', uf: 'SP', paginaAtiva: true } }); // bairro paginaAtiva conta para a cidade
   await prisma.territory.create({ data: { slug: 'barueri-sp', nome: 'Barueri', tipo: 'cidade', uf: 'SP', paginaAtiva: false } });
-  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'curitiba-pr/centro', whatsapp: '11900000009', origem: 'calculadora', verifiedAt: new Date() } });
-  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'campinas-sp', whatsapp: '11900000008', origem: 'calculadora' } });
-  await prisma.professional.create({ data: { nome: 'Sem confirmar', whatsapp: '11900000007', territorySlug: 'santos-sp' } });
+  // Um único pedido de cliente NÃO faz a cidade aparecer no sitemap (fase 3).
+  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'curitiba-pr', whatsapp: '11900000009', origem: 'calculadora', verifiedAt: new Date() } });
+  // Vaga do modelo antigo (TerritorySeat) também não conta mais.
   await prisma.territorySeat.create({ data: { territorySlug: 'guarulhos-sp', professionalId: 'vaga-pendente' } });
+  // Profissional sem verifiedAt, ou verificado porém sem recebePedidos: não é "ativo", não conta.
+  await prisma.professional.create({ data: { nome: 'Sem confirmar', whatsapp: '11900000007', territorySlug: 'santos-sp', recebePedidos: true } });
+  await prisma.professional.create({ data: { nome: 'Sem receber', whatsapp: '11900000006', territorySlug: 'campinas-sp', verifiedAt: new Date() } });
 
   const slugs = ['sao-paulo-sp', 'osasco-sp', 'curitiba-pr', 'guarulhos-sp', 'barueri-sp', 'campinas-sp', 'santos-sp'];
   const comConteudo = await consultaConteudoPrisma(slugs);
-  assert.deepEqual([...comConteudo].sort(), ['curitiba-pr', 'guarulhos-sp', 'osasco-sp', 'sao-paulo-sp']);
+  assert.deepEqual([...comConteudo].sort(), ['osasco-sp', 'sao-paulo-sp']);
   const noindex = await cidadesComNoindex(slugs, { env: { SEO_NOINDEX_CIDADES: 'sem-conteudo' } });
-  assert.deepEqual([...noindex].sort(), ['barueri-sp', 'campinas-sp', 'santos-sp']);
+  assert.deepEqual([...noindex].sort(), ['barueri-sp', 'campinas-sp', 'curitiba-pr', 'guarulhos-sp', 'santos-sp']);
 });
 
 test('medição de tráfego: desligada = 204 e nada gravado; ligada grava só campos limpos, sem IP, e recusa origem estranha', async () => {
@@ -1940,4 +1381,27 @@ test('perfil público: migration aditiva, flag desligada não muda o webhook, li
     await meta.POST(request(payload('wamid.perfil-desp', 'DESPUBLICAR PERFIL')));
     assert.equal(await buscarPerfilPublico(p.slug), null);
   } finally { delete process.env.PERFIL_PUBLICO_ENABLED; }
+});
+
+test('oferta de vaga travada em false no código: env=true NÃO reativa venda de vaga', async () => {
+  process.env.OFERTA_VAGA_CIDADE_ENABLED = 'true'; // ignorado pelo código
+  const { gerarCobrancaTerritorio } = require('../src/lib/asaas.ts');
+  const { notificarFilaCidade } = require('../src/lib/fila.ts');
+  const { ofertaVagaCidadeHabilitada } = require('../src/lib/proposta.ts');
+  assert.equal(ofertaVagaCidadeHabilitada(), false);
+  // Nenhuma cobrança/assinatura de vaga é emitida, nem assento criado.
+  const r = await gerarCobrancaTerritorio(billingOptions);
+  assert.equal(r.ok, false);
+  assert.equal(r.motivo, 'oferta_vaga_desabilitada');
+  assert.equal(subscriptionPosts().length, 0);
+  assert.equal(await prisma.territorySeat.count(), 0);
+  // A fila não convida ninguém, mesmo com pedido aguardando.
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado' } });
+  await pedidoAguardando();
+  await notificarFilaCidade('sao-paulo-sp');
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'INVITE' } }), 0);
+  // QUERO pelo webhook não emite assinatura de vaga (segue o modelo novo).
+  await meta.POST(request(payload('vaga-quero', 'QUERO')));
+  assert.equal(subscriptionPosts().length, 0);
+  delete process.env.OFERTA_VAGA_CIDADE_ENABLED;
 });

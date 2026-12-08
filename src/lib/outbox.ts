@@ -1,15 +1,40 @@
 import { prisma } from "./db";
 import type { OutboundMessage } from "@prisma/client";
-import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
+import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, enviarPedidoDisponivel, nomeModeloPedidoDisponivel, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
 import { situacaoAvisoOperador, textoAvisoFotoLivre, type SituacaoCidadeOperador } from "./aviso-operador";
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
 import { janelaAberta } from "./contato-whatsapp";
 import { cidadeTemAssinanteAtivo, inicioDaJanelaDeEntrega } from "./pedidos";
-import { ofertaVagaCidadeHabilitada } from "./proposta";
+import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
+import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
+import { elegivelParaEntrega } from "./modelo-novo";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
+
+/** Texto livre da oferta paga (dentro da janela de 24 h do profissional). Sem telefone do cliente. */
+function textoOfertaLivre(city: string, servico: string, preco: string): string {
+  return `Novo pedido em ${city}: ${servico}. Para receber o telefone deste cliente, responda QUERO ESTE — ${preco} por este cliente (Pix; você só paga depois de aceitar). ` +
+    `Ou responda ASSINAR para receber todos por ${textoAssinaturaMensal()}/mês. Para dispensar, responda NAO QUERO.`;
+}
+
+/**
+ * Entrega do telefone do cliente ao profissional. Modelo novo (payload.leadDeliveryId): texto livre
+ * dentro da janela de 24 h, com a nota do contador de grátis/assinatura; fora da janela, modelo novo_lead.
+ * Legado (sem leadDeliveryId): sempre o modelo novo_lead, como antes.
+ */
+async function enviarLeadOutbox(recipient: string, payload: Record<string, string>): Promise<ResultadoEnvio> {
+  if (typeof payload.leadDeliveryId !== "string") {
+    return enviarNovoLead(recipient, payload.city, payload.summary, payload.phone);
+  }
+  const nota = payload.nota ? payload.nota : "";
+  const aberta = await janelaAberta(prisma, paraFormatoInternacional(recipient));
+  if (aberta) {
+    return enviarMensagemTexto(recipient, `Novo cliente em ${payload.city}!\n\n${payload.summary}\nWhatsApp do cliente: ${payload.phone}${nota ? `\n\n${nota}` : ""}`);
+  }
+  return enviarNovoLead(recipient, payload.city, `${payload.summary}${nota ? ` — ${nota}` : ""}`, payload.phone);
+}
 
 /**
  * Sem repetição cega após timeout: SENT tem ID, REVIEW exige conciliação.
@@ -52,7 +77,72 @@ export async function processarOutbox() {
       const city = getCidade(billing.territorySlug);
       billingCity = city ? `${city.nome}/${city.uf}` : billing.territorySlug;
     }
-    if (job.kind === "LEAD") {
+    // Modelo novo: entrega de telefone validada pela LeadDelivery (sem assento). O pedido precisa
+    // seguir válido (consentido, verificado, dentro do prazo). Grátis/assinatura entram como ENVIANDO
+    // (viram ENTREGUE só quando a Meta confirmar o envio, abaixo); PAGO já vem ENTREGUE após o pagamento.
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string") {
+      const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
+      const estadoOk = !!entrega && (entrega.estado === "ENVIANDO" || entrega.estado === "ENTREGUE");
+      const leadOk = !!entrega && estadoOk && entrega.professional.whatsapp === job.recipient &&
+        elegivelParaEntrega(entrega.professional, entrega.lead, { exigeRecebePedidos: entrega.tipo !== "PAGO" });
+      if (!entrega || !leadOk) {
+        // Pausado (PARAR PEDIDOS), cidade mudada, pedido vencido ou consentimento revogado antes do envio:
+        // um grátis/assinatura NÃO consome a cota sem o contato chegar. Cancela a entrega e devolve o
+        // pedido à fila (vai a outro apto). PAGO segue para revisão (o pagador precisa ser atendido).
+        if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
+          await prisma.$transaction([
+            prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } }),
+            prisma.lead.updateMany({ where: { id: entrega.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
+            prisma.outboundMessage.delete({ where: { key: job.key } }),
+          ]);
+          processed++;
+          continue;
+        }
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+    } else if (job.kind === "OFERTA") {
+      // Oferta paga sem telefone. Só vale enquanto o pedido está OFERECIDO e dentro do prazo.
+      const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
+      const viva = !!entrega && entrega.estado === "OFERECIDO" && !!entrega.professional.verifiedAt &&
+        entrega.professional.recebePedidos && entrega.professional.territorySlug === entrega.lead.territorySlug &&
+        entrega.professional.whatsapp === job.recipient && !!entrega.lead.verifiedAt && !!entrega.lead.consentAt &&
+        entrega.lead.createdAt >= inicioDaJanelaDeEntrega();
+      // Revalida a cobrança: se foi desligada depois de a oferta nascer, não cobra — vai a revisão.
+      if (!viva || !cobrancaLigadaOutbox()) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+      const aberta = await janelaAberta(prisma, paraFormatoInternacional(job.recipient));
+      // Fora da janela e sem o modelo pedido_disponivel configurado: NÃO envia. Deixa a oferta
+      // pendente (tenta de novo em 1 h) e avisa o operador uma vez por dia. Nunca entrega telefone aqui.
+      if (!aberta && !nomeModeloPedidoDisponivel()) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 3600000) } });
+        const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+        if (operador) {
+          const dia = new Date().toISOString().slice(0, 10);
+          await prisma.outboundMessage.createMany({ skipDuplicates: true, data: [{
+            key: `alert:oferta-sem-modelo:${dia}`, recipient: operador, kind: "TEXT",
+            payload: { text: "PedreirosBR — operador: há oferta(s) de pedido paga aguardando envio fora da janela de 24 h, mas o modelo WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL não está configurado. Configure o modelo pedido_disponivel para enviar. Nada foi entregue." },
+          }] });
+        }
+        processed++;
+        continue;
+      }
+      const resultadoOferta = aberta
+        ? await enviarMensagemTexto(job.recipient, textoOfertaLivre(payload.city, payload.servico, payload.preco))
+        : await enviarPedidoDisponivel(job.recipient, payload.city, payload.servico, payload.preco, textoAssinaturaMensal());
+      if (resultadoOferta.ok && resultadoOferta.messageId) {
+        await prisma.leadDelivery.update({ where: { id: payload.leadDeliveryId }, data: { ofertaEnviadaEm: new Date() } }).catch(() => {});
+      }
+      await prisma.outboundMessage.update({ where: { key: job.key }, data: {
+        state: resultadoOferta.ok && resultadoOferta.messageId ? "SENT" : "REVIEW", messageId: resultadoOferta.messageId,
+      } });
+      if (resultadoOferta.messageId) await reconciliarEntrega(resultadoOferta.messageId);
+      processed++;
+      continue;
+    }
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId !== "string") {
       const pro = await prisma.professional.findUnique({ where: { id: payload.professionalId } });
       const seat = pro ? await prisma.territorySeat.findUnique({ where: { territorySlug: pro.territorySlug } }) : null;
       // O pedido pode vencer ou ter o consentimento revogado enquanto espera na fila.
@@ -83,6 +173,7 @@ export async function processarOutbox() {
     }
     let telefoneDoPedido = "";
     let situacaoOperador: SituacaoCidadeOperador | undefined;
+    let resumoOperador = payload.summary;
     let resultadoFoto: ResultadoEnvio | undefined;
     if (job.kind === "ALERT_FOTO") {
       // Aviso ao operador sobre uma foto nova para moderar. Só sai para o número configurado.
@@ -117,12 +208,27 @@ export async function processarOutbox() {
       const temAssinanteAtivo = await cidadeTemAssinanteAtivo(prisma, lead.territorySlug);
       const profissionaisCadastrados = await prisma.professional.count({ where: { territorySlug: lead.territorySlug } });
       situacaoOperador = situacaoAvisoOperador({ profissionaisCadastrados, temAssinanteAtivo });
+      // Modelo novo: diz ao operador o estado real — entregue (grátis/assinante), oferta paga enviada,
+      // oferta paga ainda pendente de envio, ou sem profissional apto.
+      if (!ofertaVagaCidadeHabilitada()) {
+        const entrega = await prisma.leadDelivery.findFirst({
+          where: { leadId: lead.id, estado: { in: ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] } },
+          orderBy: { createdAt: "desc" }, select: { tipo: true, estado: true, ofertaEnviadaEm: true },
+        });
+        const comoFoi = entrega?.tipo === "ASSINATURA" ? "assinante" : entrega?.tipo === "PAGO" ? "pago" : "grátis";
+        let linha: string;
+        if (!entrega) linha = "Sem profissional apto no momento; o pedido aguarda.";
+        else if (entrega.estado === "ENTREGUE" || entrega.estado === "ENVIANDO") linha = `Encaminhado a um profissional (${comoFoi}).`;
+        else if (entrega.ofertaEnviadaEm) linha = "Oferta paga enviada a um profissional; aguardando QUERO ESTE/pagamento.";
+        else linha = "Oferta paga a um profissional pendente de envio.";
+        resumoOperador = `${payload.summary} — ${linha}`;
+      }
     }
     const result = job.kind === "BILLING" ? await enviarAvisoFinanceiro(job.recipient, payload.action, billingCity)
       : job.kind === "ALERT_FOTO" ? resultadoFoto!
-      : job.kind === "ALERT" ? await enviarAvisoOperador(job.recipient, payload.city, payload.summary, telefoneDoPedido, situacaoOperador!)
+      : job.kind === "ALERT" ? await enviarAvisoOperador(job.recipient, payload.city, resumoOperador, telefoneDoPedido, situacaoOperador!)
       : job.kind === "TEXT" ? await enviarMensagemTexto(job.recipient, payload.text)
-      : job.kind === "LEAD" ? await enviarNovoLead(job.recipient, payload.city, payload.summary, payload.phone)
+      : job.kind === "LEAD" ? await enviarLeadOutbox(job.recipient, payload)
       : job.kind === "INVITE" ? await enviarConviteTerritorio(job.recipient, payload.name, payload.city, 1)
       : { ok: false, messageId: undefined } as ResultadoEnvio;
     const espera = !result.ok && result.retentavel ? ESPERAS_MIN[job.attempts] : undefined;
@@ -132,6 +238,27 @@ export async function processarOutbox() {
       } });
       processed++;
       continue;
+    }
+    // Falha DEFINITIVA (HTTP 4xx) numa entrega grátis/assinatura: nada foi entregue, não consome a cota.
+    // Cancela a entrega e devolve o pedido à fila. Resposta AMBÍGUA (timeout/rede/5xx) NÃO redistribui: a
+    // Meta pode ter aceitado o envio — fica em REVIEW para o operador, sem reexpor o mesmo pedido a outro.
+    const falhaDefinitiva = !result.ok && /^http_4\d\d$/.test(result.motivo ?? "");
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && falhaDefinitiva) {
+      const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId } });
+      if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
+        await prisma.$transaction([
+          prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } }),
+          prisma.lead.updateMany({ where: { id: payload.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
+          prisma.outboundMessage.delete({ where: { key: job.key } }),
+        ]);
+        processed++;
+        continue;
+      }
+    }
+    // Envio aceito pela Meta (id presente): grátis/assinatura CONFIRMA a entrega (ENVIANDO → ENTREGUE).
+    // Só agora a cota é consumida. PAGO já estava ENTREGUE desde o pagamento.
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && result.ok && result.messageId) {
+      await prisma.leadDelivery.updateMany({ where: { id: payload.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
     }
     await prisma.outboundMessage.update({ where: { key: job.key }, data: {
       state: result.ok && result.messageId ? "SENT" : "REVIEW", messageId: result.messageId,
@@ -151,8 +278,24 @@ async function reconciliarEntrega(messageId: string) {
     const delivered = receipt.state === "DELIVERED";
     await tx.outboundMessage.update({ where: { key: job.key }, data: { state: delivered ? "DELIVERED" : "REVIEW" } });
     if (job.kind === "LEAD") {
-      const p = job.payload as { leadId: string };
-      await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: delivered, deliveryState: delivered ? "DELIVERED" : "REVIEW" } });
+      const p = job.payload as { leadId: string; leadDeliveryId?: string };
+      if (typeof p.leadDeliveryId === "string") {
+        // Modelo novo. Entregue: confirma a LeadDelivery (ENVIANDO → ENTREGUE) e o pedido.
+        // Falha de callback (failed) numa grátis/assinatura: cancela a entrega (devolve a cota) e
+        // devolve o pedido à fila; PAGO fica em REVIEW (o pagador precisa ser atendido).
+        const entrega = await tx.leadDelivery.findUnique({ where: { id: p.leadDeliveryId } });
+        if (delivered) {
+          await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
+          await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: true, deliveryState: "DELIVERED" } });
+        } else if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
+          await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } });
+          await tx.lead.updateMany({ where: { id: p.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } });
+        } else {
+          await tx.lead.update({ where: { id: p.leadId }, data: { deliveryState: "REVIEW" } });
+        }
+      } else {
+        await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: delivered, deliveryState: delivered ? "DELIVERED" : "REVIEW" } });
+      }
     }
   });
 }

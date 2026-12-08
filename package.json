@@ -13,7 +13,8 @@
     "test:monetizacao": "node --test tests/monetizacao.test.cjs",
     "test:perfil": "node --test tests/perfil-publico.test.cjs",
     "test:portfolio": "node --test tests/portfolio.test.cjs",
-    "test:fase1": "node --test tests/fase1.test.cjs"
+    "test:fase1": "node --test tests/fase1.test.cjs",
+    "test:modelo-novo": "node --test tests/modelo-novo.test.cjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

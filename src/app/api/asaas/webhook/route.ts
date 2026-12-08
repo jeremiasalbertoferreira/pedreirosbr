@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "../../../../lib/db";
 import { lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { getCidade } from "../../../../lib/data/cidades";
+import { processarUmaVez } from "../../../../lib/webhook-receipt";
+import { entregarPagamentoConfirmado, registrarPagamentoParaConciliacao } from "../../../../lib/modelo-novo";
 
 export const runtime = "nodejs";
 const supported = new Set(["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED", "PAYMENT_OVERDUE", "PAYMENT_DELETED", "PAYMENT_REFUNDED", "SUBSCRIPTION_DELETED"]);
@@ -13,7 +15,7 @@ function validDate(value: unknown): value is string {
 
 type Event = {
   id: string; event: string; dateCreated: string;
-  payment?: { id?: string; subscription?: string; customer?: string; externalReference?: string; dueDate?: string };
+  payment?: { id?: string; subscription?: string; customer?: string; externalReference?: string; dueDate?: string; value?: number };
   subscription?: { id?: string; customer?: string; externalReference?: string };
 };
 
@@ -35,8 +37,11 @@ export async function POST(req: NextRequest) {
   const cancelled = body.event === "SUBSCRIPTION_DELETED";
   const object = cancelled ? body.subscription : body.payment;
   const subscriptionId = cancelled ? body.subscription?.id : body.payment?.subscription;
-  // A conta Asaas pode emitir cobranças avulsas de outros sistemas. Não bloquear a fila delas.
-  if (!cancelled && object && !subscriptionId) return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  // Cobrança avulsa (sem assinatura): pode ser o contato de cliente do modelo novo (fase 3) se o
+  // externalReference bater com uma LeadDelivery. Caso contrário, é de outro sistema e é ignorada.
+  if (!cancelled && object && !subscriptionId) {
+    return processarCobrancaAvulsa(body);
+  }
   if (typeof subscriptionId !== "string" || !subscriptionId || !object ||
       typeof object.id !== "string" || typeof object.customer !== "string") {
     return NextResponse.json({ ok: false }, { status: 400 });
@@ -106,10 +111,9 @@ export async function POST(req: NextRequest) {
       } });
       await tx.professional.update({ where: { id: billing.professionalId }, data: {
         status: cancelled ? "cancelado" : paid ? "assinante" : overdue ? "inadimplente" : "interessado",
-        // Só a PRIMEIRA ativação (de um estado não contratado) liga o recebimento. Renovação após atraso
-        // (inadimplente→assinante) ou pagamento de quem já é assinante NÃO mexe na preferência: uma pausa
-        // por PARAR PEDIDOS é preservada através da inadimplência.
-        ...(paid && !["assinante", "inadimplente"].includes(professional.status) ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
+        // O pagamento NÃO liga/religa recebePedidos: a preferência do profissional é preservada (quem deu
+        // PARAR PEDIDOS continua pausado). No modelo novo quem assina já estava recebendo (esgotou os
+        // grátis), então a assinatura não precisa reativar nada.
       } });
       if (cancelled) await tx.territorySeat.deleteMany({ where: { professionalId: billing.professionalId, territorySlug: billing.territorySlug } });
       await tx.territoryEvent.create({ data: {
@@ -137,6 +141,43 @@ export async function POST(req: NextRequest) {
       create: { provider: "asaas", eventId: body.id, state: "FAILED" }, update: {},
     }).catch(() => {});
     console.error("[webhook/asaas] processamento pendente; revisar vinculo ou banco");
+    return NextResponse.json({ ok: false }, { status: 503 });
+  }
+  return NextResponse.json({ ok: true });
+}
+
+/**
+ * Cobrança avulsa Pix: contato de cliente (fase 3). Entrega o telefone ao profissional só quando o
+ * pagamento é confirmado e o pedido ainda vale; caso contrário o próprio entregarPagamentoConfirmado
+ * marca em revisão e avisa o operador (estorno manual). Idempotente via WebhookReceipt. Cobranças de
+ * outros sistemas (sem LeadDelivery correspondente) seguem ignoradas.
+ */
+async function processarCobrancaAvulsa(body: Event) {
+  const pay = body.payment;
+  if (!pay || typeof pay.id !== "string" || typeof pay.customer !== "string") {
+    return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  }
+  const ref = typeof pay.externalReference === "string" ? pay.externalReference : null;
+  // Correlaciona com uma cobrança NOSSA pelo paymentId gravado ou pelo externalReference (id da entrega).
+  const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });
+  // Não é nossa (conta compartilhada): ignora silenciosamente.
+  if (!entrega || entrega.tipo !== "PAGO") return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  const paid = body.event === "PAYMENT_RECEIVED" || body.event === "PAYMENT_CONFIRMED";
+  if (!paid) return NextResponse.json({ ok: true, ignorado: "evento_nao_utilizado" }); // atraso/estorno: worker/diagnóstico cuidam
+  // Vínculo EXATO para entregar: cobrança emitida, paymentId/cliente/valor conferindo.
+  // Estrito (conta compartilhada): valor PRESENTE e igual ao persistido, e externalReference igual ao id da entrega.
+  const valorConfere = typeof pay.value === "number" && entrega.valorCentavos != null && Math.round(pay.value * 100) === entrega.valorCentavos;
+  const vinculoExato = entrega.cobrancaEstado === "EMITIDA" && entrega.paymentId === pay.id && ref === entrega.id &&
+    !!entrega.customerId && entrega.customerId === pay.customer && valorConfere &&
+    entrega.environment === process.env.ASAAS_ENV; // conta compartilhada: ambiente precisa bater
+  try {
+    // Pagamento correlacionado mas sem vínculo exato (ex.: cobrança em REVIEW, paymentId não persistido,
+    // valor/cliente divergente): NÃO entrega o telefone; registra em revisão e avisa o operador.
+    await processarUmaVez("asaas", body.id, () => vinculoExato
+      ? entregarPagamentoConfirmado(entrega.id)
+      : registrarPagamentoParaConciliacao(entrega.id));
+  } catch {
+    console.error("[webhook/asaas] cobrança avulsa pendente; retry permitido");
     return NextResponse.json({ ok: false }, { status: 503 });
   }
   return NextResponse.json({ ok: true });
