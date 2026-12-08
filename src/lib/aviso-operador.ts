@@ -73,7 +73,6 @@ export function montarAvisoOperadorFoto(codigo: string, previewUrl?: string) {
     parametros: [
       { type: "text" as const, text: situacao },
       { type: "text" as const, text: resumo },
-      { type: "text" as const, text: "-" },
       { type: "text" as const, text: acao },
     ],
   };
