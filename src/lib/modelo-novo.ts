@@ -25,6 +25,10 @@ import {
 import { cpfCnpjValido } from "./documento";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { normalizarComando } from "./comandos-whatsapp";
+import {
+  cidadeAtendePedido, cidadesDentroDoRaio, disponivelParaRoteamento,
+  oficioCompativel, prazoAceiteOfertaHoras, MAX_PROFISSIONAIS_POR_PEDIDO,
+} from "./roteamento";
 
 /** Teto de pedidos ENTREGUES a um profissional em 24 h. O excedente espera, dentro do prazo. */
 function tetoDiario(): number {
@@ -44,9 +48,13 @@ const STATUS_BLOQUEADO = ["bloqueado", "banido"];
  * do pedido e com o consentimento do cliente vigente (sem SAIR). `recebePedidos` é exigido para
  * grátis/assinatura; para PAGO já pago, o telefone é devido mesmo que o profissional tenha pausado depois.
  */
-export function elegivelParaEntrega(prof: { verifiedAt: Date | null; recebePedidos: boolean; status: string; territorySlug: string }, lead: { verifiedAt: Date | null; consentAt: Date | null; territorySlug: string; createdAt: Date; deliveryState: string; whatsapp: string }, opts: { exigeRecebePedidos: boolean }): boolean {
+export function elegivelParaEntrega(prof: { verifiedAt: Date | null; recebePedidos: boolean; status: string; territorySlug: string }, lead: { verifiedAt: Date | null; consentAt: Date | null; territorySlug: string; createdAt: Date; deliveryState: string; whatsapp: string; alcanceKm?: number | null }, opts: { exigeRecebePedidos: boolean }): boolean {
   if (!prof.verifiedAt || STATUS_BLOQUEADO.includes(prof.status)) return false;
-  if (prof.territorySlug !== lead.territorySlug) return false;
+  // Roteamento (fase 9): mesma cidade ou cidade vizinha dentro do ALCANCE AUTORIZADO do pedido (haversine
+  // entre sedes). Usa o alcance congelado no pedido (não o env do momento): o pedido nunca vai além do que o
+  // cliente consentiu; pedido legado (alcanceKm nulo) fica só na mesma cidade. Determinístico, então a
+  // elegibilidade reavaliada na oferta, no aceite e na entrega continua coerente.
+  if (!cidadeAtendePedido(prof.territorySlug, lead.territorySlug, lead.alcanceKm ?? 0)) return false;
   if (opts.exigeRecebePedidos && !prof.recebePedidos) return false;
   // Trava única de repasse (fase 6): consentimento vivo, dentro de 7 dias, não revogado/expirado e telefone não apagado.
   return podeRepassar(lead);
@@ -155,17 +163,32 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     return distribuirNominal(lead);
   }
 
-  // Apto = verificado, recebePedidos, mesma cidade, que ainda não recebeu/ofereceu ESTE pedido e que
-  // não tem OUTRA oferta paga em aberto (um pedido pago por vez por profissional, p/ QUERO ESTE ser sem ambiguidade).
-  // Apto = verificado, recebePedidos, não bloqueado, mesma cidade, que ainda não recebeu/ofereceu ESTE
-  // pedido e que não tem OUTRA oferta paga em aberto (uma por profissional, p/ QUERO ESTE sem ambiguidade).
-  const profs = await prisma.professional.findMany({
+  // Máximo de 5 profissionais por pedido (fase 9): já tendo percorrido 5, não vai a mais ninguém — fica
+  // aguardando até expirar nos 7 dias. O pedido só está WAITING_PROFESSIONAL aqui (sem entrega ativa), então
+  // todas as entregas já existentes são terminais (recusado/expirado): a contagem = profissionais já tentados.
+  const jaTentados = await prisma.leadDelivery.count({ where: { leadId: lead.id } });
+  if (jaTentados >= MAX_PROFISSIONAIS_POR_PEDIDO) return { distribuido: false, motivo: "limite_profissionais" };
+
+  // Cidades candidatas (fase 9): a mesma cidade do pedido e, depois, as cidades-sede dentro do ALCANCE
+  // AUTORIZADO do pedido (congelado na criação conforme o consentimento; nulo = legado, só a mesma cidade).
+  // Nunca usa o env do momento aqui — o pedido não pode ir além do que o cliente autorizou.
+  const raio = lead.alcanceKm ?? 0;
+  const vizinhas = cidadesDentroDoRaio(lead.territorySlug, raio);
+  const cidadesCandidatas = [lead.territorySlug, ...vizinhas.map(v => v.slug)];
+
+  // Apto = verificado, recebePedidos, não bloqueado, na mesma cidade OU em cidade vizinha no raio, que ainda
+  // não recebeu/ofereceu ESTE pedido e que não tem OUTRA oferta paga em aberto (uma por profissional, p/
+  // QUERO ESTE sem ambiguidade). Disponibilidade e ofício do perfil são filtrados em memória (abaixo).
+  const profsRaw = await prisma.professional.findMany({
     where: {
-      territorySlug: lead.territorySlug, verifiedAt: { not: null }, recebePedidos: true,
+      territorySlug: { in: cidadesCandidatas }, verifiedAt: { not: null }, recebePedidos: true,
       status: { notIn: STATUS_BLOQUEADO },
       entregas: { none: { OR: [{ leadId: lead.id }, { tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] } }] } },
-    }, select: { id: true, nome: true, whatsapp: true, status: true },
+    }, select: { id: true, nome: true, whatsapp: true, status: true, territorySlug: true, perfilOficios: true, disponivelAPartirDe: true, disponibilidadeAtualizadaEm: true },
   });
+  // Disponibilidade do perfil (só barra "disponível a partir de" futuro e fresco) e ofício compatível
+  // (quando o pedido tem ofício). Fail-open: perfil sem esses dados segue candidato.
+  const profs = profsRaw.filter(p => disponivelParaRoteamento(p) && oficioCompativel(p.perfilOficios, lead.oficio));
   if (!profs.length) return { distribuido: false, motivo: "sem_profissional_apto" };
   const ids = profs.map(p => p.id);
   const desde24h = new Date(Date.now() - 86400000);
@@ -185,11 +208,17 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
   const teto = tetoDiario();
   const limite = pedidosGratisLimite();
   const billing = cobrancaAutomaticaHabilitada();
-  // Ordem: assinante em dia primeiro; depois rodízio justo (quem recebeu/foi oferecido há mais tempo).
+  // Ordem (fase 9): mesma cidade antes de vizinha e, entre iguais, RODÍZIO justo — quem recebeu/foi
+  // oferecido há mais tempo primeiro; empate por id estável. A assinatura NÃO dá prioridade de fila (ela
+  // decide só o TIPO da entrega em comprometerEntrega); assim um assinante não fura o rodízio de quem
+  // espera há mais tempo na mesma cidade.
+  const mesmaCidade = (slug: string) => (slug === lead.territorySlug ? 0 : 1);
   const ordenados = [...profs].sort((a, b) => {
-    const prioridade = (assinanteEmDia(a.status, billingMap.get(a.id)) ? 0 : 1) - (assinanteEmDia(b.status, billingMap.get(b.id)) ? 0 : 1);
-    if (prioridade !== 0) return prioridade;
-    return (lastMap.get(a.id) ?? 0) - (lastMap.get(b.id) ?? 0);
+    const tier = mesmaCidade(a.territorySlug) - mesmaCidade(b.territorySlug);
+    if (tier !== 0) return tier;
+    const rodizio = (lastMap.get(a.id) ?? 0) - (lastMap.get(b.id) ?? 0);
+    if (rodizio !== 0) return rodizio;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
   for (const p of ordenados) {
@@ -225,11 +254,13 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
 async function distribuirNominal(lead: Lead): Promise<ResultadoDistribuicao> {
   const pref = await prisma.professional.findUnique({
     where: { id: lead.preferredProfessionalId! },
-    select: { id: true, nome: true, whatsapp: true, status: true, verifiedAt: true, recebePedidos: true, territorySlug: true },
+    select: { id: true, nome: true, whatsapp: true, status: true, verifiedAt: true, recebePedidos: true, territorySlug: true, disponivelAPartirDe: true, disponibilidadeAtualizadaEm: true },
   });
   const jaTemEntrega = pref ? await prisma.leadDelivery.count({ where: { leadId: lead.id, professionalId: pref.id } }) : 0;
   const temOutraPaga = pref ? await prisma.leadDelivery.count({ where: { professionalId: pref.id, tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] } } }) : 0;
-  const apto = !!pref && elegivelParaEntrega(pref, lead, { exigeRecebePedidos: true }) && !jaTemEntrega && !temOutraPaga;
+  // Mesmos filtros da seleção comum, inclusive disponibilidade do perfil (fase 9). Ofício não se aplica: o
+  // cliente escolheu ESTE profissional pelo nome. Nomeado indisponível → cai no fallback (pergunta ao cliente).
+  const apto = !!pref && elegivelParaEntrega(pref, lead, { exigeRecebePedidos: true }) && disponivelParaRoteamento(pref) && !jaTemEntrega && !temOutraPaga;
   if (!apto) {
     // Nomeado indisponível/recusou/expirou: pergunta ao cliente (só uma vez, se ainda não perguntado).
     await perguntarFallbackAoCliente(lead, pref?.nome);
@@ -360,8 +391,22 @@ async function comprometerEntrega(
         else if (billing && confirmados >= limite) { tipo = "PAGO"; estado = "OFERECIDO"; }
         else return null; // grátis em andamento ou cobrança desligada: não entrega agora.
       }
+      // Teto diário (fase 9) sob a MESMA trava por profissional: vale para a ENTREGA de telefone
+      // (grátis/assinatura, estado ENVIANDO). Conta confirmadas nas últimas 24 h MAIS as em voo (ENVIANDO,
+      // ainda não confirmadas) — assim um lote concorrente não ultrapassa o teto reservando além da conta.
+      // A OFERTA paga (sem telefone) não entra no teto. Estourou → não entrega agora; o pedido espera.
+      if (estado === "ENVIANDO") {
+        const entregues24h = await tx.leadDelivery.count({ where: { professionalId: prof.id, estado: "ENTREGUE", entregueEm: { gte: new Date(Date.now() - 86400000) } } });
+        const emVoo = await tx.leadDelivery.count({ where: { professionalId: prof.id, estado: "ENVIANDO" } });
+        if (entregues24h + emVoo >= tetoDiario()) return null;
+      }
       const reservado = await tx.lead.updateMany({ where: { id: lead.id, deliveryState: "WAITING_PROFESSIONAL" }, data: { deliveryState: "QUEUED" } });
       if (!reservado.count) return null;
+      // Máximo de 5 profissionais por pedido (fase 9), recontado DENTRO da transação que reserva o pedido —
+      // a reserva WAITING→QUEUED serializa os pedidos concorrentes, então esta contagem é confiável e fecha
+      // a corrida do pré-filtro. Estourou → desfaz a reserva (rollback) e não cria uma 6ª tentativa.
+      const tentados = await tx.leadDelivery.count({ where: { leadId: lead.id } });
+      if (tentados >= MAX_PROFISSIONAIS_POR_PEDIDO) throw new Error("limite_profissionais");
       const entrega = await tx.leadDelivery.create({ data: {
         leadId: lead.id, professionalId: prof.id, tipo, estado,
         valorCentavos: tipo === "PAGO" ? precoPorClienteCentavos() : null,
@@ -422,6 +467,21 @@ async function liberarOferta(leadDeliveryId: string, leadId: string, estadoFinal
 }
 
 /**
+ * Outbox: uma OFERTA que não pôde ser enviada (profissional ficou inapto, cobrança desligada ou falha de
+ * envio) NÃO pode prender o pedido até os 7 dias. Marca a oferta ainda OFERECIDO como EXPIRADA e devolve o
+ * pedido à fila (se ainda QUEUED), para seguir ao próximo apto. Só mexe em OFERECIDO: uma oferta já aceita
+ * (AGUARDANDO_PAGAMENTO) nunca é tocada aqui. Devolve true se liberou.
+ */
+export async function liberarOfertaNaoEnviada(leadDeliveryId: string, leadId: string): Promise<boolean> {
+  return prisma.$transaction(async tx => {
+    const r = await tx.leadDelivery.updateMany({ where: { id: leadDeliveryId, estado: "OFERECIDO" }, data: { estado: "EXPIRADO" } });
+    if (!r.count) return false;
+    await tx.lead.updateMany({ where: { id: leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } });
+    return true;
+  });
+}
+
+/**
  * QUERO ESTE: aceita a oferta paga ENVIADA e vigente. Pede CPF se faltar; cria a cobrança avulsa;
  * idempotente. `msgTimestamp` (segundos, da Meta): um comando anterior ao envio da oferta atual é
  * ignorado (aceite estável — mensagem atrasada/reprocessada não cobra pela oferta errada).
@@ -433,9 +493,14 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   if (msgTimestamp && oferta.ofertaEnviadaEm && msgTimestamp * 1000 < oferta.ofertaEnviadaEm.getTime()) return null;
   const primeiroNome = professional.nome.split(" ")[0];
   const cidade = labelCidade(oferta.lead.territorySlug);
-  // Funil: só o PRIMEIRO aceite conta (estado OFERECIDO). QUERO ESTE repetido não infla oferta_aceita;
-  // e cobranca_emitida só conta cobrança NOVA (sem Pix anterior).
-  const primeiroAceite = oferta.estado === "OFERECIDO";
+  // Prazo de aceite (fase 9): uma oferta OFERECIDO sem QUERO ESTE dentro de OFERTA_PRAZO_ACEITE_HORAS (padrão
+  // 2 h) já está expirada — fecha a corrida com o worker, mesmo que ele ainda não tenha rodado. Não emite
+  // cobrança; libera o pedido para o próximo. (AGUARDANDO_PAGAMENTO não reexpira aqui: vale o prazo de 24 h.)
+  if (oferta.estado === "OFERECIDO" && oferta.ofertaEnviadaEm &&
+      Date.now() - oferta.ofertaEnviadaEm.getTime() > prazoAceiteOfertaHoras() * 3600000) {
+    await liberarOferta(oferta.id, oferta.leadId, "EXPIRADO");
+    return `${primeiroNome}, esta oferta de ${cidade} expirou (sem resposta no prazo) e o pedido seguiu para outro profissional. Nada foi cobrado.`;
+  }
   const semCobrancaAntes = !oferta.paymentId;
   // Preço que será cobrado = o PERSISTIDO na oferta (o que ele viu), nunca o do ambiente agora.
   const precoOferta = reaisDeCentavos(oferta.valorCentavos ?? precoPorClienteCentavos());
@@ -452,10 +517,15 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   if (!cobrancaAutomaticaHabilitada()) {
     return `${primeiroNome}, a cobrança por cliente ainda não está disponível por aqui. Nada foi cobrado.`;
   }
-  // Funil (fase 7): o profissional ACEITOU a oferta paga (QUERO ESTE) de um pedido vivo. A cobrança em si
-  // é o evento cobranca_emitida, registrado quando o Pix é criado.
-  if (primeiroAceite) await registrarEventoNegocio({ tipo: "oferta_aceita", territorySlug: oferta.lead.territorySlug, leadId: oferta.leadId,
-    professionalId: professional.id, deliveryId: oferta.id, valorCentavos: oferta.valorCentavos ?? precoPorClienteCentavos() });
+  // Aceite (QUERO ESTE) ATÔMICO: só a transição vencedora OFERECIDO→AGUARDANDO_PAGAMENTO conta como
+  // oferta_aceita (uma vez, com o tempo medido do envio no painel). QUERO ESTE repetido (já
+  // AGUARDANDO_PAGAMENTO) ou um aceite concorrente perdido não infla a métrica nem reabre nada.
+  if (oferta.estado === "OFERECIDO") {
+    const claim = await prisma.leadDelivery.updateMany({ where: { id: oferta.id, estado: "OFERECIDO" }, data: { estado: "AGUARDANDO_PAGAMENTO" } });
+    if (!claim.count) return null; // outro QUERO ESTE/expiração venceu a corrida: nada a fazer aqui
+    await registrarEventoNegocio({ tipo: "oferta_aceita", territorySlug: oferta.lead.territorySlug, leadId: oferta.leadId,
+      professionalId: professional.id, deliveryId: oferta.id, valorCentavos: oferta.valorCentavos ?? precoPorClienteCentavos() });
+  }
   if (!professional.cpf) {
     await prisma.leadDelivery.updateMany({
       where: { id: oferta.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] }, paymentId: null },
@@ -732,25 +802,46 @@ async function marcarPagamentoParaRevisao(tx: Prisma.TransactionClient, leadDeli
 }
 
 /**
- * Worker: libera ofertas paradas. Oferta sem resposta (OFERECIDO) ou cobrança não paga
- * (AGUARDANDO_PAGAMENTO) há mais de 24 h é cancelada e o pedido segue ao próximo apto. Devolve quantas liberou.
+ * Worker: libera ofertas paradas e o pedido segue ao próximo apto. Dois prazos distintos (fase 9):
+ *  - OFERECIDO (oferta sem telefone, aguardando QUERO ESTE): expira em OFERTA_PRAZO_ACEITE_HORAS (padrão 2 h)
+ *    a partir do envio (ofertaEnviadaEm). É a troca rápida de candidato.
+ *  - AGUARDANDO_PAGAMENTO (QUERO ESTE já dado; cobrança em emissão/emitida): mantém o prazo de 24 h de
+ *    pagamento a partir da emissão do Pix (ofertaEnviadaEm reiniciado na emissão). Pagamento depois disso
+ *    não entrega (vai a revisão) — comportamento atual.
+ * NÃO expira oferta ainda não enviada (ofertaEnviadaEm null) nem emissão em curso (cobrancaEstado CRIANDO:
+ * o POST pode estar criando a cobrança agora). Devolve quantas liberou.
  */
 export async function expirarOfertasPagas(): Promise<number> {
-  const limite24h = new Date(Date.now() - 86400000);
+  const agora = Date.now();
+  const limiteAceite = new Date(agora - prazoAceiteOfertaHoras() * 3600000); // OFERECIDO (padrão 2 h)
+  const limitePagamento = new Date(agora - 86400000);                        // AGUARDANDO_PAGAMENTO (24 h)
   const velhas = await prisma.leadDelivery.findMany({
     where: {
-      tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] },
-      // NÃO expira oferta ainda não enviada (ofertaEnviadaEm null): o prazo de 24 h começa no envio.
-      // Também não mexe em emissão em curso (CRIANDO): o POST pode estar criando a cobrança agora
-      // (o filtro precisa incluir cobrancaEstado NULL, que o `not` do SQL excluiria).
-      OR: [{ cobrancaEstado: null }, { cobrancaEstado: { not: "CRIANDO" } }],
-      ofertaEnviadaEm: { lt: limite24h },
+      tipo: "PAGO",
+      // CRIANDO nunca expira aqui (emissão em curso); o filtro precisa incluir cobrancaEstado NULL.
+      AND: [{ OR: [{ cobrancaEstado: null }, { cobrancaEstado: { not: "CRIANDO" } }] }],
+      OR: [
+        { estado: "OFERECIDO", ofertaEnviadaEm: { lt: limiteAceite } },
+        { estado: "AGUARDANDO_PAGAMENTO", ofertaEnviadaEm: { lt: limitePagamento } },
+      ],
     }, take: 200, orderBy: { createdAt: "asc" },
   });
   let liberadas = 0;
   for (const d of velhas) {
     if (d.paymentId) { if (!(await cancelarCobrancaCliente(d.id))) continue; } // em revisão: não libera
-    if (await liberarOferta(d.id, d.leadId, "EXPIRADO")) {
+    // Expira de forma ATÔMICA, condicionada AO MESMO estado/prazo observados e à ausência de CRIANDO. Assim,
+    // se um QUERO ESTE concorrente acabou de reivindicar a oferta (OFERECIDO→AGUARDANDO_PAGAMENTO) ou a
+    // emissão entrou em curso entre a leitura e aqui, o UPDATE não casa e a oferta NÃO é expirada por engano.
+    const cond: Prisma.LeadDeliveryWhereInput = d.estado === "OFERECIDO"
+      ? { id: d.id, estado: "OFERECIDO", ofertaEnviadaEm: { lt: limiteAceite } }
+      : { id: d.id, estado: "AGUARDANDO_PAGAMENTO", ofertaEnviadaEm: { lt: limitePagamento }, OR: [{ cobrancaEstado: null }, { cobrancaEstado: { not: "CRIANDO" } }] };
+    const liberou = await prisma.$transaction(async tx => {
+      const r = await tx.leadDelivery.updateMany({ where: cond, data: { estado: "EXPIRADO" } });
+      if (!r.count) return false;
+      await tx.lead.updateMany({ where: { id: d.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } });
+      return true;
+    });
+    if (liberou) {
       await registrarEventoNegocio({ tipo: "oferta_expirada", leadId: d.leadId, professionalId: d.professionalId, deliveryId: d.id, dados: { oferta: "paga" } });
       liberadas++;
     }

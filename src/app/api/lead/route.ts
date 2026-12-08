@@ -8,6 +8,8 @@ import { criarVerificacao } from "../../../lib/verification";
 import { calcularServico, materiaisDoResultado, resumoDoResultado, valoresDoPedido } from "../../../lib/calc/servico";
 import { registrarEventoNegocio } from "../../../lib/metricas/eventos";
 import { getQuantidade, validar, type ValoresQ } from "../../../lib/quantidades";
+import { raioRoteamentoKm } from "../../../lib/roteamento";
+import { oficioDoServico } from "../../../oficios/especialidades";
 
 /** Origens aceitas da calculadora. "calculadora_cta" = veio do botão "Pedir orçamento…" (fase 7). */
 const ORIGENS_LEAD = new Set(["calculadora", "calculadora_cta"]);
@@ -65,6 +67,11 @@ export async function POST(req: NextRequest) {
     const lead = await prisma.lead.create({ data: {
       servico: servicoSlug, territorySlug: city?.slug ?? `uf-${uf.uf.toLowerCase()}`, whatsapp, origem,
       descricao: autoriza ? summary : null,
+      // Ofício do pedido derivado do serviço (fase 9), quando há correspondência confiável; senão null.
+      oficio: oficioDoServico(servicoSlug),
+      // Alcance autorizado (fase 9): congela o raio vigente, coerente com o texto de consentimento lido
+      // ("sua cidade ou uma cidade próxima"). Só faz sentido com cidade conhecida (UF não tem sede/raio).
+      alcanceKm: city ? raioRoteamentoKm() : 0,
       // Guarda a versão aceita pelo cliente (v2 nova ou legada no período de transição), nunca uma fixa.
       consentAt: autoriza ? new Date() : null, consentVersion: body.consentVersion,
       resultado: { summary, materials },
