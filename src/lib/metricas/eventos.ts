@@ -32,7 +32,6 @@ export const TIPOS_EVENTO = [
   "profissional_cadastrado",
   "profissional_verificado",
   "perfil_publicado",
-  "link_pedreiro_gerado",
   "assinatura_criada",
   "assinatura_cancelada",
   "fechamento_respondido",

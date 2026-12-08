@@ -39,18 +39,6 @@ export function textoConsentimentoNominal(nome: string): string {
   );
 }
 /**
- * Versão do consentimento para o LINK PESSOAL /ir (fase 10). Mesma versão v2 (CONSENT_VERSION_CLIENTE); o
- * texto deixa claro que o contato vai DIRETO ao profissional escolhido, SEM custo para ele (não há etapa de
- * pagar/aceitar), e que só vai a outro se o cliente autorizar. Reflete exatamente o que o código faz (PROPRIO).
- */
-export function textoConsentimentoProprio(nome: string): string {
-  const primeiro = (nome || "").trim().split(/\s+/)[0] || "o profissional";
-  return (
-    `Seu contato vai direto para ${primeiro}, sem custo para ele. Se ${primeiro} não puder atender, só ` +
-    `oferecemos a outro profissional se você autorizar; e só quem aceitar recebe seu telefone. O pedido vale por 7 dias.`
-  );
-}
-/**
  * Versão do consentimento do cadastro de profissional. Subiu com o modelo novo (perfil grátis,
  * primeiros N clientes grátis, depois por cliente ou assinatura, sempre com aceite antes de cobrar;
  * sem exclusividade). O aceite dos termos é obrigatório; o opt-in de receber contatos é opcional.

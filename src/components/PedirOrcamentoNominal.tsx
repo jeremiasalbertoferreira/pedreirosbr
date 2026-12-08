@@ -7,8 +7,6 @@ interface Props {
   nome: string;
   /** Texto do consentimento v2 nominal, fonte única no servidor (textoConsentimentoNominal). */
   consentText: string;
-  /** Endpoint que recebe o pedido. Padrão: o nominal comum. A página /ir usa /api/lead/proprio (fase 10). */
-  endpoint?: string;
 }
 
 /**
@@ -16,7 +14,7 @@ interface Props {
  * curta opcional + o consentimento v2 (versão nominal, obrigatório). Nunca diz "Contratar". O pedido vai
  * primeiro ao profissional do perfil; o cliente confirma pelo WhatsApp como de costume.
  */
-export function PedirOrcamentoNominal({ slug, nome, consentText, endpoint = "/api/lead/nominal" }: Props) {
+export function PedirOrcamentoNominal({ slug, nome, consentText }: Props) {
   const primeiro = nome.split(/\s+/)[0] || "o profissional";
   const [zap, setZap] = useState("");
   const [descricao, setDescricao] = useState("");
@@ -33,7 +31,7 @@ export function PedirOrcamentoNominal({ slug, nome, consentText, endpoint = "/ap
     setErro("");
     setEnviando(true);
     try {
-      const resp = await fetch(endpoint, {
+      const resp = await fetch("/api/lead/nominal", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ slug, whatsapp: digitos, descricao, quoteConsent: autoriza, consentVersion: "2026-12-09" }),
