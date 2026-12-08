@@ -13,6 +13,7 @@ import { mensagensDoNumero, type MensagemMeta } from "../../../../lib/whatsapp-p
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
 import { canonicoWhatsApp } from "../../../../lib/public-request";
+import { tratarComandoPerfil } from "../../../../lib/perfil-publico/comandos";
 import { createHash } from "node:crypto";
 
 export const runtime = "nodejs";
@@ -140,6 +141,9 @@ async function processarResposta(de: string, texto: string) {
   const profissional = profissionais[0];
   if (!profissional) { await responderCliente(de, zap, normalizado); return; }
   // Comando exato e titular autenticado cancelam em um passo; NÃO/SAIR não cancelam uma assinatura.
+  // Comandos do perfil público (PERFIL, PUBLICAR PERFIL, BIO:, SERVICOS:...). Só com PERFIL_PUBLICO_ENABLED=true;
+  // desligado, devolve false sem ler nem alterar nada e o fluxo abaixo segue igual.
+  if (await tratarComandoPerfil(de, texto, enviarMensagemTexto)) return;
   if (comandoCancelamento) {
     if (await prisma.billingSubscription.count({ where: { professionalId: profissional.id } })) {
       await enviarMensagemTexto(de, await cancelarAssinatura(profissional.id));
