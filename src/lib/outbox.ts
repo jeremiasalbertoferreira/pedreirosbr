@@ -92,11 +92,13 @@ export async function processarOutbox() {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }
-      // Dentro da janela de 24h do operador, texto livre; fora dela, o modelo aprovado.
+      // Dentro da janela de 24h do operador, texto livre; fora dela, o modelo aprovado. O link de prévia
+      // (privado, no-store/noindex) vai na mensagem para o operador conferir a foto antes de decidir.
+      const previewUrl = typeof payload.previewUrl === "string" ? payload.previewUrl : undefined;
       const aberta = await janelaAberta(prisma, paraFormatoInternacional(operador));
       resultadoFoto = aberta
-        ? await enviarMensagemTexto(operador, textoAvisoFotoLivre(codigo))
-        : await enviarAvisoOperadorFoto(operador, codigo);
+        ? await enviarMensagemTexto(operador, textoAvisoFotoLivre(codigo, previewUrl))
+        : await enviarAvisoOperadorFoto(operador, codigo, previewUrl);
     }
     if (job.kind === "ALERT") {
       // Aviso interno ao operador sobre pedido autorizado. O telefone do cliente é lido

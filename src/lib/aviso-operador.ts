@@ -33,27 +33,31 @@ export function nomeModeloAvisoOperador(): string {
  * Aviso ao operador de que há uma FOTO de perfil para moderar. Texto livre (dentro da janela de 24h
  * do operador). Não contém dados do cliente nem os bytes da imagem: só o código curto da foto.
  */
-export function textoAvisoFotoLivre(codigo: string): string {
+export function textoAvisoFotoLivre(codigo: string, previewUrl?: string): string {
   const c = codigo.slice(0, 16);
   return [
     "Aviso ao operador — PedreirosBR.",
     "",
     "Há uma nova foto de perfil para moderar.",
     `Código da foto: ${c}`,
+    ...(previewUrl ? ["", `Prévia (privada, vence em 72 h): ${previewUrl}`] : []),
     "",
-    `Para publicar: APROVAR FOTO ${c}. Para recusar/remover: REMOVER FOTO ${c}.`,
+    `Confira a foto antes de publicar. Para publicar: APROVAR FOTO ${c}. Para recusar/remover: REMOVER FOTO ${c}.`,
   ].join("\n");
 }
 
 /**
  * Mesma informação pelo modelo aprovado aviso_operador (fora da janela de 24h). Parâmetros curtos e
- * sem conteúdo sensível: reaproveita os 4 campos de texto do modelo, sem telefone de cliente.
+ * sem telefone de cliente. O link de prévia vai no último parâmetro para o operador conferir a foto
+ * antes de decidir (o operador abre o link e só então aprova/remove).
  */
-export function montarAvisoOperadorFoto(codigo: string) {
+export function montarAvisoOperadorFoto(codigo: string, previewUrl?: string) {
   const c = codigo.slice(0, 16);
   const situacao = "Nova foto de perfil para moderar.";
   const resumo = `Foto ${c} aguardando moderação.`;
-  const acao = `Responda APROVAR FOTO ${c} ou REMOVER FOTO ${c}.`;
+  const acao = previewUrl
+    ? `Prévia: ${previewUrl} — depois APROVAR FOTO ${c} ou REMOVER FOTO ${c}.`
+    : `Responda APROVAR FOTO ${c} ou REMOVER FOTO ${c}.`;
   return {
     template: nomeModeloAvisoOperador(),
     parametros: [

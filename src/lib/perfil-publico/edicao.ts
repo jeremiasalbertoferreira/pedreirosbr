@@ -10,7 +10,7 @@ import { STATUS_SEM_PERFIL } from "./dados";
 import { limparBio, BIO_MIN } from "./comandos";
 import { nomesServicosPerfil, SERVICOS_PERFIL } from "./servicos";
 import { interpretarData, interpretarDias, nomesDias, DIAS_SEMANA } from "./disponibilidade";
-import { adicionarFotoPendente, listarFotosDoPerfil, notificarOperadorFotoNova, removerFoto, type FotoEdicao, type MotivoRecusa } from "./fotos";
+import { adicionarFotoPendente, listarFotosDoPerfil, removerFoto, type FotoEdicao, type MotivoRecusa } from "./fotos";
 
 export type DadosEdicao = {
   professionalId: string;
@@ -131,7 +131,6 @@ export async function adicionarFotoUpload(professionalId: string, bytes: Buffer,
   if (!licencaAceita) return ERRO("Marque a declaração sobre a foto (sua/autorizada, sem rosto ou endereço de cliente) antes de enviar.");
   const r = await adicionarFotoPendente(professionalId, bytes, "upload");
   if (!r.ok) return ERRO(mensagemRecusa(r.motivo));
-  await notificarOperadorFotoNova(r.codigo);
   return OK("Foto enviada. Ela passa por conferência antes de aparecer no perfil.");
 }
 

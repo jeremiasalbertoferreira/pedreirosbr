@@ -32,16 +32,26 @@ Avaliações ainda não aparecem (ver "Próximos passos").
 - **Limites**: até 8 fotos publicadas por profissional; entrada até 6 MB; saída WebP com no máximo 1600 px no lado
   maior e ~400 KB (a qualidade é reduzida se passar). Processamento com `sharp`.
 - **Sem metadados**: a saída WebP não carrega EXIF/GPS (o `sharp` não copia metadados; aplicamos `rotate()` antes,
-  para respeitar a orientação, e não chamamos `withMetadata`). Só JPEG/PNG/WebP/HEIC decodificável é aceito.
-- **Moderação prévia**: toda foto entra como PENDENTE e só aparece depois de APROVADA. O operador
+  para respeitar a orientação, e não chamamos `withMetadata`). Só JPEG/PNG/WebP/HEIC decodificável é aceito —
+  **AVIF é recusado** (chega como `heif`+`av1`). Se não couber em ~400 KB nem reduzindo a qualidade, reduzimos as
+  dimensões; se ainda assim não couber, a imagem é recusada.
+- **Idempotência e atomicidade**: cada foto de WhatsApp guarda o id da mensagem da Meta (`mensagemId`, único);
+  um retry não duplica. A gravação (foto + auditoria + aviso) e o limite de 8 ficam numa única transação.
+- **Moderação prévia**: toda foto vai à moderação como PENDENTE e só aparece depois de APROVADA. O operador
   (`OWNER_ALERT_WHATSAPP`) é avisado pelo caminho de aviso ao operador (texto livre dentro da janela de 24 h;
-  fora dela, o modelo `aviso_operador` com parâmetros curtos) e modera por WhatsApp, só do número do operador:
-  `APROVAR FOTO <codigo>` / `REMOVER FOTO <codigo>`. `REMOVER FOTO` também despublica foto já aprovada. O código é
-  curto e aleatório (nunca o id interno). Toda ação fica em `PhotoModerationLog` (quem, quando, sem bytes).
-- **Licença**: ao enviar, o pedreiro declara que a foto é dele/autorizada e não mostra rosto nem endereço de
-  cliente; o aceite é registrado (`ProfilePhoto.licencaAceitaEm`). O próprio pedreiro pode remover as fotos dele.
-- **Rota de imagem**: `/pedreiro/<slug>/foto/<codigo>` serve os bytes só se o portfólio está ligado, o perfil está
-  publicado/ativo, o slug bate e a foto está aprovada; 404 caso contrário. Cache curto (a aprovação pode ser revogada).
+  fora dela, o modelo `aviso_operador`), com um **link de prévia privada** para conferir a foto ANTES de aprovar:
+  `/pedreiro/foto-previa/<codigo>?t=<token>` (token aleatório por foto, só hash no banco, validade 72 h; resposta
+  `no-store` + `X-Robots-Tag: noindex`). Modera por WhatsApp, só do número do operador: `APROVAR FOTO <codigo>` /
+  `REMOVER FOTO <codigo>`. `REMOVER FOTO` também despublica foto já aprovada. O código é curto e aleatório (nunca o
+  id interno). Toda ação fica em `PhotoModerationLog` (quem, quando, sem bytes).
+- **Licença**: legenda `FOTO` ao enviar a imagem = aceite explícito da declaração (foto própria/autorizada, sem
+  rosto nem endereço de cliente), registrado em `ProfilePhoto.licencaAceitaEm`; a foto entra PENDENTE. Imagem SEM
+  legenda fica `AGUARDANDO_ACEITE` e só vai à moderação quando o pedreiro responde `SIM` à declaração curta (expira
+  em 24 h). Pela página de edição, a declaração é um checkbox obrigatório. O próprio pedreiro pode remover suas fotos.
+- **Rota de imagem pública**: `/pedreiro/<slug>/foto/<codigo>` serve os bytes só se o portfólio está ligado, o
+  perfil está publicado/ativo, o slug bate e a foto está aprovada; 404 caso contrário. Cache curto com revalidação
+  obrigatória e **sem** `stale-while-revalidate` (`public, max-age=60, must-revalidate`): a remoção pela moderação
+  tem efeito rápido nas caches.
 
 ## Disponibilidade (só de exibição)
 
@@ -77,7 +87,9 @@ Um perfil só é servido quando **todas** valem:
 
 ## Como o pedreiro edita (pelo WhatsApp do PedreirosBR)
 
-Não existe área logada do pedreiro no site. A edição usa o canal que já autentica o número (webhook da Meta):
+Há duas formas de editar: pelo WhatsApp (abaixo) e por uma página de edição com link mágico (comando
+`EDITAR PERFIL` → link de uso único de 30 min que abre `/pedreiro/editar` numa sessão curta de 2 h). Pelo
+WhatsApp, a edição usa o canal que já autentica o número (webhook da Meta):
 
 | Enviar | Efeito |
 |---|---|
@@ -134,9 +146,14 @@ Para desligar: `PERFIL_PUBLICO_ENABLED=false` → todas as páginas de perfil vo
 
 ## Banco (fase 2)
 
-Migration `0014_portfolio_disponibilidade`: aditiva e segura para produção com dados. Colunas novas em
-`Professional` (`disponivelAPartirDe`, `diasAtendimento` com default `[]`, `disponibilidadeAtualizadaEm`) e três
-tabelas novas (`ProfilePhoto`, `PhotoModerationLog`, `PerfilEditSession`). Nenhuma alteração destrutiva.
+Migrations aditivas e seguras para produção com dados (nenhuma alteração destrutiva):
+- `0015_portfolio_disponibilidade`: colunas novas em `Professional` (`disponivelAPartirDe`, `diasAtendimento`
+  com default `[]`, `disponibilidadeAtualizadaEm`) e três tabelas novas (`ProfilePhoto`, `PhotoModerationLog`,
+  `PerfilEditSession`).
+- `0016_portfolio_moderacao_aceite`: em `ProfilePhoto`, `mensagemId` (único, idempotência por mensagem da Meta)
+  e o token de prévia do operador (`previewTokenHash`, `previewTokenExpiraEm`).
+- `0017_portfolio_licenca_nullable`: `ProfilePhoto.licencaAceitaEm` passa a aceitar nulo (status
+  `AGUARDANDO_ACEITE`, imagem sem legenda à espera do SIM).
 
 ## Próximos passos (decisões do dono)
 

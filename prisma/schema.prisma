@@ -137,7 +137,12 @@ model ProfilePhoto {
   professionalId String
   professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
   codigo         String       @unique // código curto aleatório para moderação; nunca o id interno
-  status         String       @default("PENDENTE") // PENDENTE | APROVADA | REMOVIDA
+  status         String       @default("PENDENTE") // AGUARDANDO_ACEITE | PENDENTE | APROVADA | REMOVIDA
+  // Idempotência: id da mensagem da Meta que trouxe a foto (único). Upload pela página fica nulo.
+  mensagemId     String?      @unique
+  // Prévia privada para o operador moderar antes de aprovar: só o hash do token fica no banco (validade 72 h).
+  previewTokenHash     String?
+  previewTokenExpiraEm DateTime?
   bytes          Bytes // imagem processada (WebP, <= ~400 KB)
   contentType    String       @default("image/webp")
   largura        Int
@@ -146,7 +151,8 @@ model ProfilePhoto {
   ordem          Int          @default(0)
   origem         String // "whatsapp" | "upload"
   // Licença declarada no envio: foto própria/autorizada, sem rostos nem endereço identificável de cliente.
-  licencaAceitaEm DateTime
+  // Nula enquanto a foto está AGUARDANDO_ACEITE (imagem de WhatsApp sem legenda, à espera do SIM).
+  licencaAceitaEm DateTime?
   criadaEm       DateTime     @default(now())
   moderadaEm     DateTime?
   moderadaPor    String? // "operador" | "pedreiro"

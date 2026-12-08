@@ -24,7 +24,9 @@ export async function GET(_req: Request, ctx: { params: Promise<{ slug: string; 
     headers: {
       "Content-Type": foto.contentType,
       "Content-Length": String(foto.bytes.length),
-      "Cache-Control": "public, max-age=3600, stale-while-revalidate=86400",
+      // Cache curto com revalidação obrigatória e SEM stale-while-revalidate: a remoção pela moderação
+      // (foto imprópria/não autorizada) tem efeito rápido. A origem sempre confere o estado (force-dynamic).
+      "Cache-Control": "public, max-age=60, must-revalidate",
       "X-Content-Type-Options": "nosniff",
     },
   });

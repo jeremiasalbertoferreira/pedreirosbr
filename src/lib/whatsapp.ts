@@ -246,8 +246,8 @@ export async function enviarAvisoOperador(
 }
 
 /** Aviso ao operador (fora da janela de 24h) de que há uma foto de perfil para moderar. */
-export async function enviarAvisoOperadorFoto(zap: string, codigo: string): Promise<ResultadoEnvio> {
-  const aviso = montarAvisoOperadorFoto(codigo);
+export async function enviarAvisoOperadorFoto(zap: string, codigo: string, previewUrl?: string): Promise<ResultadoEnvio> {
+  const aviso = montarAvisoOperadorFoto(codigo, previewUrl);
   return enviarTemplate(zap, aviso.template, aviso.parametros);
 }
 
@@ -285,9 +285,24 @@ export async function baixarMidiaWhatsApp(mediaId: string): Promise<ResultadoMid
       headers: { Authorization: `Bearer ${token}` },
     });
     if (!bytesResp.ok) return { ok: false, motivo: `http_${bytesResp.status}` };
-    const buf = Buffer.from(await bytesResp.arrayBuffer());
+    // Leitura em STREAMING com corte: aborta assim que passar de 6 MB, sem bufferizar o excedente.
+    const reader = bytesResp.body?.getReader();
+    if (!reader) return { ok: false, motivo: "vazia" };
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.length;
+        if (total > MAX_MIDIA_BYTES) { await reader.cancel(); return { ok: false, motivo: "muito_grande" }; }
+        chunks.push(value);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+    const buf = Buffer.concat(chunks);
     if (buf.length === 0) return { ok: false, motivo: "vazia" };
-    if (buf.length > MAX_MIDIA_BYTES) return { ok: false, motivo: "muito_grande" };
     return { ok: true, bytes: buf, contentType: mime || "application/octet-stream" };
   } catch {
     console.error("[whatsapp] erro ao baixar mídia");

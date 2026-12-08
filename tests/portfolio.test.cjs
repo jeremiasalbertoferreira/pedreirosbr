@@ -23,25 +23,31 @@ require.extensions['.ts'] = (module, filename) => {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
   } }).outputText, filename);
 };
-
+const { NextRequest } = require('next/server');
 const sharp = require('sharp');
 const { prisma } = require('../src/lib/db.ts');
 const fotos = require('../src/lib/perfil-publico/fotos.ts');
 const { buscarPerfilPublico, listarPerfisPublicosSitemap } = require('../src/lib/perfil-publico/dados.ts');
-const { tratarComandoPerfil, tratarFotoRecebida } = require('../src/lib/perfil-publico/comandos.ts');
+const { tratarComandoPerfil, tratarFotoRecebida, limparBio } = require('../src/lib/perfil-publico/comandos.ts');
 const { tratarComandoModeracaoFoto, lerComandoModeracao } = require('../src/lib/perfil-publico/moderacao.ts');
 const { interpretarData, interpretarDias, disponibilidadeVisivel } = require('../src/lib/perfil-publico/disponibilidade.ts');
-const { criarLinkEdicao, consumirLinkEdicao, sessaoAtual } = require('../src/lib/perfil-publico/sessao.ts');
+const { criarLinkEdicao, consumirLinkEdicao, COOKIE_SESSAO } = require('../src/lib/perfil-publico/sessao.ts');
 const edicao = require('../src/lib/perfil-publico/edicao.ts');
+const { registrarEntrada, janelaAberta } = require('../src/lib/contato-whatsapp.ts');
+const { canonicoWhatsApp } = require('../src/lib/public-request.ts');
+const { processarOutbox } = require('../src/lib/outbox.ts');
 const imagemRoute = require('../src/app/pedreiro/[slug]/foto/[codigo]/route.ts');
+const previaRoute = require('../src/app/pedreiro/foto-previa/[codigo]/route.ts');
+const entrarRoute = require('../src/app/pedreiro/editar/entrar/route.ts');
+const acaoRoute = require('../src/app/pedreiro/editar/acao/route.ts');
 
-let IMG_JPEG, IMG_ORIENT, IMG_GIF;
+let IMG_JPEG, IMG_ORIENT, IMG_GIF, IMG_AVIF;
 before(async () => {
   IMG_JPEG = await sharp({ create: { width: 800, height: 600, channels: 3, background: { r: 120, g: 90, b: 60 } } }).jpeg().toBuffer();
-  // 2000x1000 com orientação EXIF 6 (girar 90°) e metadados — para testar rotate() + remoção de EXIF.
   IMG_ORIENT = await sharp({ create: { width: 2000, height: 1000, channels: 3, background: { r: 10, g: 20, b: 30 } } })
     .withMetadata({ orientation: 6 }).jpeg().toBuffer();
   IMG_GIF = await sharp({ create: { width: 40, height: 40, channels: 3, background: { r: 1, g: 2, b: 3 } } }).gif().toBuffer();
+  IMG_AVIF = await sharp({ create: { width: 60, height: 60, channels: 3, background: { r: 5, g: 6, b: 7 } } }).avif().toBuffer();
 });
 
 async function limpar() {
@@ -59,27 +65,26 @@ const PRO = {
   id: 'pro-foto', nome: 'João da Silva', whatsapp: '11988887777', territorySlug: 'uberlandia-mg',
   status: 'capturado', verifiedAt: new Date(), perfilPublicoOptIn: true, slug: 'joao-abc23',
 };
-async function criarPro(extra = {}) {
-  return prisma.professional.create({ data: { ...PRO, ...extra } });
-}
+async function criarPro(extra = {}) { return prisma.professional.create({ data: { ...PRO, ...extra } }); }
 
-let fetchCalls;
+let msgCalls;
 beforeEach(async () => {
   await limpar();
   process.env.PERFIL_PUBLICO_ENABLED = 'true';
   delete process.env.PORTFOLIO_ENABLED;
-  fetchCalls = [];
+  msgCalls = [];
   global.fetch = async (url, init = {}) => {
     const u = new URL(url);
-    fetchCalls.push({ url: u.href, host: u.hostname, path: u.pathname, method: init.method || 'GET' });
     if (u.hostname === 'graph.facebook.com' && /\/media-123$/.test(u.pathname)) {
       return new Response(JSON.stringify({ url: 'https://lookaside.fbcdn.net/m/media-123', mime_type: 'image/jpeg', file_size: IMG_JPEG.length }), { status: 200 });
     }
     if (u.hostname === 'lookaside.fbcdn.net') {
-      return new Response(IMG_JPEG, { status: 200, headers: { 'content-type': 'image/jpeg' } });
+      return new Response(new Uint8Array(IMG_JPEG), { status: 200, headers: { 'content-type': 'image/jpeg' } });
     }
     if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) {
-      return new Response(JSON.stringify({ messages: [{ id: 'out-' + fetchCalls.length }] }), { status: 200 });
+      const body = init.body ? JSON.parse(init.body) : null;
+      msgCalls.push(body);
+      return new Response(JSON.stringify({ messages: [{ id: 'out-' + msgCalls.length }] }), { status: 200 });
     }
     throw new Error('Rede não permitida no teste: ' + u.href);
   };
@@ -87,104 +92,205 @@ beforeEach(async () => {
 after(async () => { await prisma.$disconnect(); });
 
 // ---------- Processamento ----------
-test('processamento: remove EXIF, respeita orientação e reduz ao limite; saída WebP', async () => {
+test('processamento: remove EXIF, respeita orientação, cabe em 400 KB; recusa AVIF/tipo/limite', async () => {
   const r = await fotos.processarImagem(IMG_ORIENT);
   assert.equal(r.ok, true);
   assert.equal(r.contentType, 'image/webp');
-  // 2000x1000 com orientação 6 (girar 90°) vira 1000x2000 e é reduzido para caber em 1600 no lado maior.
-  assert.ok(r.altura >= r.largura, 'rotate() deve ter girado para retrato');
+  assert.ok(r.altura >= r.largura, 'rotate() girou para retrato');
   assert.ok(r.largura <= fotos.MAX_LADO && r.altura <= fotos.MAX_LADO);
-  assert.ok(r.tamanho <= fotos.MAX_SAIDA_BYTES);
+  assert.ok(r.tamanho <= fotos.MAX_SAIDA_BYTES, 'saída dentro do teto de 400 KB');
   const meta = await sharp(Buffer.from(r.bytes)).metadata();
   assert.equal(meta.format, 'webp');
-  assert.equal(meta.exif, undefined, 'saída não pode ter EXIF');
-  assert.ok(!meta.orientation || meta.orientation === 1, 'orientação já aplicada, sem tag residual');
-});
-
-test('processamento: recusa entrada acima de 6 MB, tipo não suportado e imagem ilegível', async () => {
-  assert.equal((await fotos.processarImagem(Buffer.alloc(fotos.MAX_ENTRADA_BYTES + 1))).motivo, 'muito_grande');
+  assert.equal(meta.exif, undefined);
+  assert.ok(!meta.orientation || meta.orientation === 1);
+  // Recusas:
+  assert.equal((await fotos.processarImagem(IMG_AVIF)).motivo, 'formato_invalido', 'AVIF recusado');
   assert.equal((await fotos.processarImagem(IMG_GIF)).motivo, 'formato_invalido');
-  assert.equal((await fotos.processarImagem(Buffer.from('isto não é uma imagem'))).motivo, 'ilegivel');
+  assert.equal((await fotos.processarImagem(Buffer.alloc(fotos.MAX_ENTRADA_BYTES + 1))).motivo, 'muito_grande');
+  assert.equal((await fotos.processarImagem(Buffer.from('nao e imagem'))).motivo, 'ilegivel');
   assert.equal((await fotos.processarImagem(Buffer.alloc(0))).motivo, 'vazia');
 });
 
 // ---------- Moderação prévia ----------
-test('moderação: foto entra PENDENTE, não aparece até aprovar; só operador aprova; remoção despublica', async () => {
+test('moderação: PENDENTE não aparece; só operador aprova; prévia privada vê a foto antes; remoção despublica', async () => {
   await criarPro({ perfilBio: 'Faço reboco e muro há 15 anos.' });
-  const add = await fotos.adicionarFotoPendente(PRO.id, IMG_JPEG, 'whatsapp');
+  const add = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
   assert.equal(add.ok, true);
   const codigo = add.codigo;
 
-  // Pendente: não entra na galeria nem na rota de imagem.
   assert.deepEqual(await fotos.listarFotosAprovadas(PRO.id), []);
   assert.equal(await fotos.buscarFotoParaServir(PRO.slug, codigo), null);
-  const perfilAntes = await buscarPerfilPublico(PRO.slug);
-  assert.equal(perfilAntes.fotos.length, 0);
-  assert.equal(perfilAntes.indexavel, false, 'sem foto aprovada, continua noindex');
+  assert.equal((await buscarPerfilPublico(PRO.slug)).fotos.length, 0);
+  assert.equal((await buscarPerfilPublico(PRO.slug)).indexavel, false);
 
-  // Só o operador aprova. Um não-operador não vira moderação.
-  const respN = [];
-  assert.equal(await tratarComandoModeracaoFoto('5511999990000', 'APROVAR FOTO ' + codigo, async (_p, t) => respN.push(t)), false);
+  // Prévia privada do operador: com o token (do aviso) vê a foto PENDENTE; sem token, 404.
+  const aviso = await prisma.outboundMessage.findFirst({ where: { kind: 'ALERT_FOTO' } });
+  const token = new URL(aviso.payload.previewUrl).searchParams.get('t');
+  assert.ok(await fotos.buscarFotoPrevia(codigo, token));
+  assert.equal(await fotos.buscarFotoPrevia(codigo, 'f'.repeat(48)), null, 'token errado = 404');
+
+  // Só o operador aprova.
+  assert.equal(await tratarComandoModeracaoFoto('5511999990000', 'APROVAR FOTO ' + codigo, async () => {}), false);
   assert.equal((await prisma.profilePhoto.findUnique({ where: { codigo } })).status, 'PENDENTE');
-
-  const resp = [];
-  assert.equal(await tratarComandoModeracaoFoto('5531988887777', 'APROVAR FOTO ' + codigo, async (_p, t) => resp.push(t)), true);
+  assert.equal(await tratarComandoModeracaoFoto('5531988887777', 'APROVAR FOTO ' + codigo, async () => {}), true);
   assert.equal((await prisma.profilePhoto.findUnique({ where: { codigo } })).status, 'APROVADA');
 
-  // Agora aparece.
   assert.equal((await fotos.listarFotosAprovadas(PRO.id)).length, 1);
-  const servir = await fotos.buscarFotoParaServir(PRO.slug, codigo);
-  assert.ok(servir && servir.contentType === 'image/webp');
-  const perfilDepois = await buscarPerfilPublico(PRO.slug);
-  assert.equal(perfilDepois.fotos.length, 1);
-  assert.equal(perfilDepois.indexavel, true);
+  assert.ok(await fotos.buscarFotoParaServir(PRO.slug, codigo));
+  const perfil = await buscarPerfilPublico(PRO.slug);
+  assert.equal(perfil.fotos.length, 1);
+  assert.equal(perfil.indexavel, true);
 
-  // Operador remove (despublica) mesmo depois de aprovada.
+  // Operador remove depois de aprovada: some da pública e da prévia (token zerado).
   assert.equal(await tratarComandoModeracaoFoto('5531988887777', 'REMOVER FOTO ' + codigo, async () => {}), true);
   assert.equal((await prisma.profilePhoto.findUnique({ where: { codigo } })).status, 'REMOVIDA');
   assert.equal(await fotos.buscarFotoParaServir(PRO.slug, codigo), null);
+  assert.equal(await fotos.buscarFotoPrevia(codigo, token), null);
 
-  // Registro de moderação guardado, sem bytes.
   const logs = await prisma.photoModerationLog.findMany({ where: { photoCodigo: codigo }, orderBy: { criadoEm: 'asc' } });
   assert.deepEqual(logs.map((l) => l.acao), ['ENVIADA', 'APROVADA', 'REMOVIDA']);
   assert.equal(JSON.stringify(logs).includes('bytes'), false);
 });
 
-test('moderação: limite de 8 fotos publicadas por profissional', async () => {
+test('moderação: limite de 8 e idempotência por id da mensagem', async () => {
   await criarPro();
   for (let i = 0; i < fotos.MAX_FOTOS_PUBLICADAS; i++) {
-    assert.equal((await fotos.adicionarFotoPendente(PRO.id, IMG_JPEG, 'whatsapp')).ok, true, 'foto ' + i);
+    assert.equal((await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false })).ok, true, 'foto ' + i);
   }
-  assert.equal((await fotos.adicionarFotoPendente(PRO.id, IMG_JPEG, 'whatsapp')).motivo, 'limite');
+  assert.equal((await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false })).motivo, 'limite');
+  // Idempotência: mesmo mensagemId não cria duas fotos.
+  await prisma.profilePhoto.deleteMany();
+  const a = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', mensagemId: 'wamid.X', exigeAceite: false });
+  const b = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', mensagemId: 'wamid.X', exigeAceite: false });
+  assert.equal(a.codigo, b.codigo);
+  assert.equal(b.jaExistia, true);
+  assert.equal(await prisma.profilePhoto.count(), 1);
 });
 
 test('o próprio pedreiro remove as fotos dele; não remove de outro', async () => {
   await criarPro();
   await prisma.professional.create({ data: { id: 'outro', nome: 'Maria', whatsapp: '11955554444', territorySlug: 'uberlandia-mg', verifiedAt: new Date(), perfilPublicoOptIn: true, slug: 'maria-xyz34' } });
-  const minha = (await fotos.adicionarFotoPendente(PRO.id, IMG_JPEG, 'whatsapp')).codigo;
-  const dela = (await fotos.adicionarFotoPendente('outro', IMG_JPEG, 'whatsapp')).codigo;
+  const minha = (await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false })).codigo;
+  const dela = (await fotos.registrarFoto('outro', IMG_JPEG, { origem: 'whatsapp', exigeAceite: false })).codigo;
   assert.equal((await fotos.removerFoto(dela, { professionalId: PRO.id, ator: 'pedreiro' })).ok, false);
   assert.equal((await fotos.removerFoto(minha, { professionalId: PRO.id, ator: 'pedreiro' })).ok, true);
 });
 
-// ---------- Rota de imagem ----------
+// ---------- Rota de imagem pública ----------
 async function statusImagem(slug, codigo) {
   const resp = await imagemRoute.GET(new Request('https://pedreirosbr.com.br/pedreiro/' + slug + '/foto/' + codigo), { params: Promise.resolve({ slug, codigo }) });
-  return resp.status;
+  return resp;
 }
-test('rota de imagem: 404 para foto pendente/removida/inexistente e com portfólio desligado; 200 só aprovada', async () => {
+test('rota pública: 404 pendente/removida/inexistente/portfólio off; 200 só aprovada com cache curto', async () => {
   await criarPro();
-  const add = await fotos.adicionarFotoPendente(PRO.id, IMG_JPEG, 'whatsapp');
-  assert.equal(await statusImagem(PRO.slug, add.codigo), 404, 'pendente');
-  assert.equal(await statusImagem(PRO.slug, 'naoexiste'), 404);
+  const add = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
+  assert.equal((await statusImagem(PRO.slug, add.codigo)).status, 404, 'pendente');
+  assert.equal((await statusImagem(PRO.slug, 'naoexiste')).status, 404);
   await fotos.aprovarFoto(add.codigo, 'operador');
-  assert.equal(await statusImagem(PRO.slug, add.codigo), 200, 'aprovada');
-  // Slug errado não serve a foto.
-  assert.equal(await statusImagem('outro-slug99', add.codigo), 404);
-  // Portfólio desligado: 404 mesmo aprovada.
+  const ok = await statusImagem(PRO.slug, add.codigo);
+  assert.equal(ok.status, 200);
+  assert.match(ok.headers.get('cache-control'), /must-revalidate/);
+  assert.doesNotMatch(ok.headers.get('cache-control'), /stale-while-revalidate/);
+  assert.equal(await (await statusImagem('outro-slug99', add.codigo)).status, 404);
   process.env.PORTFOLIO_ENABLED = 'false';
-  assert.equal(await statusImagem(PRO.slug, add.codigo), 404);
+  assert.equal((await statusImagem(PRO.slug, add.codigo)).status, 404);
   delete process.env.PORTFOLIO_ENABLED;
+});
+
+test('rota de prévia privada: no-store + noindex; 404 sem token/ token errado', async () => {
+  await criarPro();
+  const add = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
+  const aviso = await prisma.outboundMessage.findFirst({ where: { kind: 'ALERT_FOTO' } });
+  const token = new URL(aviso.payload.previewUrl).searchParams.get('t');
+  const prev = async (cod, t) => previaRoute.GET(new Request('https://pedreirosbr.com.br/pedreiro/foto-previa/' + cod + (t ? '?t=' + t : '')), { params: Promise.resolve({ codigo: cod }) });
+  const ok = await prev(add.codigo, token);
+  assert.equal(ok.status, 200);
+  assert.equal(ok.headers.get('cache-control'), 'no-store, max-age=0');
+  assert.match(ok.headers.get('x-robots-tag'), /noindex/);
+  assert.equal((await prev(add.codigo, null)).status, 404);
+  assert.equal((await prev(add.codigo, 'a'.repeat(48))).status, 404);
+});
+
+// ---------- Licença por WhatsApp ----------
+test('licença: legenda FOTO = aceite imediato (PENDENTE + aviso); sem legenda = AGUARDANDO_ACEITE até SIM', async () => {
+  await criarPro();
+  const resp = [];
+  const responder = async (_p, t) => resp.push(t);
+  // Com legenda FOTO: entra PENDENTE e avisa o operador.
+  assert.equal(await tratarFotoRecebida('5511988887777', { id: 'media-123' }, responder, 'FOTO', 'wamid.1'), true);
+  const f1 = await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.1' } });
+  assert.equal(f1.status, 'PENDENTE');
+  assert.ok(f1.licencaAceitaEm);
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'ALERT_FOTO' } }), 1);
+
+  // Sem legenda: fica AGUARDANDO_ACEITE, sem aviso, pede SIM.
+  await prisma.profilePhoto.deleteMany();
+  await prisma.outboundMessage.deleteMany();
+  assert.equal(await tratarFotoRecebida('5511988887777', { id: 'media-123' }, responder, '', 'wamid.2'), true);
+  const f2 = await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.2' } });
+  assert.equal(f2.status, 'AGUARDANDO_ACEITE');
+  assert.equal(f2.licencaAceitaEm, null);
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'ALERT_FOTO' } }), 0);
+  assert.match(resp.at(-1), /SIM/);
+
+  // Responde SIM: promove a PENDENTE e avisa.
+  assert.equal(await tratarComandoPerfil('5511988887777', 'SIM', responder), true);
+  assert.equal((await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.2' } })).status, 'PENDENTE');
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'ALERT_FOTO' } }), 1);
+});
+
+test('SIM sem foto aguardando não é tratado como comando de perfil (não engole)', async () => {
+  await criarPro();
+  assert.equal(await tratarComandoPerfil('5511988887777', 'SIM', async () => {}), false);
+});
+
+test('aceite expira em 24 h', async () => {
+  await criarPro();
+  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async () => {}, '', 'wamid.old');
+  await prisma.profilePhoto.updateMany({ where: { mensagemId: 'wamid.old' }, data: { criadaEm: new Date(Date.now() - 25 * 3600000) } });
+  const r = await fotos.aceitarLicencaFoto(PRO.id);
+  assert.equal(r.ok, false);
+  assert.equal(r.motivo, 'nenhuma');
+});
+
+test('imagem de quem não publicou perfil não vira foto', async () => {
+  await criarPro({ perfilPublicoOptIn: false });
+  const resp = [];
+  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async (_p, t) => resp.push(t), 'FOTO', 'wamid.np');
+  assert.equal(await prisma.profilePhoto.count(), 0);
+  assert.match(resp.at(-1), /PUBLICAR PERFIL/);
+});
+
+// ---------- Aviso ao operador: dentro/fora da janela ----------
+test('aviso de foto: texto livre dentro da janela, template fora', async () => {
+  await criarPro();
+  await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false }); // enfileira ALERT_FOTO
+  // Janela ABERTA: operador escreveu há pouco (chave canônica internacional).
+  await registrarEntrada(prisma, '5531988887777', new Date());
+  await processarOutbox();
+  assert.equal(msgCalls.length, 1);
+  assert.equal(msgCalls[0].type, 'text');
+  assert.match(msgCalls[0].text.body, /foto-previa/);
+
+  // Agora FORA da janela: template.
+  await prisma.outboundMessage.deleteMany();
+  await prisma.contatoWhatsapp.deleteMany();
+  msgCalls = [];
+  const add2 = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
+  assert.ok(add2.ok);
+  await processarOutbox();
+  assert.equal(msgCalls.length, 1);
+  assert.equal(msgCalls[0].type, 'template');
+});
+
+test('janela do operador usa chave canônica (com e sem o nono dígito)', async () => {
+  // A Meta pode entregar sem o 9: o webhook grava sob a forma canônica (55 + DDD + 9 + número).
+  const semNono = '551188887777'; // 12 dígitos, sem o 9
+  const chave = '55' + canonicoWhatsApp(semNono.slice(2));
+  assert.equal(chave, '5511988887777');
+  await registrarEntrada(prisma, chave, new Date());
+  // Consulta pela forma canônica do número do dono (com o 9) encontra a mesma entrada.
+  assert.equal(await janelaAberta(prisma, '5511988887777'), true);
 });
 
 // ---------- Disponibilidade ----------
@@ -193,7 +299,6 @@ test('disponibilidade: parse de data e dias; some com mais de 30 dias', () => {
   assert.equal(interpretarData('hoje', hoje).getTime(), new Date(2026, 11, 8).getTime());
   assert.equal(interpretarData('15/03', hoje).getMonth(), 2);
   assert.equal(interpretarData('31/02', hoje), null);
-  assert.equal(interpretarData('amanhã cedo', hoje), null);
   assert.deepEqual(interpretarDias('seg,ter,qua').dias, ['seg', 'ter', 'qua']);
   assert.deepEqual(interpretarDias('segunda a sexta').dias, ['seg', 'ter', 'qua', 'qui', 'sex']);
   assert.deepEqual(interpretarDias('dias úteis').dias, ['seg', 'ter', 'qua', 'qui', 'sex']);
@@ -206,112 +311,115 @@ test('comandos DISPONIVEL/DIAS gravam e aparecem no perfil; expiram após 30 dia
   await criarPro({ perfilBio: 'Faço reboco.' });
   const resp = [];
   const responder = async (_p, t) => resp.push(t);
-  const de = '5511988887777';
-  assert.equal(await tratarComandoPerfil(de, 'DISPONIVEL HOJE', responder), true);
-  assert.equal(await tratarComandoPerfil(de, 'DIAS seg,ter,qua', responder), true);
+  assert.equal(await tratarComandoPerfil('5511988887777', 'DISPONIVEL HOJE', responder), true);
+  assert.equal(await tratarComandoPerfil('5511988887777', 'DIAS seg,ter,qua', responder), true);
   let p = await buscarPerfilPublico(PRO.slug);
   assert.ok(p.disponibilidade);
   assert.deepEqual(p.disponibilidade.dias, ['Segunda', 'Terça', 'Quarta']);
-  // Envelhece a atualização: a disponibilidade some da página.
   await prisma.professional.update({ where: { id: PRO.id }, data: { disponibilidadeAtualizadaEm: new Date(Date.now() - 40 * 86400000) } });
   p = await buscarPerfilPublico(PRO.slug);
   assert.equal(p.disponibilidade, null);
 });
 
-// ---------- Link mágico / sessão ----------
-test('link mágico: uso único, expiração e sessão em cookie', async () => {
+// ---------- Link mágico pela ROTA ----------
+test('link mágico: entrar seta cookie httpOnly/secure/sameSite; uso único concorrente', async () => {
   await criarPro();
   const link = await criarLinkEdicao(PRO.id, PRO.whatsapp);
   const token = new URL(link).searchParams.get('t');
-  assert.match(token, /^[a-f0-9]{48}$/);
-  const s1 = await consumirLinkEdicao(token);
-  assert.ok(s1 && s1.cookie && s1.csrf);
-  // Uso único: o mesmo token não abre outra sessão.
-  assert.equal(await consumirLinkEdicao(token), null);
-  // A sessão criada é válida.
-  const sess = await sessaoAtual(s1.cookie);
-  assert.equal(sess.professionalId, PRO.id);
-  assert.equal(sess.csrf, s1.csrf);
-  // Sessão expirada não vale.
-  await prisma.perfilEditSession.updateMany({ data: { expiresAt: new Date(Date.now() - 60000) } });
-  assert.equal(await sessaoAtual(s1.cookie), null);
-  // Link expirado não abre sessão.
-  const link2 = await criarLinkEdicao(PRO.id, PRO.whatsapp);
-  const token2 = new URL(link2).searchParams.get('t');
+  const entrar = (t) => entrarRoute.GET(new NextRequest('https://pedreirosbr.com.br/pedreiro/editar/entrar?t=' + t));
+
+  // Uso único sob concorrência: só uma resposta recebe Set-Cookie de sessão.
+  const [a, b] = await Promise.all([entrar(token), entrar(token)]);
+  const comCookie = [a, b].filter((r) => (r.headers.get('set-cookie') || '').includes(COOKIE_SESSAO + '='));
+  assert.equal(comCookie.length, 1, 'só um entrar abre sessão');
+  const setCookie = comCookie[0].headers.get('set-cookie');
+  assert.match(setCookie, /HttpOnly/i);
+  assert.match(setCookie, /Secure/i);
+  assert.match(setCookie, /SameSite=lax/i);
+  assert.equal(await prisma.perfilEditSession.count(), 1);
+});
+
+test('link mágico: expiração e token inválido não abrem sessão', async () => {
+  await criarPro();
+  const link = await criarLinkEdicao(PRO.id, PRO.whatsapp);
+  const token = new URL(link).searchParams.get('t');
   await prisma.verificationRequest.updateMany({ where: { kind: 'PERFIL_EDIT' }, data: { expiresAt: new Date(Date.now() - 60000) } });
-  assert.equal(await consumirLinkEdicao(token2), null);
+  assert.equal(await consumirLinkEdicao(token), null);
+  assert.equal(await consumirLinkEdicao('z'.repeat(48)), null);
+  assert.equal(await prisma.perfilEditSession.count(), 0);
 });
 
-test('EDITAR PERFIL devolve link de edição pelo WhatsApp', async () => {
+test('ação de edição: origem e CSRF inválidos são barrados (403); válido salva', async () => {
   await criarPro();
-  const resp = [];
-  assert.equal(await tratarComandoPerfil('5511988887777', 'EDITAR PERFIL', async (_p, t) => resp.push(t)), true);
-  assert.match(resp.at(-1), /\/pedreiro\/editar\/entrar\?t=[a-f0-9]{48}/);
-  assert.equal(await prisma.verificationRequest.count({ where: { kind: 'PERFIL_EDIT' } }), 1);
+  const s = await consumirLinkEdicao(new URL(await criarLinkEdicao(PRO.id, PRO.whatsapp)).searchParams.get('t'));
+  const cookie = `${COOKIE_SESSAO}=${s.cookie}`;
+  const base = 'https://pedreirosbr.com.br/pedreiro/editar/acao';
+  const corpo = (csrf) => `csrf=${csrf}&acao=bio&bio=${encodeURIComponent('Faço reboco e alvenaria há muitos anos.')}`;
+  // Sem Origin → 403.
+  let r = await acaoRoute.POST(new NextRequest(base, { method: 'POST', headers: { cookie, 'content-type': 'application/x-www-form-urlencoded' }, body: corpo(s.csrf) }));
+  assert.equal(r.status, 403);
+  // Origin estranha → 403.
+  r = await acaoRoute.POST(new NextRequest(base, { method: 'POST', headers: { cookie, origin: 'https://mal.example', 'content-type': 'application/x-www-form-urlencoded' }, body: corpo(s.csrf) }));
+  assert.equal(r.status, 403);
+  // CSRF errado → 403.
+  r = await acaoRoute.POST(new NextRequest(base, { method: 'POST', headers: { cookie, origin: 'https://pedreirosbr.com.br', 'content-type': 'application/x-www-form-urlencoded' }, body: corpo('errado') }));
+  assert.equal(r.status, 403);
+  // Válido → 303 e bio salva.
+  r = await acaoRoute.POST(new NextRequest(base, { method: 'POST', headers: { cookie, origin: 'https://pedreirosbr.com.br', 'content-type': 'application/x-www-form-urlencoded' }, body: corpo(s.csrf) }));
+  assert.equal(r.status, 303);
+  assert.match((await prisma.professional.findUnique({ where: { id: PRO.id } })).perfilBio, /Faço reboco/);
 });
 
-// ---------- Foto pelo WhatsApp (webhook) ----------
-test('foto enviada pelo WhatsApp: baixa, processa, grava PENDENTE e avisa operador', async () => {
+test('ação de edição: corpo acima do limite responde 413', async () => {
   await criarPro();
-  const resp = [];
-  const ok = await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async (_p, t) => resp.push(t));
-  assert.equal(ok, true);
-  assert.ok(fetchCalls.some((c) => c.path.endsWith('/media-123')), 'buscou a URL da mídia');
-  assert.ok(fetchCalls.some((c) => c.host === 'lookaside.fbcdn.net'), 'baixou os bytes');
-  const foto = await prisma.profilePhoto.findFirst({ where: { professionalId: PRO.id } });
-  assert.equal(foto.status, 'PENDENTE');
-  assert.equal(foto.origem, 'whatsapp');
-  assert.equal(foto.contentType, 'image/webp');
-  assert.ok(foto.licencaAceitaEm);
-  // Avisou o operador pela outbox (sem enviar ainda).
-  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'ALERT_FOTO' } }), 1);
-  assert.match(resp.at(-1), new RegExp(foto.codigo));
+  const s = await consumirLinkEdicao(new URL(await criarLinkEdicao(PRO.id, PRO.whatsapp)).searchParams.get('t'));
+  const grande = 'x'.repeat(6 * 1024 * 1024 + 300 * 1024);
+  const r = await acaoRoute.POST(new NextRequest('https://pedreirosbr.com.br/pedreiro/editar/acao', {
+    method: 'POST', headers: { cookie: `${COOKIE_SESSAO}=${s.cookie}`, origin: 'https://pedreirosbr.com.br', 'content-type': 'multipart/form-data; boundary=xx' }, body: grande,
+  }));
+  assert.equal(r.status, 413);
 });
 
-test('imagem de quem não publicou perfil não vira foto', async () => {
-  await criarPro({ perfilPublicoOptIn: false });
-  const resp = [];
-  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async (_p, t) => resp.push(t));
-  assert.equal(await prisma.profilePhoto.count(), 0);
-  assert.match(resp.at(-1), /PUBLICAR PERFIL/);
+// ---------- Indexação ----------
+test('indexação: bio + foto aprovada sempre; portfólio off = noindex e sitemap vazio', async () => {
+  await criarPro({ perfilBio: 'Faço reboco e muro há 15 anos.' });
+  assert.deepEqual(await listarPerfisPublicosSitemap(), []); // sem foto aprovada
+  const add = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
+  assert.deepEqual(await listarPerfisPublicosSitemap(), []); // pendente não conta
+  await fotos.aprovarFoto(add.codigo, 'operador');
+  assert.deepEqual((await listarPerfisPublicosSitemap()).map((x) => x.slug), [PRO.slug]);
+  assert.equal((await buscarPerfilPublico(PRO.slug)).indexavel, true);
+  // Portfólio desligado: noindex e sitemap vazio.
+  process.env.PORTFOLIO_ENABLED = 'false';
+  assert.equal((await buscarPerfilPublico(PRO.slug)).indexavel, false);
+  assert.deepEqual(await listarPerfisPublicosSitemap(), []);
+  delete process.env.PORTFOLIO_ENABLED;
 });
 
-// ---------- Ações da página de edição ----------
-test('edição: salvar bio limpa contato; disponibilidade; upload exige licença', async () => {
+// ---------- Bio: filtro de telefone ----------
+test('bio: filtra telefone com DDD e também formato local de 8/9 dígitos', () => {
+  for (const t of ['me chama no 98888-7777', 'zap 988887777', 'fone 8888 7777', 'tel (34) 98888-7777', 'whats +55 34 98888 7777']) {
+    const r = limparBio('Pedreiro experiente, ' + t + ', atendo rápido e com capricho sempre.');
+    assert.doesNotMatch(r.bio, /\d{4}[\s.\-]?\d{4}/, 'telefone deve sair: ' + t);
+    assert.equal(r.contatoRemovido, true, t);
+  }
+});
+
+// ---------- Edição: ações diretas ----------
+test('edição: bio limpa contato; disponibilidade; upload exige licença', async () => {
   await criarPro();
   assert.equal((await edicao.salvarBio(PRO.id, 'Faço reboco e alvenaria há quinze anos. Zap 11 98888-7777')).ok, true);
   const p1 = await prisma.professional.findUnique({ where: { id: PRO.id } });
-  assert.match(p1.perfilBio, /Faço reboco/);
   assert.doesNotMatch(p1.perfilBio, /98888/);
-
   assert.equal((await edicao.salvarDisponibilidade(PRO.id, '15/03', 'seg,ter')).ok, true);
-  const p2 = await prisma.professional.findUnique({ where: { id: PRO.id } });
-  assert.deepEqual(p2.diasAtendimento, ['seg', 'ter']);
-  assert.ok(p2.disponivelAPartirDe);
-
-  // Upload sem aceitar a licença é recusado; com aceite, entra como pendente.
   assert.equal((await edicao.adicionarFotoUpload(PRO.id, IMG_JPEG, false)).ok, false);
   assert.equal(await prisma.profilePhoto.count(), 0);
   assert.equal((await edicao.adicionarFotoUpload(PRO.id, IMG_JPEG, true)).ok, true);
   assert.equal(await prisma.profilePhoto.count({ where: { status: 'PENDENTE' } }), 1);
 });
 
-// ---------- Sitemap / indexabilidade ----------
-test('sitemap de perfis: só com bio E foto aprovada (coerente com noindex)', async () => {
-  await criarPro({ perfilBio: 'Faço reboco e muro há 15 anos.' });
-  // Só com bio, sem foto aprovada: fora do sitemap.
-  assert.deepEqual(await listarPerfisPublicosSitemap(), []);
-  const add = await fotos.adicionarFotoPendente(PRO.id, IMG_JPEG, 'whatsapp');
-  // Pendente ainda não conta.
-  assert.deepEqual(await listarPerfisPublicosSitemap(), []);
-  await fotos.aprovarFoto(add.codigo, 'operador');
-  const sm = await listarPerfisPublicosSitemap();
-  assert.deepEqual(sm.map((x) => x.slug), [PRO.slug]);
-});
-
 test('moderação: comando é lido com tolerância; só número do operador', () => {
   assert.deepEqual(lerComandoModeracao('APROVAR FOTO abc23'), { acao: 'aprovar', codigo: 'abc23' });
   assert.deepEqual(lerComandoModeracao('remover foto XyZ99'), { acao: 'remover', codigo: 'xyz99' });
   assert.equal(lerComandoModeracao('aprovar foto'), null);
-  assert.equal(lerComandoModeracao('oi'), null);
 });

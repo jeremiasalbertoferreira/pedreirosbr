@@ -93,8 +93,9 @@ export async function buscarPerfilPublico(slug: string): Promise<PerfilPublico |
         }
       : null,
     whatsappUrl: p.perfilWhatsappPublico ? linkWhatsAppProfissional(p.whatsapp) : null,
-    // Com o portfólio ligado (padrão), exige bio + 1 foto aprovada; desligado, basta a bio.
-    indexavel: !!bio && (portfolioHabilitado() ? fotos.length >= 1 : true),
+    // Indexável SEMPRE exige bio + ao menos 1 foto aprovada. Com o portfólio desligado não há foto
+    // aprovada visível (listarFotosAprovadas devolve vazio), então o perfil fica noindex.
+    indexavel: !!bio && fotos.length >= 1,
     publicadoEm: p.perfilPublicoOptInEm,
     atualizadoEm: p.updatedAt,
   };
@@ -107,6 +108,9 @@ export async function buscarPerfilPublico(slug: string): Promise<PerfilPublico |
  */
 export async function listarPerfisPublicosSitemap(): Promise<{ slug: string; atualizadoEm: Date }[]> {
   if (!perfilPublicoHabilitado()) return [];
+  // Com o portfólio desligado nenhum perfil é indexável (exige foto aprovada): sitemap vazio, coerente
+  // com o noindex da página.
+  if (!portfolioHabilitado()) return [];
   try {
     const rows = await prisma.professional.findMany({
       where: FILTRO_PERFIL_PUBLICO,
@@ -115,9 +119,6 @@ export async function listarPerfisPublicosSitemap(): Promise<{ slug: string; atu
       take: 5000,
     });
     const comBio = rows.filter((r) => r.slug && slugPerfilValido(r.slug) && !!r.perfilBio?.trim());
-    if (!portfolioHabilitado()) {
-      return comBio.map((r) => ({ slug: r.slug!, atualizadoEm: r.updatedAt }));
-    }
     const ids = comBio.map((r) => r.id);
     const comFoto = new Set(
       (await prisma.profilePhoto.findMany({

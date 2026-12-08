@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { COOKIE_SESSAO, sessaoAtual } from "../../../../lib/perfil-publico/sessao";
 import { perfilPublicoHabilitado, portfolioHabilitado } from "../../../../lib/perfil-publico/config";
 import { limitar } from "../../../../lib/public-request";
+import { lerCorpoLimitado } from "../../../../lib/webhook-security";
 import {
   salvarBio, salvarServicos, salvarDisponibilidade, definirPublicacao,
   adicionarFotoUpload, removerFotoDoPerfil, type ResultadoAcao,
@@ -11,6 +12,8 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 const MAX_UPLOAD_BYTES = 6 * 1024 * 1024;
+// Teto do corpo multipart inteiro: 6 MB da imagem + margem para o envelope (campos, limites, headers).
+const MAX_CORPO_BYTES = MAX_UPLOAD_BYTES + 256 * 1024;
 
 function voltar(req: NextRequest, ok: boolean, mensagem: string): NextResponse {
   const u = new URL("/pedreiro/editar", req.url);
@@ -43,9 +46,21 @@ export async function POST(req: NextRequest) {
     return voltar(req, false, "Muitas alterações seguidas. Espere alguns minutos e tente de novo.");
   }
 
+  // Limite do corpo lido em STREAMING, antes de materializar o multipart: corpo acima de 6 MB + margem
+  // é cortado na leitura e responde 413, sem pressionar memória. Depois remontamos o FormData do buffer.
+  let raw: Buffer;
+  try {
+    raw = await lerCorpoLimitado(req, MAX_CORPO_BYTES);
+  } catch {
+    return NextResponse.json({ ok: false, motivo: "muito_grande" }, { status: 413 });
+  }
   let form: FormData;
   try {
-    form = await req.formData();
+    form = await new Request("http://local/pedreiro/editar/acao", {
+      method: "POST",
+      headers: { "content-type": req.headers.get("content-type") ?? "application/x-www-form-urlencoded" },
+      body: new Uint8Array(raw),
+    }).formData();
   } catch {
     return voltar(req, false, "Não consegui ler o formulário.");
   }

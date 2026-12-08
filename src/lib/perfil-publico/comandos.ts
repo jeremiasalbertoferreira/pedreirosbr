@@ -8,7 +8,7 @@ import { gerarSlugPerfil } from "./slug";
 import { STATUS_SEM_PERFIL, urlPerfil } from "./dados";
 import { interpretarData, interpretarDias, nomesDias, formatarDataDisponivel } from "./disponibilidade";
 import { criarLinkEdicao } from "./sessao";
-import { adicionarFotoPendente, contarFotosPublicadas, listarFotosDoPerfil, notificarOperadorFotoNova, removerFoto, MAX_FOTOS_PUBLICADAS, type MotivoRecusa } from "./fotos";
+import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDoPerfil, removerFoto, MAX_FOTOS_PUBLICADAS, type MotivoRecusa } from "./fotos";
 import { baixarMidiaWhatsApp } from "../whatsapp";
 import type { MidiaImagem } from "../whatsapp-payload";
 
@@ -30,7 +30,8 @@ export type ComandoPerfil =
   | { tipo: "editar" }
   | { tipo: "foto_ajuda" }
   | { tipo: "fotos_status" }
-  | { tipo: "remover_foto"; codigo: string };
+  | { tipo: "remover_foto"; codigo: string }
+  | { tipo: "aceitar_licenca_foto" };
 
 /** Tira só o prefixo do comando ("BIO:") e devolve o resto como a pessoa escreveu (acentos preservados). */
 function depoisDoPrefixo(texto: string, prefixo: RegExp): string | null {
@@ -58,6 +59,8 @@ export function lerComandoPerfil(texto: string): ComandoPerfil | null {
   if (["editar perfil", "editar meu perfil", "quero editar perfil", "editar"].includes(n)) return { tipo: "editar" };
   if (["foto", "enviar foto", "adicionar foto", "mandar foto", "enviar fotos"].includes(n)) return { tipo: "foto_ajuda" };
   if (["fotos", "minhas fotos", "ver fotos", "status das fotos"].includes(n)) return { tipo: "fotos_status" };
+  // Aceite da licença da foto (resposta à declaração curta quando a imagem vem sem legenda FOTO).
+  if (["sim", "sim confirmo", "confirmo", "aceito", "autorizo", "sim autorizo"].includes(n)) return { tipo: "aceitar_licenca_foto" };
   const bio = depoisDoPrefixo(texto, /^bio\s*[:\-]\s*/i);
   if (bio !== null) return { tipo: "bio", texto: bio };
   const servicos = depoisDoPrefixo(texto, /^(?:servicos|servico)\s*[:\-]\s*/i);
@@ -76,6 +79,9 @@ export function lerComandoPerfil(texto: string): ComandoPerfil | null {
 const CONTROLE = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u200B-\u200F\u202A-\u202E]/g;
 
 const TELEFONE = /(?:\+?55\s*)?\(?\b\d{2}\)?[\s.-]*9?\d{4}[\s.-]*\d{4}\b/g;
+// Telefone local SEM DDD, com prefixos comuns (tel/zap/fone/cel/whats/contato/número): 8 ou 9 dígitos,
+// com separador opcional (espaço/ponto/hífen), cobrindo "98888-7777", "8888 7777", "988887777".
+const TELEFONE_LOCAL = /\b9?\d{4}[\s.\-]?\d{4}\b/g;
 const EMAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
 const LINK = /\b(?:https?:\/\/|www\.)\S+|\b[\w-]+\.(?:com|com\.br|net|org|br)\b\S*/gi;
 
@@ -87,7 +93,7 @@ const LINK = /\b(?:https?:\/\/|www\.)\S+|\b[\w-]+\.(?:com|com\.br|net|org|br)\b\
 export function limparBio(texto: string): { bio: string; truncada: boolean; contatoRemovido: boolean } {
   let bio = texto.replace(CONTROLE, "");
   const antes = bio;
-  bio = bio.replace(EMAIL, " ").replace(LINK, " ").replace(TELEFONE, " ");
+  bio = bio.replace(EMAIL, " ").replace(LINK, " ").replace(TELEFONE, " ").replace(TELEFONE_LOCAL, " ");
   const contatoRemovido = bio !== antes;
   bio = bio.replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").replace(/\n{3,}/g, "\n\n").trim();
   if (bio.length <= BIO_MAX) return { bio, truncada: false, contatoRemovido };
@@ -147,6 +153,21 @@ export async function tratarComandoPerfil(
   // Remetente ambíguo segue o fluxo normal, que já trata esse caso.
   if (profissionais.length !== 1) return false;
   const p = profissionais[0];
+
+  // "SIM" só é tratado como aceite de licença quando há uma foto aguardando aceite (dentro de 24 h).
+  // Sem isso, devolvemos false para não engolir um "SIM" que pertença a outro fluxo do webhook.
+  if (comando.tipo === "aceitar_licenca_foto") {
+    if (!portfolioHabilitado() || !p.verifiedAt || STATUS_SEM_PERFIL.includes(p.status)) return false;
+    const r = await aceitarLicencaFoto(p.id);
+    if (!r.ok && r.motivo === "nenhuma") return false;
+    const resp = r.ok
+      ? `Perfeito! Registramos sua autorização. Recebemos sua foto (código ${r.codigo}); ela passa por uma conferência rápida antes de aparecer no seu perfil. Para acompanhar, envie FOTOS.`
+      : r.motivo === "limite"
+        ? mensagemRecusaFoto("limite")
+        : "Não consegui registrar a foto agora. Tente enviar a imagem de novo.";
+    try { await responder(de, resp); } catch { console.error("[perfil-publico] resposta de aceite não enviada"); }
+    return true;
+  }
 
   const resposta = await (async (): Promise<string> => {
     if (!p.verifiedAt) {
@@ -323,18 +344,29 @@ function mensagemRecusaFoto(motivo: MotivoRecusa): string {
   }
 }
 
+/** A legenda conta como aceite explícito da licença só quando é "FOTO" (com ou sem acento/variações). */
+function legendaEhAceite(caption: string): boolean {
+  return /\bfotos?\b/.test((caption ?? "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase());
+}
+
+const DECLARACAO_CURTA =
+  "Declaro que a foto é minha ou tenho autorização, e que ela não mostra rosto nem endereço de cliente.";
+
 /**
- * Foto enviada pelo WhatsApp por quem já publicou o perfil. Baixa a imagem pela Graph API, processa
- * e grava como PENDENTE; avisa o operador para moderar. Ao enviar, o pedreiro declara a licença
- * (foto própria/autorizada, sem rostos nem endereço de cliente), registrada em licencaAceitaEm.
+ * Foto enviada pelo WhatsApp por quem já publicou o perfil. Baixa a imagem pela Graph API e processa.
+ * Com a legenda FOTO, o envio já vale como aceite da licença e a foto entra em conferência (PENDENTE);
+ * SEM legenda, fica guardada como AGUARDANDO_ACEITE e só vai à moderação quando o pedreiro responder
+ * SIM à declaração curta (expira em 24 h). Idempotente pelo id da mensagem da Meta.
  *
- * Não trava o webhook: qualquer imagem de quem não é profissional confirmado é ignorada com uma
- * orientação curta. Com o perfil público ou o portfólio desligados, devolve false sem baixar nada.
+ * Não trava o webhook: imagem de quem não é profissional confirmado/publicado é ignorada com orientação
+ * curta. Com o perfil público ou o portfólio desligados, devolve false sem baixar nada.
  */
 export async function tratarFotoRecebida(
   de: string,
   media: MidiaImagem,
   responder: (para: string, texto: string) => Promise<void>,
+  caption = "",
+  mensagemId?: string,
 ): Promise<boolean> {
   if (!perfilPublicoHabilitado() || !portfolioHabilitado()) return false;
   const nacional = de.slice(2);
@@ -366,12 +398,23 @@ export async function tratarFotoRecebida(
           ? mensagemRecusaFoto("formato_invalido")
           : "Não consegui baixar essa imagem. Tente enviar de novo.";
     }
-    const r = await adicionarFotoPendente(p.id, midia.bytes, "whatsapp");
+    const aceiteExplicito = legendaEhAceite(caption);
+    const r = await registrarFoto(p.id, midia.bytes, { origem: "whatsapp", mensagemId, exigeAceite: !aceiteExplicito });
     if (!r.ok) return mensagemRecusaFoto(r.motivo);
-    await notificarOperadorFotoNova(r.codigo);
+    if (r.status === "AGUARDANDO_ACEITE") {
+      return [
+        "Recebi sua imagem. 📸 Antes de publicá-la, preciso da sua autorização.",
+        "",
+        DECLARACAO_CURTA,
+        "",
+        "Se for isso mesmo, responda SIM para enviar à conferência. (vale por 24 horas)",
+        "Da próxima vez, pode mandar a imagem com a legenda FOTO que já entra direto.",
+      ].join("\n");
+    }
     return [
       `Recebemos sua foto (código ${r.codigo}). 📸`,
-      "Ela passa por uma conferência rápida antes de aparecer no seu perfil, então pode levar um tempo (não é automático).",
+      `Ao enviar com a legenda FOTO você declarou: ${DECLARACAO_CURTA}`,
+      "Ela passa por uma conferência rápida antes de aparecer no seu perfil (não é automático).",
       "Para acompanhar, envie FOTOS. Para remover esta, envie REMOVER FOTO " + r.codigo + ".",
     ].join("\n");
   })();
