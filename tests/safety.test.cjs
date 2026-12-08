@@ -1882,3 +1882,43 @@ test('medição de tráfego: desligada = 204 e nada gravado; ligada grava só ca
     assert.equal(JSON.stringify(uso).includes('11999999999'), false);
   } finally { delete process.env.MEDICAO_ORIGEM_ENABLED; await prisma.eventoTrafego.deleteMany(); }
 });
+
+/* ---------- Perfil público do pedreiro (desligado por padrão) ---------- */
+test('perfil público: migration aditiva, flag desligada não muda o webhook, ligada publica só com PUBLICAR PERFIL', async () => {
+  const { buscarPerfilPublico } = require('../src/lib/perfil-publico/dados.ts');
+  const colunas = await prisma.$queryRaw`SELECT column_name, column_default, is_nullable FROM information_schema.columns WHERE table_name = 'Professional' AND column_name LIKE 'perfil%' ORDER BY column_name`;
+  assert.deepEqual(colunas.map(c => c.column_name), ['perfilBio', 'perfilPublicoOptIn', 'perfilPublicoOptInEm', 'perfilServicos', 'perfilWhatsappPublico']);
+  assert.match(colunas.find(c => c.column_name === 'perfilPublicoOptIn').column_default, /false/);
+  assert.match(colunas.find(c => c.column_name === 'perfilWhatsappPublico').column_default, /false/);
+
+  const prof = () => prisma.professional.findUnique({ where: { id: billingOptions.professionalId } });
+  // Desligada: PUBLICAR PERFIL segue o fluxo de sempre (profissional "contatado" sem ativação comercial: nada muda).
+  delete process.env.PERFIL_PUBLICO_ENABLED;
+  await meta.POST(request(payload('wamid.perfil-off', 'PUBLICAR PERFIL')));
+  let p = await prof();
+  assert.equal(p.perfilPublicoOptIn, false);
+  assert.equal(p.slug, null);
+
+  process.env.PERFIL_PUBLICO_ENABLED = 'true';
+  try {
+    await meta.POST(request(payload('wamid.perfil-on', 'PUBLICAR PERFIL')));
+    p = await prof();
+    assert.equal(p.perfilPublicoOptIn, true);
+    assert.match(p.slug, /^teste-[a-z2-9]{5}$/);
+    const publico = await buscarPerfilPublico(p.slug);
+    assert.equal(publico.nome, 'Teste');
+    assert.equal(publico.whatsappUrl, null);
+    assert.equal(JSON.stringify(publico).includes(billingOptions.cpf), false);
+
+    await meta.POST(request(payload('wamid.perfil-bio', 'BIO: Pedreiro com 10 anos de experiência em reboco')));
+    await meta.POST(request(payload('wamid.perfil-serv', 'SERVICOS: reboco, muro')));
+    p = await prof();
+    assert.equal(p.perfilBio, 'Pedreiro com 10 anos de experiência em reboco');
+    assert.deepEqual(p.perfilServicos, ['reboco', 'muro']);
+    // Comandos de sempre continuam valendo com a flag ligada.
+    assert.equal(p.status, 'contatado');
+
+    await meta.POST(request(payload('wamid.perfil-desp', 'DESPUBLICAR PERFIL')));
+    assert.equal(await buscarPerfilPublico(p.slug), null);
+  } finally { delete process.env.PERFIL_PUBLICO_ENABLED; }
+});

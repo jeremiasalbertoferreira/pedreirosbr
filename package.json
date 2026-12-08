@@ -10,7 +10,8 @@
     "test:safety": "node --test tests/safety.test.cjs",
     "test:seo": "node --test tests/seo.test.cjs",
     "test:quantidades": "node --test tests/quantidades.test.cjs",
-    "test:monetizacao": "node --test tests/monetizacao.test.cjs"
+    "test:monetizacao": "node --test tests/monetizacao.test.cjs",
+    "test:perfil": "node --test tests/perfil-publico.test.cjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
