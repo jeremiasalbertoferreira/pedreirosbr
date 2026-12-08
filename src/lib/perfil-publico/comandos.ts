@@ -11,6 +11,7 @@ import { criarLinkEdicao } from "./sessao";
 import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDoPerfil, removerFoto, MAX_FOTOS_PUBLICADAS, type MotivoRecusaExtra } from "./fotos";
 import { baixarMidiaWhatsApp } from "../whatsapp";
 import type { MidiaImagem } from "../whatsapp-payload";
+import { registrarEventoNegocio } from "../metricas/eventos";
 
 export const BIO_MAX = 600;
 export const BIO_MIN = 20;
@@ -200,10 +201,12 @@ export async function tratarComandoPerfil(
           }
         }
         if (!slug) return "Não conseguimos criar o endereço do seu perfil agora. Tente de novo em alguns minutos.";
-        await prisma.professional.updateMany({
+        const publicou = await prisma.professional.updateMany({
           where: { id: p.id, perfilPublicoOptIn: false },
           data: { perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date() },
         });
+        // Funil (fase 7): perfil publicado (só na transição de oculto → no ar, não em re-publicação).
+        if (publicou.count) await registrarEventoNegocio({ tipo: "perfil_publicado", territorySlug: p.territorySlug, professionalId: p.id });
         const link = urlPerfil(slug);
         const compartilhar = `https://wa.me/?text=${encodeURIComponent(`Meu perfil de pedreiro no PedreirosBR: ${link}`)}`;
         return [

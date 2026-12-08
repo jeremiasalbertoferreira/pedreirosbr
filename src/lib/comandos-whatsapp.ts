@@ -66,3 +66,9 @@ export function ehComandoConfirmarAssinatura(texto: string): boolean {
 export function ehComandoMeusPedidos(texto: string): boolean {
   return MEUS_PEDIDOS.has(normalizarComando(texto));
 }
+
+const PAINEL = new Set(["painel", "painel operador", "abrir painel"]);
+/** PAINEL (fase 7): o operador dono pede o link de acesso ao painel. Frase inteira. */
+export function ehComandoPainel(texto: string): boolean {
+  return PAINEL.has(normalizarComando(texto));
+}

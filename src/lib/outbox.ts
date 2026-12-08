@@ -10,6 +10,8 @@ import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
 import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
 import { elegivelParaEntrega, revisarEntregaPaga } from "./modelo-novo";
 import { podeRepassar } from "./repasse";
+import { registrarEventoNegocio } from "./metricas/eventos";
+import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -57,6 +59,12 @@ export async function processarOutbox() {
     const claimed = await prisma.outboundMessage.updateMany({ where: { key: job.key, state: "PENDING" }, data: { state: "SENDING", attempts: { increment: 1 } } });
     if (!claimed.count) continue;
     const payload = job.payload as Record<string, string>;
+    // Disjuntor de qualidade do WhatsApp (fase 7): convite é mensagem NÃO transacional. Com RED/flag,
+    // segura o envio (tenta de novo em 1 h) sem marcar REVIEW. Ofertas/entrega/cobrança não passam aqui.
+    if (job.kind === "INVITE" && mensagensNaoTransacionaisSuspensas()) {
+      await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 3600000) } });
+      continue;
+    }
     // Trava da oferta antiga: convite de vaga por cidade pendente não é enviado com a flag desligada.
     if (job.kind === "INVITE" && !ofertaVagaCidadeHabilitada()) {
       await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
@@ -259,7 +267,9 @@ export async function processarOutbox() {
     // Envio aceito pela Meta (id presente): grátis/assinatura CONFIRMA a entrega (ENVIANDO → ENTREGUE).
     // Só agora a cota é consumida. PAGO já estava ENTREGUE desde o pagamento.
     if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && result.ok && result.messageId) {
-      await prisma.leadDelivery.updateMany({ where: { id: payload.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
+      const conf = await prisma.leadDelivery.updateMany({ where: { id: payload.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
+      // Funil (fase 7): contato entregue (grátis/assinatura). PAGO já registrou ao confirmar o pagamento.
+      if (conf.count) await registrarEventoNegocio({ tipo: "contato_entregue", leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId });
     }
     await prisma.outboundMessage.update({ where: { key: job.key }, data: {
       state: result.ok && result.messageId ? "SENT" : "REVIEW", messageId: result.messageId,
@@ -286,8 +296,9 @@ async function reconciliarEntrega(messageId: string) {
         // devolve o pedido à fila; PAGO fica em REVIEW (o pagador precisa ser atendido).
         const entrega = await tx.leadDelivery.findUnique({ where: { id: p.leadDeliveryId } });
         if (delivered) {
-          await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
+          const conf = await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
           await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: true, deliveryState: "DELIVERED" } });
+          if (conf.count) await registrarEventoNegocio({ tipo: "contato_entregue", leadId: p.leadId, professionalId: entrega?.professionalId ?? null, deliveryId: p.leadDeliveryId });
         } else if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
           await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } });
           await tx.lead.updateMany({ where: { id: p.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } });

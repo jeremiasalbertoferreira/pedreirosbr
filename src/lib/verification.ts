@@ -6,6 +6,7 @@ import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "./propost
 import { getOficioAtivo } from "../oficios";
 import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, recontarLeadsTerritorio } from "./pedidos";
 import { distribuirLeadModeloNovo } from "./modelo-novo";
+import { registrarEventoNegocio, type EntradaEvento } from "./metricas/eventos";
 
 /**
  * A autorização de repasse viaja na própria mensagem que a pessoa envia.
@@ -33,6 +34,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
   // A Meta pode entregar o remetente sem o nono dígito; o cadastro guarda a forma canônica.
   const whatsapp = canonicoWhatsApp(sender.slice(2));
   let distribuirDepois: string | null = null;
+  // Eventos do funil (fase 7): coletados dentro da transação e gravados DEPOIS do commit — nunca
+  // seguram nem derrubam a transação do negócio.
+  const eventos: EntradaEvento[] = [];
   await prisma.$transaction(async tx => {
     const request = tokenHash ? await tx.verificationRequest.findUnique({ where: { tokenHash } }) : null;
     // A repeated, already completed confirmation must not produce another reply.
@@ -68,6 +72,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         response = "Seu telefone foi confirmado, mas sua cidade tem uma assinatura ou reserva vinculada. A mudança de cidade precisa de atendimento; seu cadastro atual foi preservado.";
       } else {
         const optIn = querReceber ? { recebePedidos: true, recebePedidosEm: new Date(), recebePedidosVersao: versaoAceita, recebePedidosOrigem: "cadastro" } : {};
+        // Funil: cadastro novo (não existia antes) e verificação do telefone do profissional.
+        if (!existing) eventos.push({ tipo: "profissional_cadastrado", territorySlug: data.territorySlug });
+        eventos.push({ tipo: "profissional_verificado", territorySlug: data.territorySlug });
         await tx.professional.upsert({ where: { whatsapp }, create: {
           nome: data.nome, whatsapp, territorySlug: data.territorySlug, origem: "para-pedreiros",
           verifiedAt: new Date(), consentAt: new Date(), consentVersion: versaoAceita,
@@ -91,6 +98,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         verifiedAt: new Date(), deliveryState: autorizado ? "WAITING_PROFESSIONAL" : "NOT_REQUESTED",
         ...(lead.consentAt && !autorizado ? { consentAt: null, descricao: null } : {}),
       } });
+      // Funil: telefone confirmado (todo pedido) e, quando o dono autorizou o repasse, pedido consentido.
+      eventos.push({ tipo: "pedido_verificado", territorySlug: lead.territorySlug, leadId: lead.id, dados: { servico: lead.servico } });
+      if (autorizado) eventos.push({ tipo: "pedido_consentido", territorySlug: lead.territorySlug, leadId: lead.id, dados: { servico: lead.servico } });
       // O cliente recebe a situação real da cidade, não uma promessa em aberto.
       const situacao = !autorizado
         ? "Seu telefone não será compartilhado com profissionais."
@@ -123,6 +133,8 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
     }
     await tx.outboundMessage.create({ data: { key: `verification:${tokenHash}`, recipient: sender, kind: "TEXT", payload: { text: response.slice(0, 3900) } } });
   });
+  // Funil (fase 7): grava os eventos coletados DEPOIS do commit. Nunca quebra o fluxo.
+  for (const ev of eventos) await registrarEventoNegocio(ev);
   // Distribui o pedido recém-autorizado (modelo novo). Idempotente: os índices de LeadDelivery
   // impedem entrega dupla; o worker reprocessa caso esta chamada falhe.
   if (distribuirDepois) await distribuirLeadModeloNovo(distribuirDepois).catch(() => {});

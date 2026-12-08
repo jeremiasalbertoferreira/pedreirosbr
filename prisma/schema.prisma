@@ -126,12 +126,22 @@ model LeadDelivery {
   // Quando a oferta (sem telefone) foi efetivamente enviada / a cobrança emitida: base do prazo de 24 h.
   ofertaEnviadaEm DateTime?
   entregueEm     DateTime?
+  // D+14 "fechou?" (fase 7): UMA pergunta por entrega ENTREGUE, nunca repetida. Sem PII.
+  //   fechamentoEstado: null (nunca perguntado) | PENDENTE (devido, sem janela nem modelo: não enviado)
+  //                     | PERGUNTADO (pergunta enviada) | RESPONDIDO (profissional respondeu).
+  //   fechamentoResposta: FECHOU | NAO_FECHOU | AINDA_NAO. fechamentoValorCentavos: só em FECHOU.
+  fechamentoEstado        String?
+  fechamentoPerguntadoEm  DateTime?
+  fechamentoRespondidoEm  DateTime?
+  fechamentoResposta      String?
+  fechamentoValorCentavos Int?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
   @@unique([leadId, professionalId])
   @@index([professionalId, tipo, estado])
   @@index([estado, updatedAt])
+  @@index([estado, entregueEm])
 }
 
 /// Profissional — base de oferta (fase 2). Nasce vazia, preenche pelos loops 5.1/5.2/5.3.
@@ -360,4 +370,37 @@ model ContatoWhatsapp {
   whatsapp String @id
   ultimaEntradaEm DateTime
   updatedAt DateTime @updatedAt
+}
+
+/// Evento do funil de negócio (fase 7 — medição de verdade). Diferente do TerritoryEvent (organismo/SEO)
+/// e do EventoTrafego (origem do visitante): aqui mora o funil operacional do pedido e do profissional,
+/// para o painel do operador e os alertas. REGRA DE OURO: NUNCA guarda telefone, nome, CPF ou qualquer PII.
+/// `dados` só aceita chaves conhecidas, numéricas/booleanas ou textos curtos de catálogo (ex.: slug de
+/// serviço, tipo da oferta). Registrado no servidor, sem depender de cookie (é o próprio pedido/profissional),
+/// exceto calculo_concluido e cta_pedido_clique, que vêm do navegador só com aceite de cookies.
+model Evento {
+  id             String   @id @default(cuid())
+  tipo           String
+  territorySlug  String?
+  oficio         String   @default("pedreiro")
+  leadId         String?
+  professionalId String?
+  deliveryId     String?
+  valorCentavos  Int?
+  dados          Json?
+  createdAt      DateTime @default(now())
+
+  @@index([tipo, createdAt])
+  @@index([territorySlug, createdAt])
+}
+
+/// Sessão curta do painel do operador (/admin/painel, fase 7). Mesmo padrão do PerfilEditSession: só o
+/// hash do cookie é guardado. O link de uso único (VerificationRequest kind PAINEL) é trocado por esta
+/// sessão httpOnly ao abrir. Sem token novo em env: o acesso nasce de quem manda PAINEL do OWNER_ALERT_WHATSAPP.
+model PainelSession {
+  tokenHash String   @id
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
 }

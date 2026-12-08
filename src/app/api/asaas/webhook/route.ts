@@ -6,6 +6,7 @@ import { processarUmaVez } from "../../../../lib/webhook-receipt";
 import { entregarPagamentoConfirmado, registrarPagamentoParaConciliacao } from "../../../../lib/modelo-novo";
 import { registrarNotaFiscal } from "../../../../lib/nfse";
 import { assinaturaValorCentavos } from "../../../../lib/proposta";
+import { registrarEventoNegocio, type EntradaEvento } from "../../../../lib/metricas/eventos";
 
 export const runtime = "nodejs";
 const supported = new Set(["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED", "PAYMENT_OVERDUE", "PAYMENT_DELETED", "PAYMENT_REFUNDED", "SUBSCRIPTION_DELETED"]);
@@ -49,6 +50,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
   const eventObjectId = object.id;
+  // Funil (fase 7): coletado dentro da transação, gravado DEPOIS do commit (nunca segura a transação).
+  const eventosFunil: EntradaEvento[] = [];
   try {
     await prisma.$transaction(async (tx) => {
       const claimed = await tx.webhookReceipt.createMany({
@@ -125,6 +128,9 @@ export async function POST(req: NextRequest) {
         territorySlug: billing.territorySlug, tipo: "profissional",
         meta: { acao: cancelled ? "assinatura_cancelada" : paid ? "virou_assinante" : overdue ? "mensalidade_atrasada" : "pagamento_estornado", eventId: body.id, subscriptionId },
       } });
+      // Funil de negócio (fase 7): assinatura cancelada e mensalidade confirmada. Sem PII.
+      if (cancelled) eventosFunil.push({ tipo: "assinatura_cancelada", territorySlug: billing.territorySlug, professionalId: billing.professionalId });
+      if (paid) eventosFunil.push({ tipo: "pagamento_confirmado", territorySlug: billing.territorySlug, professionalId: billing.professionalId, valorCentavos: billing.valorCentavos ?? assinaturaValorCentavos(), dados: { oferta: "assinatura" } });
       if (cancelled || (paid && professional.status !== "assinante")) {
         const city = getCidade(billing.territorySlug);
         const label = city ? `${city.nome}/${city.uf}` : billing.territorySlug;
@@ -148,6 +154,7 @@ export async function POST(req: NextRequest) {
     console.error("[webhook/asaas] processamento pendente; revisar vinculo ou banco");
     return NextResponse.json({ ok: false }, { status: 503 });
   }
+  for (const ev of eventosFunil) await registrarEventoNegocio(ev);
   return NextResponse.json({ ok: true });
 }
 

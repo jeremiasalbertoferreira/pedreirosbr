@@ -13,13 +13,17 @@ interface Props {
   resumo: string;
   /** medidas e opções do cálculo, para o servidor refazer a conta */
   valores: ValoresCalc;
+  /** origem do lead enviada ao servidor. "calculadora_cta" quando veio do botão de pedir orçamento (fase 7). */
+  origem?: "calculadora" | "calculadora_cta";
+  /** pré-marca a autorização de contato (só quando a cidade é conhecida). Usado pelo CTA da calculadora. */
+  preMarcarAutorizacao?: boolean;
 }
 
 /**
  * Captura do lead: 1 campo (WhatsApp) + opcional "quero orçamentos reais".
  * Sem cadastro, sem senha — a conversão mora no WhatsApp.
  */
-export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cidadesDaUF = [], resumo: resumoDoCalculo, valores }: Props) {
+export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cidadesDaUF = [], resumo: resumoDoCalculo, valores, origem = "calculadora", preMarcarAutorizacao = false }: Props) {
   // Quem calculou sem cidade pode informá-la aqui: sem ela o pedido não tem a quem ser encaminhado.
   const semCidade = territorioDoCalculo.slug.startsWith("uf-");
   const [cidadeAqui, setCidadeAqui] = useState("");
@@ -27,7 +31,9 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
   const territorio = semCidade && escolhida ? { slug: escolhida.slug, nome: escolhida.nome, uf: territorioDoCalculo.uf } : territorioDoCalculo;
   const resumo = semCidade && escolhida ? resumoDoCalculo.replace(territorioDoCalculo.nome, escolhida.nome) : resumoDoCalculo;
   const [zap, setZap] = useState("");
-  const [querOrcamentos, setQuerOrcamentos] = useState(false);
+  // CTA da calculadora (fase 7): quando a cidade já é conhecida, a autorização já vem marcada — o cliente
+  // só confirma o WhatsApp. Sem cidade, a caixa continua desmarcada e bloqueada até escolher a cidade.
+  const [querOrcamentos, setQuerOrcamentos] = useState(preMarcarAutorizacao && !semCidade);
   const [enviado, setEnviado] = useState(false);
   const [verificationUrl, setVerificationUrl] = useState("");
   const [enviando, setEnviando] = useState(false);
@@ -49,6 +55,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
           whatsapp: digitos,
           valores,
           quoteConsent: querOrcamentos,
+          origem,
           consentVersion: "2026-12-09",
         }),
       });

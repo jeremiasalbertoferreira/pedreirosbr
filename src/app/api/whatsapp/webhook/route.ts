@@ -5,7 +5,9 @@ import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada,
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
-import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos } from "../../../../lib/comandos-whatsapp";
+import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos, ehComandoPainel } from "../../../../lib/comandos-whatsapp";
+import { criarLinkPainel, ehOperadorDono } from "../../../../lib/metricas/painel-sessao";
+import { interpretarRespostaFechamento, registrarRespostaFechamento } from "../../../../lib/metricas/fechamento";
 import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "../../../../lib/proposta";
 import { carregarDisjuntor } from "../../../../lib/disjuntor";
 import { aceitarOfertaPaga, recusarOfertaPaga, assinarModeloNovo, confirmarAssinaturaModeloNovo, resumoMeusPedidos, tratarCpfModeloNovo } from "../../../../lib/modelo-novo";
@@ -237,6 +239,14 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
   // profissional confirmado simplesmente não gera ação (tratarFotoRecebida devolve false).
   if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId); return; }
+  // PAINEL (fase 7): só o operador dono (OWNER_ALERT_WHATSAPP) recebe o link de acesso ao painel. Ele
+  // acabou de escrever, então a janela de 24 h está aberta e o link vai em texto livre. Outro número que
+  // manda PAINEL NÃO recebe link (cai no fluxo normal abaixo).
+  if (ehComandoPainel(texto) && ehOperadorDono(de)) {
+    const link = await criarLinkPainel(de);
+    await enviarMensagemTexto(de, `Painel do PedreirosBR — seu acesso (válido por 30 minutos, uso único): ${link}`);
+    return;
+  }
   const normalizado = texto.trim().toLowerCase();
   const comandoCancelamento = ehComandoCancelamento(texto);
   const comandoConfirmarAssinatura = ehComandoConfirmarAssinatura(texto);
@@ -263,6 +273,14 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // Comandos do perfil público (PERFIL, PUBLICAR PERFIL, BIO:, SERVICOS:...). Só com PERFIL_PUBLICO_ENABLED=true;
   // desligado, devolve false sem ler nem alterar nada e o fluxo abaixo segue igual.
   if (await tratarComandoPerfil(de, texto, enviarMensagemTexto)) return;
+
+  // Resposta D+14 "fechou?" (fase 7): FECHOU 1500 / NAO FECHOU / AINDA NAO. Só intercepta quando há uma
+  // pergunta ABERTA para este profissional (registrarRespostaFechamento devolve null caso contrário).
+  const respFechamento = interpretarRespostaFechamento(texto);
+  if (respFechamento) {
+    const respFech = await registrarRespostaFechamento(profissional, respFechamento);
+    if (respFech) { await enviarMensagemTexto(de, respFech); return; }
+  }
 
   // Opt-in do modelo novo: ligar/desligar o recebimento de contatos de clientes (qualquer status cadastrado).
   if (ehComandoReceberPedidos(texto)) { await ligarRecebePedidos(de, profissional, cidadeLabel, primeiroNome); return; }

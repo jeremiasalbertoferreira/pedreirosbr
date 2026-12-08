@@ -6,6 +6,10 @@ import { getOficioAtivo } from "../../../oficios";
 import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, consentVersionsClienteAceitas } from "../../../lib/public-request";
 import { criarVerificacao } from "../../../lib/verification";
 import { calcularServico, materiaisDoResultado, resumoDoResultado, valoresDoPedido } from "../../../lib/calc/servico";
+import { registrarEventoNegocio } from "../../../lib/metricas/eventos";
+
+/** Origens aceitas da calculadora. "calculadora_cta" = veio do botão "Pedir orçamento…" (fase 7). */
+const ORIGENS_LEAD = new Set(["calculadora", "calculadora_cta"]);
 
 export async function POST(req: NextRequest) {
   try {
@@ -31,13 +35,17 @@ export async function POST(req: NextRequest) {
     const summary = resultado ? resumoDoResultado(service, local, resultado) : `${service.nome} em ${local}`;
     const materials = resultado ? materiaisDoResultado(resultado) : "";
     const autoriza = body.quoteConsent === true;
+    const origem = ORIGENS_LEAD.has(body.origem) ? body.origem : "calculadora";
     const lead = await prisma.lead.create({ data: {
-      servico: service.slug, territorySlug: city?.slug ?? `uf-${uf.uf.toLowerCase()}`, whatsapp, origem: "calculadora",
+      servico: service.slug, territorySlug: city?.slug ?? `uf-${uf.uf.toLowerCase()}`, whatsapp, origem,
       descricao: autoriza ? summary : null,
       // Guarda a versão aceita pelo cliente (v2 nova ou legada no período de transição), nunca uma fixa.
       consentAt: autoriza ? new Date() : null, consentVersion: body.consentVersion,
       resultado: { summary, materials },
     } });
+    // Funil (fase 7): pedido criado. Sem PII — só serviço, origem e se já tem cidade. Nunca bloqueia o fluxo.
+    await registrarEventoNegocio({ tipo: "pedido_criado", territorySlug: lead.territorySlug, leadId: lead.id,
+      dados: { servico: service.slug, origem, comCidade: !!city } });
     const verificationUrl = await criarVerificacao("LEAD", whatsapp,
       { leadId: lead.id, summary, materials, city: local, uf: uf.uf }, { autorizaContato: autoriza });
     return NextResponse.json({ ok: true, verificationUrl, whatsappEnviado: false });

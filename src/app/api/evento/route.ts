@@ -4,6 +4,8 @@ import { getCidade } from "../../../lib/data/cidades";
 import { UFS } from "../../../lib/data/ufs";
 import { getOficioAtivo } from "../../../oficios";
 import { corpoPublico, limitar, limitarPorIp } from "../../../lib/public-request";
+import { ehTipoEventoNavegador, registrarEventoNegocio } from "../../../lib/metricas/eventos";
+import { QUANTIDADES } from "../../../lib/quantidades";
 
 const TIPOS: TipoEvento[] = ["calculo", "busca", "orcamento_pdf"];
 const META_NUMEROS = ["areaEfetiva", "totalMax", "totalEstimado"];
@@ -25,6 +27,17 @@ export async function POST(req: NextRequest) {
   try {
     const body = await corpoPublico(req);
     const { territorySlug, uf, tipo, servico, meta } = body ?? {};
+    // Eventos de funil do navegador (fase 7): calculo_concluido e cta_pedido_clique. Só com aceite de
+    // cookies (o navegador só envia com medição ligada); sem PII — só o slug da calculadora e a cidade.
+    // Reaproveita esta rota (padrão atual) e grava na tabela Evento, não no organismo/TerritoryEvent.
+    if (ehTipoEventoNavegador(tipo)) {
+      if (!await limitarPorIp(req, "evento-funil", 240)) return NextResponse.json({ ok: false }, { status: 429 });
+      const slugs = new Set([...getOficioAtivo().servicos, ...QUANTIDADES].map(s => s.slug));
+      const calc = typeof body.calculadora === "string" && slugs.has(body.calculadora) ? body.calculadora : undefined;
+      const slug = typeof territorySlug === "string" && /^[a-z0-9\-/]{1,120}$/.test(territorySlug) ? territorySlug : null;
+      await registrarEventoNegocio({ tipo, territorySlug: slug, dados: calc ? { calculadora: calc } : undefined });
+      return NextResponse.json({ ok: true });
+    }
     if (!territorySlug || !uf || !TIPOS.includes(tipo)) {
       return NextResponse.json({ ok: false, error: "payload inválido" }, { status: 400 });
     }

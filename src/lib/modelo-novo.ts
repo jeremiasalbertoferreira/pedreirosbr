@@ -23,6 +23,7 @@ import {
   prepararAssinaturaPedreiro, emitirAssinaturaPedreiro,
 } from "./asaas";
 import { cpfCnpjValido } from "./documento";
+import { registrarEventoNegocio } from "./metricas/eventos";
 
 /** Teto de pedidos ENTREGUES a um profissional em 24 h. O excedente espera, dentro do prazo. */
 function tetoDiario(): number {
@@ -193,7 +194,14 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     if (!assinante && reservados >= limite && confirmados < limite) continue; // aguarda confirmação do grátis
     if (!assinante && reservados >= limite && !billing) continue; // grátis esgotados e cobrança desligada: não recebe
     const committed = await comprometerEntrega(lead, p);
-    if (committed) return { distribuido: true, motivo: "entregue", tipo: committed, professionalId: p.id };
+    if (committed) {
+      // Funil (fase 7): a oferta/entrega foi enviada a UM profissional. "paga" = sem telefone (OFERTA);
+      // "gratis"/"assinatura" = telefone a caminho. Sem PII.
+      const oferta = committed === "PAGO" ? "paga" : committed === "ASSINATURA" ? "assinatura" : "gratis";
+      await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: lead.territorySlug, leadId: lead.id,
+        professionalId: p.id, dados: { oferta, servico: lead.servico } });
+      return { distribuido: true, motivo: "entregue", tipo: committed, professionalId: p.id };
+    }
     // Este candidato não pôde receber agora (corrida/índice): deixa para a próxima rodada do worker.
     return { distribuido: false, motivo: "ja_comprometido" };
   }
@@ -303,6 +311,10 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   if (msgTimestamp && oferta.ofertaEnviadaEm && msgTimestamp * 1000 < oferta.ofertaEnviadaEm.getTime()) return null;
   const primeiroNome = professional.nome.split(" ")[0];
   const cidade = labelCidade(oferta.lead.territorySlug);
+  // Funil: só o PRIMEIRO aceite conta (estado OFERECIDO). QUERO ESTE repetido não infla oferta_aceita;
+  // e cobranca_emitida só conta cobrança NOVA (sem Pix anterior).
+  const primeiroAceite = oferta.estado === "OFERECIDO";
+  const semCobrancaAntes = !oferta.paymentId;
   // Preço que será cobrado = o PERSISTIDO na oferta (o que ele viu), nunca o do ambiente agora.
   const precoOferta = reaisDeCentavos(oferta.valorCentavos ?? precoPorClienteCentavos());
   // Elegibilidade (B5): pedido pode ter vencido/perdido consentimento, ou o profissional pode ter sido
@@ -318,6 +330,10 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   if (!cobrancaAutomaticaHabilitada()) {
     return `${primeiroNome}, a cobrança por cliente ainda não está disponível por aqui. Nada foi cobrado.`;
   }
+  // Funil (fase 7): o profissional ACEITOU a oferta paga (QUERO ESTE) de um pedido vivo. A cobrança em si
+  // é o evento cobranca_emitida, registrado quando o Pix é criado.
+  if (primeiroAceite) await registrarEventoNegocio({ tipo: "oferta_aceita", territorySlug: oferta.lead.territorySlug, leadId: oferta.leadId,
+    professionalId: professional.id, deliveryId: oferta.id, valorCentavos: oferta.valorCentavos ?? precoPorClienteCentavos() });
   if (!professional.cpf) {
     await prisma.leadDelivery.updateMany({
       where: { id: oferta.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] }, paymentId: null },
@@ -327,6 +343,8 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   }
   const cobranca = await gerarCobrancaCliente(oferta.id);
   if (cobranca.ok && cobranca.link) {
+    if (semCobrancaAntes) await registrarEventoNegocio({ tipo: "cobranca_emitida", territorySlug: oferta.lead.territorySlug, leadId: oferta.leadId,
+      professionalId: professional.id, deliveryId: oferta.id, valorCentavos: oferta.valorCentavos ?? precoPorClienteCentavos() });
     return `Fechado, ${primeiroNome}! Para receber o telefone deste cliente de ${cidade} (${precoOferta}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato por aqui. A cobrança vale por 24 h; sem pagamento, ela é cancelada e o pedido segue para outro profissional. Para dispensar agora, responda NAO QUERO. 🧱`;
   }
   if (cobranca.motivo === "ainda_tem_gratis") {
@@ -359,6 +377,8 @@ export async function recusarOfertaPaga(professional: Professional): Promise<str
   if (!liberou) {
     return `${primeiroNome}, este cliente de ${cidade} já foi encaminhado e não pode mais ser dispensado. Se precisar, fale em contato@jeafex.com.br.`;
   }
+  await registrarEventoNegocio({ tipo: "oferta_recusada", territorySlug: oferta.lead.territorySlug, leadId: oferta.leadId,
+    professionalId: professional.id, deliveryId: oferta.id });
   return `Sem problema, ${primeiroNome}: dispensamos este cliente de ${cidade} e nada foi cobrado. Ele poderá ir a outro profissional. Você continua recebendo os próximos. Para parar de receber, envie PARAR PEDIDOS.`;
 }
 
@@ -404,6 +424,8 @@ export async function confirmarAssinaturaModeloNovo(professional: Professional):
     return `${primeiroNome}, envie ASSINAR primeiro para ver o valor e confirmar.`;
   }
   if (r.ok && r.link) {
+    await registrarEventoNegocio({ tipo: "assinatura_criada", territorySlug: professional.territorySlug,
+      professionalId: professional.id, valorCentavos: assinaturaValorCentavos() });
     return `Boa, ${primeiroNome}! Ative sua assinatura (Pix, boleto ou cartão): ${r.link}\n\nApós a confirmação do pagamento, seus pedidos passam a vir sem cobrança por cliente. Para encerrar, envie CANCELAR ASSINATURA. 🧱`;
   }
   if (r.motivo === "cpf_ausente") {
@@ -451,12 +473,16 @@ export async function tratarCpfModeloNovo(professional: Professional, soNumeros:
     }
     const cobranca = await gerarCobrancaCliente(ofertaCpf.id);
     if (cobranca.ok && cobranca.link) {
+      await registrarEventoNegocio({ tipo: "cobranca_emitida", territorySlug: ofertaCpf.lead.territorySlug, leadId: ofertaCpf.leadId,
+        professionalId: professional.id, deliveryId: ofertaCpf.id, valorCentavos: ofertaCpf.valorCentavos ?? precoPorClienteCentavos() });
       return `CPF recebido, ${primeiroNome}. Para receber o telefone deste cliente de ${cidade} (${reaisDeCentavos(ofertaCpf.valorCentavos ?? precoPorClienteCentavos())}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato. A cobrança vale por 24 h. Para dispensar, responda NAO QUERO.`;
     }
     return `Recebido, ${primeiroNome}. Sua solicitação precisa de conferência antes de continuar. Não é necessário repetir; esta mensagem não confirma cobrança nem pagamento.`;
   }
   const r = await emitirAssinaturaPedreiro({ professionalId: professional.id, cpf: soNumeros });
   if (r.ok && r.link) {
+    await registrarEventoNegocio({ tipo: "assinatura_criada", territorySlug: professional.territorySlug,
+      professionalId: professional.id, valorCentavos: assinaturaValorCentavos() });
     return `CPF recebido, ${primeiroNome}! Ative sua assinatura de ${textoAssinaturaMensal()}/mês aqui (Pix, boleto ou cartão): ${r.link}\n\nApós a confirmação do pagamento, seus pedidos passam a vir sem cobrança por cliente.`;
   }
   if (r.motivo === "cancelada_apos_emissao") {
@@ -510,6 +536,7 @@ export async function resumoMeusPedidos(professional: Professional): Promise<str
  * Idempotente: repetir o webhook não enfileira dois envios.
  */
 export async function entregarPagamentoConfirmado(leadDeliveryId: string): Promise<void> {
+  const eventoApos: import("./metricas/eventos").EntradaEvento[] = [];
   await prisma.$transaction(async tx => {
     const d = await tx.leadDelivery.findUnique({ where: { id: leadDeliveryId }, include: { lead: true, professional: true } });
     if (!d || d.tipo !== "PAGO") return;
@@ -532,7 +559,11 @@ export async function entregarPagamentoConfirmado(leadDeliveryId: string): Promi
       key: `lead:${d.id}`, recipient: d.professional.whatsapp, kind: "LEAD",
       payload: { leadDeliveryId: d.id, leadId: d.leadId, professionalId: d.professionalId, city, summary, phone: d.lead.whatsapp, nota: "Pagamento confirmado — este é o contato do cliente." },
     }] });
+    // Funil (fase 7): pagamento confirmado e contato entregue (pago). Fora da transação, sem segurá-la.
+    eventoApos.push({ tipo: "pagamento_confirmado", territorySlug: d.lead.territorySlug, leadId: d.leadId, professionalId: d.professionalId, deliveryId: d.id, valorCentavos: d.valorCentavos ?? null, dados: { oferta: "paga" } });
+    eventoApos.push({ tipo: "contato_entregue", territorySlug: d.lead.territorySlug, leadId: d.leadId, professionalId: d.professionalId, deliveryId: d.id, dados: { oferta: "paga" } });
   });
+  for (const ev of eventoApos) await registrarEventoNegocio(ev);
 }
 
 /**
@@ -599,8 +630,10 @@ export async function expirarOfertasPagas(): Promise<number> {
   let liberadas = 0;
   for (const d of velhas) {
     if (d.paymentId) { if (!(await cancelarCobrancaCliente(d.id))) continue; } // em revisão: não libera
-    await liberarOferta(d.id, d.leadId, "EXPIRADO");
-    liberadas++;
+    if (await liberarOferta(d.id, d.leadId, "EXPIRADO")) {
+      await registrarEventoNegocio({ tipo: "oferta_expirada", leadId: d.leadId, professionalId: d.professionalId, deliveryId: d.id, dados: { oferta: "paga" } });
+      liberadas++;
+    }
   }
   return liberadas;
 }
@@ -622,10 +655,11 @@ export async function expirarEntregasVencidas(): Promise<number> {
   let expiradas = 0;
   for (const d of velhos) {
     if (d.paymentId) { if (!(await cancelarCobrancaCliente(d.id))) continue; }
-    await prisma.$transaction([
+    const [, r] = await prisma.$transaction([
       prisma.leadDelivery.updateMany({ where: { id: d.id, estado: { in: ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO"] } }, data: { estado: "EXPIRADO", entregueEm: null } }),
       prisma.lead.updateMany({ where: { id: d.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "EXPIRED" } }),
     ]);
+    if (r.count) await registrarEventoNegocio({ tipo: "pedido_expirado", leadId: d.leadId, professionalId: d.professionalId, deliveryId: d.id });
     expiradas++;
   }
   return expiradas;
