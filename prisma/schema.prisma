@@ -273,7 +273,9 @@ model BillingSubscription {
   professional Professional @relation(fields: [professionalId], references: [id], onDelete: Restrict)
   territorySlug String
   environment String
-  state String @default("CREATING") // CREATING | READY | REVIEW | CANCELLED
+  state String @default("CREATING") // CREATING | AGUARDANDO_CPF | EMITINDO | READY | REVIEW | CANCELLED
+  // Valor mensal aceito no ASSINAR, preservado através da etapa de CPF (modelo novo). Nulo = usa o padrão.
+  valorCentavos Int?
   customerId String?
   subscriptionId String? @unique
   activePaymentId String?

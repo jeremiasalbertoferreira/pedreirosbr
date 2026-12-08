@@ -16,12 +16,12 @@ por cidade"** (decisão do dono — ver `prompts/visao.md`). O modelo em produç
 - Pedido de cliente só é repassado dentro de **7 dias** (`JANELA_ENTREGA_DIAS`); depois expira e o
   telefone não vai a ninguém.
 
-> **Oferta antiga (vaga por cidade), desligada.** Todo o fluxo de "vaga a R$ 97/mês, um por cidade"
-> (convite da fila `convite_territorio`, QUERO → CPF → link de assinatura de território, assento
-> `TerritorySeat`, portão de demanda) só roda com **`OFERTA_VAGA_CIDADE_ENABLED=true`** (padrão
-> `false`). Em produção a flag fica **ausente/false**: nada disso roda, ninguém é cobrado por "vaga".
-> O código é mantido apenas para honrar assinaturas já existentes (webhook e `CANCELAR ASSINATURA`
-> seguem funcionando) e os testes de regressão da oferta antiga. Ver a seção "Oferta antiga" no fim.
+> **Oferta antiga (vaga por cidade), DESATIVADA no código.** O fluxo de "vaga a R$ 97/mês, um por
+> cidade" (convite `convite_territorio`, QUERO → CPF → assinatura de território, assento `TerritorySeat`,
+> portão de demanda) foi **travado em false no código**: `ofertaVagaCidadeHabilitada()` retorna sempre
+> false e a variável **`OFERTA_VAGA_CIDADE_ENABLED` é ignorada** (não reativa por deploy). O código
+> permanece no repositório, dormente, só para honrar assinaturas já existentes (webhook e `CANCELAR
+> ASSINATURA` seguem funcionando). Ver "Oferta antiga" no fim.
 
 ## Como o fluxo novo funciona
 
@@ -106,13 +106,14 @@ trocar no Coolify exige redeploy para refletir nas páginas.**
 - Para parar o recebimento de um profissional específico: ele envia `PARAR PEDIDOS` (não cancela
   assinatura). `CANCELAR ASSINATURA` encerra a assinatura.
 
-## Oferta antiga (vaga por cidade) — desligada por padrão
+## Oferta antiga (vaga por cidade) — DESATIVADA no código
 
-Só com `OFERTA_VAGA_CIDADE_ENABLED=true`. Mantida para honrar assinaturas de território já existentes
-e os testes de regressão. Com a flag ausente: nenhum `convite_territorio` é enviado,
-`gerarCobrancaTerritorio` devolve `oferta_vaga_desabilitada`, a distribuição e a confirmação ao cliente
-usam o modelo novo, e o portão de demanda (`COBRANCA_DEMANDA_MINIMA_PEDIDOS`,
+`ofertaVagaCidadeHabilitada()` retorna **sempre false** e **`OFERTA_VAGA_CIDADE_ENABLED` é ignorada**
+(decisão do dono, 08/12/2026): a venda de vaga NÃO reativa por deploy. Nenhum `convite_territorio` é
+enviado, `gerarCobrancaTerritorio` devolve `oferta_vaga_desabilitada`, a distribuição e a confirmação ao
+cliente usam o modelo novo, e o portão de demanda (`COBRANCA_DEMANDA_MINIMA_PEDIDOS`,
 `COBRANCA_CIDADES_LIBERADAS`, `Territory.cobrancaLiberadaEm`) **não controla mais a entrega**. A tabela
-`TerritorySeat` deixa de ser usada pelo modelo novo (fica sem uso, sem migração destrutiva).
-`ASSINATURA_VALOR_CENTAVOS` e o legado `ASAAS_VALOR_ASSINATURA` devem permanecer coerentes enquanto a
-flag existir, pois a cobrança antiga ainda deriva de `valorAssinatura()`.
+`TerritorySeat` deixa de ser usada (fica sem uso, sem migração destrutiva). O código legado permanece
+no repositório, dormente, apenas para honrar assinaturas de território já existentes (webhook e
+`CANCELAR ASSINATURA` compartilhados). `ASSINATURA_VALOR_CENTAVOS` e o legado `ASAAS_VALOR_ASSINATURA`
+devem permanecer coerentes, pois a cobrança legada ainda deriva de `valorAssinatura()`.

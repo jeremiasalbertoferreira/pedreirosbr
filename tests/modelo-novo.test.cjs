@@ -105,6 +105,14 @@ function criarLead(extra = {}) {
     deliveryState: 'WAITING_PROFESSIONAL', resultado: { summary: 'Reboco de parede em teste' }, ...extra,
   } });
 }
+// Esgota a cota de grátis do profissional (pré-condição para ASSINAR, por decisão do dono).
+async function esgotarGratis(id = 'p1') {
+  const limite = Number(process.env.PEDIDOS_GRATIS_LIMITE ?? '10');
+  for (let i = 0; i < limite; i++) {
+    const l = await criarLead();
+    await prisma.leadDelivery.create({ data: { leadId: l.id, professionalId: id, tipo: 'GRATIS', estado: 'ENTREGUE', entregueEm: new Date() } });
+  }
+}
 function sig(raw) { return 'sha256=' + createHmac('sha256', 'test-app-secret').update(raw).digest('hex'); }
 function webhook(text, { id = 'wamid-' + Math.random().toString(36).slice(2), from = '5511999990001' } = {}) {
   const body = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
@@ -236,6 +244,8 @@ test('pagamento de oferta de pedido vencido não entrega e vai para revisão/est
 test('assinante recebe sem cobrança por cliente; inadimplente volta à regra por cliente', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ status: 'assinante', cpf: CPF });
+  // Assinante em dia exige registro financeiro com ciclo pago e não cancelado.
+  await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_p1', activePaymentId: 'pay_p1' } });
   const r = await distribuirLeadModeloNovo((await criarLead()).id);
   assert.equal(r.tipo, 'ASSINATURA');
   assert.equal(paymentPosts().length, 0);
@@ -333,8 +343,21 @@ test('NAO QUERO recusa a oferta e o pedido segue ao próximo apto', async () => 
   assert.equal(r.professionalId, 'p2');
 });
 
-test('ASSINAR cria assinatura mensal sem assento; pagamento torna assinante', async () => {
+test('ASSINAR com clientes grátis restantes NÃO cobra: responde com N e não emite', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '10';
   await criarProfissional({ cpf: CPF });
+  await distribuirLeadModeloNovo((await criarLead()).id); // usou 1, restam 9
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  await webhook('ASSINAR', { id: 'a1' });
+  assert.equal(subscriptionPosts().length, 0); // nada cobrado enquanto há grátis
+  assert.equal(await prisma.billingSubscription.count(), 0); // nem registro durável
+  assert.ok(textos().some(t => t.includes('9 clientes grátis')));
+});
+
+test('ASSINAR cria assinatura mensal sem assento; pagamento torna assinante', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ cpf: CPF });
+  await esgotarGratis(); // só depois dos grátis a assinatura fica disponível
   await registrarEntrada(prisma, '5511999990001', new Date());
   await webhook('ASSINAR', { id: 'a1' });
   assert.equal(subscriptionPosts().length, 1);
@@ -411,7 +434,9 @@ test('nenhum texto ao profissional contém "exclusiv" ou "vaga"', async () => {
 });
 
 test('ASSINAR sem CPF pede o documento e o CPF conclui a assinatura (uma única emissão)', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: null });
+  await esgotarGratis();
   await registrarEntrada(prisma, '5511999990001', new Date());
   await webhook('ASSINAR', { id: 'a1' });
   assert.equal(subscriptionPosts().length, 0); // ainda não emitiu: falta CPF
@@ -425,7 +450,9 @@ test('ASSINAR sem CPF pede o documento e o CPF conclui a assinatura (uma única 
 });
 
 test('dois ASSINAR concorrentes emitem uma só assinatura', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional({ cpf: CPF });
+  await esgotarGratis();
   await registrarEntrada(prisma, '5511999990001', new Date());
   await Promise.all([webhook('ASSINAR', { id: 'a1' }), webhook('ASSINAR', { id: 'a2' })]);
   assert.equal(subscriptionPosts().length, 1);

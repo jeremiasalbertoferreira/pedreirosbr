@@ -95,7 +95,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
       const situacao = !autorizado
         ? "Seu telefone não será compartilhado com profissionais."
         : await cidadeTemAssinanteAtivo(tx, lead.territorySlug)
-          ? `Você autorizou compartilhar este pedido e seu WhatsApp com o profissional do PedreirosBR em ${data.city}. Ele recebe seu contato e pode chamar você por aqui. Não há garantia de atendimento ou contratação. Para cancelar a autorização, responda SAIR.`
+          ? `Você autorizou compartilhar este pedido e seu WhatsApp com o profissional do PedreirosBR em ${data.city}. Seu pedido vai a um único profissional; se ele aceitar, ele chama você por aqui. Não há garantia de atendimento ou contratação. Para cancelar a autorização, responda SAIR.`
           : `Você autorizou compartilhar este pedido e seu WhatsApp com um profissional de ${data.city}. Ainda não há profissional disponível no PedreirosBR nessa cidade para receber seu pedido agora. Seu pedido fica disponível por ${JANELA_ENTREGA_DIAS} dias: se um profissional ficar disponível nesse prazo, seu contato vai a um único profissional; depois disso o pedido expira e seus dados não são repassados a ninguém. Para cancelar a autorização, responda SAIR.`;
       // Só pediu cópia: não é pedido válido; o contador da cidade é refeito a partir da tabela.
       if (!autorizado) await recontarLeadsTerritorio(tx, lead.territorySlug);

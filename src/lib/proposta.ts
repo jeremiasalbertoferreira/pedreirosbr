@@ -68,13 +68,15 @@ export function modeloPorClienteAtivo(env: Env = process.env): boolean {
 }
 
 /**
- * Oferta antiga de "vaga exclusiva por cidade" (R$ 97/mês, um por cidade). Padrão FECHADO.
- * Com a flag false, nenhum fluxo convida para a vaga nem cria cobrança de território (ver a
- * trava em fila.ts, no webhook do WhatsApp e em asaas.ts). Assinaturas já existentes continuam
- * honradas e o cancelamento segue funcionando.
+ * Oferta antiga de "vaga exclusiva por cidade" (R$ 97/mês, um por cidade). TRAVADA EM FALSE NO CÓDIGO
+ * (decisão do dono, 08/12/2026): a variável de ambiente `OFERTA_VAGA_CIDADE_ENABLED` é IGNORADA — a
+ * venda de vaga não reativa por deploy. O código legado (convite da fila, assento, cobrança de
+ * território) permanece no repositório porém DORMENTE: nenhuma via de produção o alcança. Assinaturas
+ * já existentes continuam honradas (webhook/cancelamento compartilhados). O parâmetro `env` é mantido
+ * só por compatibilidade de assinatura; não é lido.
  */
-export function ofertaVagaCidadeHabilitada(env: Env = process.env): boolean {
-  return (env.OFERTA_VAGA_CIDADE_ENABLED ?? "").trim().toLowerCase() === "true";
+export function ofertaVagaCidadeHabilitada(): boolean {
+  return false;
 }
 
 /** "R$ 20", "R$ 97", "R$ 1.234,50" — espaço comum, sem ",00" quando o valor é redondo. */

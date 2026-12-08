@@ -87,7 +87,8 @@ async function criarAssinanteComAssento(recebePedidos = true) {
   await criarCidade();
   await prisma.professional.create({ data: { id: 'p1', nome: 'João Silva', whatsapp: '11900000001',
     territorySlug: 'sao-paulo-sp', status: 'assinante', verifiedAt: new Date(), recebePedidos, recebePedidosEm: recebePedidos ? new Date() : null } });
-  await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: 'p1' } });
+  // Assinante em dia no modelo novo exige registro financeiro com ciclo pago e não cancelado.
+  await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_p1', activePaymentId: 'pay_p1' } });
 }
 
 // ---- proposta.ts: fonte única, parse fail-closed e helpers de texto ----
@@ -120,10 +121,13 @@ test('proposta: formatação de reais e textos', () => {
   // A descrição ao pedreiro nunca fala em vaga nem exclusividade.
   assert.doesNotMatch(proposta.descricaoPropostaPedreiro({}), /vaga|exclusiv/i);
 });
-test('proposta: flag da oferta de vaga nasce fechada', () => {
-  assert.equal(proposta.ofertaVagaCidadeHabilitada({}), false);
-  assert.equal(proposta.ofertaVagaCidadeHabilitada({ OFERTA_VAGA_CIDADE_ENABLED: 'false' }), false);
-  assert.equal(proposta.ofertaVagaCidadeHabilitada({ OFERTA_VAGA_CIDADE_ENABLED: ' TRUE ' }), true);
+test('proposta: oferta de vaga travada em false no código, ignorando o ambiente', () => {
+  assert.equal(proposta.ofertaVagaCidadeHabilitada(), false);
+  // Mesmo com a variável de ambiente ligada, NÃO reativa (decisão do dono).
+  const anterior = process.env.OFERTA_VAGA_CIDADE_ENABLED;
+  process.env.OFERTA_VAGA_CIDADE_ENABLED = 'true';
+  assert.equal(proposta.ofertaVagaCidadeHabilitada(), false);
+  if (anterior === undefined) delete process.env.OFERTA_VAGA_CIDADE_ENABLED; else process.env.OFERTA_VAGA_CIDADE_ENABLED = anterior;
 });
 
 // ---- Expiração de 7 dias (EXPIRED) ----
@@ -286,8 +290,8 @@ test('trava: convite_territorio pendente na outbox não é enviado com a flag au
   assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 0);
 });
 
-// ---- Modelo novo: assinante recebe entrega; PARAR PEDIDOS bloqueia NOVOS pedidos (assinatura intacta) ----
-test('PARAR PEDIDOS: novo pedido não é distribuído a quem pausou; assinatura preservada', async () => {
+// ---- PARAR PEDIDOS pausa a entrega de verdade: o telefone NÃO sai, nem o enfileirado; assinatura intacta ----
+test('PARAR PEDIDOS: entrega enfileirada não sai após a pausa; novo pedido não é distribuído; assinatura preservada', async () => {
   await criarAssinanteComAssento(true);
   const lead1 = await pedidoAguardando({ whatsapp: '11955550001' });
   const d1 = await distribuirLead({ leadId: lead1.id });
@@ -295,13 +299,13 @@ test('PARAR PEDIDOS: novo pedido não é distribuído a quem pausou; assinatura 
   assert.equal(d1.tipo, 'ASSINATURA');
   assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'QUEUED');
   const entrega = await prisma.leadDelivery.findFirst({ where: { leadId: lead1.id } });
-  assert.equal(entrega.estado, 'ENTREGUE');
-  assert.equal(entrega.tipo, 'ASSINATURA');
-  // Pausa: PARAR PEDIDOS → recebePedidos=false (assinatura/assento intactos). Uma entrega já
-  // comprometida ao assinante segue (o telefone sai), mas NOVOS pedidos não são distribuídos.
+  // Pausa ANTES do envio: o telefone NÃO sai; a entrega é cancelada (cota não consumida) e o pedido volta à fila.
   await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: false, recebePedidosEm: null } });
   await processarOutbox();
-  assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 1);
+  assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 0);
+  assert.equal((await prisma.leadDelivery.findUnique({ where: { id: entrega.id } })).estado, 'CANCELADO');
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'WAITING_PROFESSIONAL');
+  // Novo pedido enquanto pausado: sem profissional apto, continua aguardando.
   const lead2 = await pedidoAguardando({ whatsapp: '11955550002' });
   const d2 = await distribuirLead({ leadId: lead2.id });
   assert.equal(d2.motivo, 'sem_profissional_apto');

@@ -7,6 +7,7 @@ import { normalizarWhatsApp } from "./public-request";
 import { janelaAberta } from "./contato-whatsapp";
 import { cidadeTemAssinanteAtivo, inicioDaJanelaDeEntrega } from "./pedidos";
 import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
+import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -79,16 +80,22 @@ export async function processarOutbox() {
     // seguir válido (consentido, verificado, dentro do prazo) e a entrega marcada ENTREGUE.
     if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string") {
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
-      const ok = !!entrega && entrega.estado === "ENTREGUE" && !!entrega.professional.verifiedAt &&
+      // Elegibilidade revalidada no envio: pedido válido/no prazo, entrega ENTREGUE, telefone confere e,
+      // para grátis/assinatura, o profissional segue recebendo (recebePedidos) e na mesma cidade do pedido.
+      // PAGO (telefone após pagamento) não é barrado por PARAR PEDIDOS: ele pagou por este contato.
+      const leadOk = !!entrega && entrega.estado === "ENTREGUE" && !!entrega.professional.verifiedAt &&
         entrega.professional.whatsapp === job.recipient && !!entrega.lead.verifiedAt && !!entrega.lead.consentAt &&
         entrega.lead.createdAt >= inicioDaJanelaDeEntrega();
-      if (!ok) {
-        // Pedido venceu/perdeu consentimento antes do envio: um grátis/assinatura NÃO deve consumir a
-        // cota sem o contato chegar. Cancela a entrega (libera o pedido/cota); PAGO segue para revisão
-        // (o pagador precisa ser atendido manualmente).
+      const elegivel = !!entrega && leadOk && (entrega.tipo === "PAGO" ||
+        (entrega.professional.recebePedidos && entrega.professional.territorySlug === entrega.lead.territorySlug));
+      if (!elegivel) {
+        // Pausado (PARAR PEDIDOS), cidade mudada, pedido vencido ou consentimento revogado antes do envio:
+        // um grátis/assinatura NÃO consome a cota sem o contato chegar. Cancela a entrega e devolve o
+        // pedido à fila (vai a outro apto). PAGO segue para revisão (o pagador precisa ser atendido).
         if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
           await prisma.$transaction([
             prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: "ENTREGUE" }, data: { estado: "CANCELADO", entregueEm: null } }),
+            prisma.lead.updateMany({ where: { id: entrega.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
             prisma.outboundMessage.delete({ where: { key: job.key } }),
           ]);
           processed++;
@@ -101,9 +108,11 @@ export async function processarOutbox() {
       // Oferta paga sem telefone. Só vale enquanto o pedido está OFERECIDO e dentro do prazo.
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
       const viva = !!entrega && entrega.estado === "OFERECIDO" && !!entrega.professional.verifiedAt &&
+        entrega.professional.recebePedidos && entrega.professional.territorySlug === entrega.lead.territorySlug &&
         entrega.professional.whatsapp === job.recipient && !!entrega.lead.verifiedAt && !!entrega.lead.consentAt &&
         entrega.lead.createdAt >= inicioDaJanelaDeEntrega();
-      if (!viva) {
+      // Revalida a cobrança: se foi desligada depois de a oferta nascer, não cobra — vai a revisão.
+      if (!viva || !cobrancaLigadaOutbox()) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }
@@ -125,7 +134,7 @@ export async function processarOutbox() {
       }
       const resultadoOferta = aberta
         ? await enviarMensagemTexto(job.recipient, textoOfertaLivre(payload.city, payload.servico, payload.preco))
-        : await enviarPedidoDisponivel(job.recipient, payload.city, payload.servico, payload.preco);
+        : await enviarPedidoDisponivel(job.recipient, payload.city, payload.servico, payload.preco, textoAssinaturaMensal());
       if (resultadoOferta.ok && resultadoOferta.messageId) {
         await prisma.leadDelivery.update({ where: { id: payload.leadDeliveryId }, data: { ofertaEnviadaEm: new Date() } }).catch(() => {});
       }
@@ -209,9 +218,10 @@ export async function processarOutbox() {
           where: { leadId: lead.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] } },
           orderBy: { createdAt: "desc" }, select: { tipo: true, estado: true, ofertaEnviadaEm: true },
         });
+        const comoFoi = entrega?.tipo === "ASSINATURA" ? "assinante" : entrega?.tipo === "PAGO" ? "pago" : "grátis";
         let linha: string;
         if (!entrega) linha = "Sem profissional apto no momento; o pedido aguarda.";
-        else if (entrega.estado === "ENTREGUE") linha = `Entregue a um profissional (${entrega.tipo === "ASSINATURA" ? "assinante" : "grátis"}).`;
+        else if (entrega.estado === "ENTREGUE") linha = `Entregue a um profissional (${comoFoi}).`;
         else if (entrega.ofertaEnviadaEm) linha = "Oferta paga enviada a um profissional; aguardando QUERO ESTE/pagamento.";
         else linha = "Oferta paga a um profissional pendente de envio.";
         resumoOperador = `${payload.summary} — ${linha}`;
@@ -232,10 +242,11 @@ export async function processarOutbox() {
       processed++;
       continue;
     }
-    // Envio definitivo que falhou numa entrega grátis/assinatura: não consome a cota. Cancela a entrega
-    // e devolve o pedido à fila (vai a outro apto). PAGO (telefone após pagamento) fica em REVIEW —
-    // o pagador precisa receber, então o operador concilia em vez de reenfileirar.
-    if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && !(result.ok && result.messageId)) {
+    // Falha DEFINITIVA (HTTP 4xx) numa entrega grátis/assinatura: nada foi entregue, não consome a cota.
+    // Cancela a entrega e devolve o pedido à fila. Resposta AMBÍGUA (timeout/rede/5xx) NÃO redistribui: a
+    // Meta pode ter aceitado o envio — fica em REVIEW para o operador, sem reexpor o mesmo pedido a outro.
+    const falhaDefinitiva = !result.ok && /^http_4\d\d$/.test(result.motivo ?? "");
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && falhaDefinitiva) {
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId } });
       if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA")) {
         await prisma.$transaction([

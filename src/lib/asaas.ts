@@ -1,7 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { avaliarDemandaCidade, reservaDispensaPortao } from "./demanda";
-import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada, precoPorClienteCentavos } from "./proposta";
+import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada, precoPorClienteCentavos, pedidosGratisLimite } from "./proposta";
 import { getCidade } from "./data/cidades";
 import { inicioDaJanelaDeEntrega } from "./pedidos";
 
@@ -395,7 +395,9 @@ export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<Resu
 export async function cancelarCobrancaCliente(leadDeliveryId: string): Promise<boolean> {
   const d = await prisma.leadDelivery.findUnique({ where: { id: leadDeliveryId } });
   if (!d) return false;
-  if (!d.paymentId || !asaasConfigurado()) return true; // nada emitido: liberar sem chamar o provedor
+  if (!d.paymentId) return true; // nada emitido: seguro liberar sem chamar o provedor
+  // Há cobrança emitida mas o Asaas não está configurado: NÃO dá para cancelar — não finja sucesso.
+  if (!asaasConfigurado()) { console.warn("[asaas] cobrança avulsa com paymentId e Asaas não configurado"); return false; }
   try {
     const result = await asaasFetch<{ deleted?: boolean; id?: string }>(
       `/payments/${encodeURIComponent(d.paymentId)}`, { method: "DELETE" });
@@ -418,8 +420,17 @@ export async function gerarAssinaturaPedreiro(opts: { professionalId: string; cp
   if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada" };
   const professional = await prisma.professional.findUniqueOrThrow({ where: { id: opts.professionalId } });
   if (!professional.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado" };
+  // Decisão do dono: ASSINAR não cobra enquanto restarem clientes grátis. Nem cria registro durável
+  // nem POST — nem na retomada por CPF. Só depois de esgotar os grátis a assinatura fica disponível.
+  const jaAssinante = await prisma.billingSubscription.findUnique({ where: { professionalId: opts.professionalId } });
+  const emEmissao = !!jaAssinante && ["AGUARDANDO_CPF", "EMITINDO", "READY"].includes(jaAssinante.state);
+  if (!emEmissao) {
+    const gratisUsados = await prisma.leadDelivery.count({ where: { professionalId: opts.professionalId, tipo: "GRATIS", estado: "ENTREGUE" } });
+    if (gratisUsados < pedidosGratisLimite()) return { ok: false, motivo: "ainda_tem_gratis" };
+  }
   const cpf = opts.cpf ?? professional.cpf ?? undefined;
   const environment = process.env.ASAAS_ENV!;
+  const valorAceito = assinaturaValorCentavos();
   const where = { professionalId: opts.professionalId };
 
   // Decisão atômica de QUEM emite, serializada por profissional (FOR UPDATE quando a linha existe).
@@ -432,7 +443,7 @@ export async function gerarAssinaturaPedreiro(opts: { professionalId: string; cp
       if (!existing) {
         await tx.billingSubscription.create({ data: {
           professionalId: opts.professionalId, territorySlug: professional.territorySlug, environment,
-          state: cpf ? "EMITINDO" : "AGUARDANDO_CPF",
+          state: cpf ? "EMITINDO" : "AGUARDANDO_CPF", valorCentavos: valorAceito, // preserva o valor aceito no ASSINAR
         } });
         return cpf ? "EMITIR" : "PEDIR_CPF";
       }
@@ -465,12 +476,15 @@ export async function gerarAssinaturaPedreiro(opts: { professionalId: string; cp
   try {
     const customerId = await obterOuCriarCustomerAsaas({ professionalId: opts.professionalId, nome: professional.nome, whatsapp: professional.whatsapp, cpf: cpf! });
     await prisma.billingSubscription.update({ where, data: { customerId } });
+    // Usa o valor ACEITO no ASSINAR (persistido no marcador), não o do ambiente agora.
+    const reserva = await prisma.billingSubscription.findUnique({ where });
+    const valorMensal = (reserva?.valorCentavos ?? valorAceito) / 100;
     const previous = await asaasFetch<{ data?: { id: string }[]; hasMore?: boolean }>(
       `/subscriptions?customer=${encodeURIComponent(customerId)}`, { method: "GET" },
     );
     if (!Array.isArray(previous.data) || previous.hasMore || previous.data.length) throw new Error("assinatura_legada_requer_reconciliacao");
     const subscription = await asaasFetch<{ id?: string }>("/subscriptions", { method: "POST", body: JSON.stringify({
-      customer: customerId, billingType: "UNDEFINED", value: valorAssinatura(),
+      customer: customerId, billingType: "UNDEFINED", value: valorMensal,
       nextDueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10), cycle: "MONTHLY",
       description: "PedreirosBR — assinatura mensal", externalReference: opts.professionalId,
     }) });

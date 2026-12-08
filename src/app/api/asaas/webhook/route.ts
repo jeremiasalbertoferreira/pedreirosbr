@@ -3,7 +3,7 @@ import { prisma } from "../../../../lib/db";
 import { lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { getCidade } from "../../../../lib/data/cidades";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
-import { entregarPagamentoConfirmado } from "../../../../lib/modelo-novo";
+import { entregarPagamentoConfirmado, registrarPagamentoParaConciliacao } from "../../../../lib/modelo-novo";
 
 export const runtime = "nodejs";
 const supported = new Set(["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED", "PAYMENT_OVERDUE", "PAYMENT_DELETED", "PAYMENT_REFUNDED", "SUBSCRIPTION_DELETED"]);
@@ -111,10 +111,9 @@ export async function POST(req: NextRequest) {
       } });
       await tx.professional.update({ where: { id: billing.professionalId }, data: {
         status: cancelled ? "cancelado" : paid ? "assinante" : overdue ? "inadimplente" : "interessado",
-        // Só a PRIMEIRA ativação (de um estado não contratado) liga o recebimento. Renovação após atraso
-        // (inadimplente→assinante) ou pagamento de quem já é assinante NÃO mexe na preferência: uma pausa
-        // por PARAR PEDIDOS é preservada através da inadimplência.
-        ...(paid && !["assinante", "inadimplente"].includes(professional.status) ? { recebePedidos: true, recebePedidosEm: new Date(), recebePedidosVersao: "pagamento-assinatura", recebePedidosOrigem: "pagamento" } : {}),
+        // O pagamento NÃO liga/religa recebePedidos: a preferência do profissional é preservada (quem deu
+        // PARAR PEDIDOS continua pausado). No modelo novo quem assina já estava recebendo (esgotou os
+        // grátis), então a assinatura não precisa reativar nada.
       } });
       if (cancelled) await tx.territorySeat.deleteMany({ where: { professionalId: billing.professionalId, territorySlug: billing.territorySlug } });
       await tx.territoryEvent.create({ data: {
@@ -158,20 +157,23 @@ async function processarCobrancaAvulsa(body: Event) {
   if (!pay || typeof pay.id !== "string" || typeof pay.customer !== "string") {
     return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
   }
-  // Vínculo EXATO com uma cobrança nossa emitida: só o paymentId gravado localmente conta. Uma cobrança
-  // só encontrada por externalReference (sem paymentId gravado) exige conciliação, não entrega automática.
-  const entrega = await prisma.leadDelivery.findFirst({ where: { paymentId: pay.id } });
   const ref = typeof pay.externalReference === "string" ? pay.externalReference : null;
-  const valorConfere = typeof pay.value !== "number" ? true : Math.round(pay.value * 100) === entrega?.valorCentavos;
-  const vinculoExato = !!entrega && entrega.tipo === "PAGO" && entrega.cobrancaEstado === "EMITIDA" &&
-    !!entrega.customerId && entrega.customerId === pay.customer && (!ref || ref === entrega.id) && valorConfere;
-  // Conta Asaas compartilhada: sem vínculo exato, é de outro sistema ou precisa de conciliação. Nunca entrega.
-  if (!vinculoExato) return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  // Correlaciona com uma cobrança NOSSA pelo paymentId gravado ou pelo externalReference (id da entrega).
+  const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });
+  // Não é nossa (conta compartilhada): ignora silenciosamente.
+  if (!entrega || entrega.tipo !== "PAGO") return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
   const paid = body.event === "PAYMENT_RECEIVED" || body.event === "PAYMENT_CONFIRMED";
-  // Atraso/estorno/exclusão de cobrança avulsa: o worker (24 h) e o diagnóstico cuidam; nada a entregar aqui.
-  if (!paid) return NextResponse.json({ ok: true, ignorado: "evento_nao_utilizado" });
+  if (!paid) return NextResponse.json({ ok: true, ignorado: "evento_nao_utilizado" }); // atraso/estorno: worker/diagnóstico cuidam
+  // Vínculo EXATO para entregar: cobrança emitida, paymentId/cliente/valor conferindo.
+  const valorConfere = typeof pay.value !== "number" ? true : Math.round(pay.value * 100) === entrega.valorCentavos;
+  const vinculoExato = entrega.cobrancaEstado === "EMITIDA" && entrega.paymentId === pay.id &&
+    !!entrega.customerId && entrega.customerId === pay.customer && valorConfere;
   try {
-    await processarUmaVez("asaas", body.id, () => entregarPagamentoConfirmado(entrega!.id));
+    // Pagamento correlacionado mas sem vínculo exato (ex.: cobrança em REVIEW, paymentId não persistido,
+    // valor/cliente divergente): NÃO entrega o telefone; registra em revisão e avisa o operador.
+    await processarUmaVez("asaas", body.id, () => vinculoExato
+      ? entregarPagamentoConfirmado(entrega.id)
+      : registrarPagamentoParaConciliacao(entrega.id));
   } catch {
     console.error("[webhook/asaas] cobrança avulsa pendente; retry permitido");
     return NextResponse.json({ ok: false }, { status: 503 });

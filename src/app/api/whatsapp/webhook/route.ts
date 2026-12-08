@@ -93,7 +93,7 @@ export async function POST(req: NextRequest) {
     // A janela de 24h já foi registrada acima (entradas, com o timestamp da Meta). Aqui só processamos
     // as respostas: comandos em texto e, na fase 2, imagem de foto (media id) tratada por processarResposta.
     for (const m of mensagens) {
-      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined, m.id));
+      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined, m.id, m.timestamp));
     }
     await processarOutbox();
   } catch {
@@ -224,10 +224,10 @@ async function responderModeloNovo(
     return;
   }
   await orientarUmaVezPorHora(de, "proposta-help",
-    `${primeiroNome}, ${descricaoPropostaPedreiro()} Comandos: RECEBER PEDIDOS (ativar) · PARAR PEDIDOS (pausar) · QUERO ESTE (aceitar um pedido pago) · NAO QUERO (dispensar) · ASSINAR (assinatura mensal) · MEUS PEDIDOS (sua situação). Como funciona: pedreirosbr.com.br/para-pedreiros`);
+    `${primeiroNome}, ${descricaoPropostaPedreiro()} Comandos: RECEBER PEDIDOS (ativar) · PARAR PEDIDOS (pausar) · QUERO ESTE (aceitar um pedido pago) · NAO QUERO (dispensar) · ASSINAR (assinatura mensal) · CANCELAR ASSINATURA (encerrar) · MEUS PEDIDOS (sua situação). Como funciona: pedreirosbr.com.br/para-pedreiros`);
 }
 
-async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string) {
+async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string, msgTimestamp?: number) {
   // Imagem SEMPRE encerra aqui: a legenda nunca é interpretada como comando de texto (só a palavra FOTO,
   // tratada dentro de tratarFotoRecebida, vale como aceite de licença). Assim uma legenda "CANCELAR
   // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
@@ -280,7 +280,7 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   if (!ofertaVagaCidadeHabilitada()) {
     if (ehComandoMeusPedidos(texto)) { await enviarMensagemTexto(de, await resumoMeusPedidos(profissional)); return; }
     if (ehComandoQueroEste(texto)) {
-      const resposta = await aceitarOfertaPaga(profissional);
+      const resposta = await aceitarOfertaPaga(profissional, msgTimestamp);
       if (resposta) await enviarMensagemTexto(de, resposta);
       else await orientarUmaVezPorHora(de, "quero-este-sem-oferta", `${primeiroNome}, não há um pedido aguardando sua resposta agora. Responda MEUS PEDIDOS para ver sua situação. Nada foi cobrado.`);
       return;
