@@ -5,7 +5,8 @@ import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada,
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
-import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos, ehComandoPainel, ehComandoMeuLink, ehComandoOrcamento } from "../../../../lib/comandos-whatsapp";
+import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos, ehComandoPainel, ehComandoMeuLink, ehComandoOrcamento, ehComandoClienteNaoRespondeu, lerIndicadoPor } from "../../../../lib/comandos-whatsapp";
+import { registrarCredito72h, definirIndicador } from "../../../../lib/creditos";
 import { perfilPublicoHabilitado } from "../../../../lib/perfil-publico/config";
 import { criarLinkEdicao } from "../../../../lib/perfil-publico/sessao";
 import { mensagemMeuLink } from "../../../../lib/perfil-publico/anuncio";
@@ -250,6 +251,30 @@ async function responderOrcamento(de: string, prof: { id: string; whatsapp: stri
   ].join("\n"));
 }
 
+/**
+ * INDICADO POR <slug> (fase 12): registra quem indicou este profissional, UMA vez, antes de ele publicar
+ * o perfil. Quem indicou ganha os créditos de indicação quando ESTE profissional publicar. Nunca cobra.
+ */
+async function responderIndicadoPor(de: string, prof: { id: string; verifiedAt: Date | null }, slug: string, primeiroNome: string) {
+  if (!prof.verifiedAt) {
+    await enviarMensagemTexto(de, "Confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros antes de registrar quem indicou você.");
+    return;
+  }
+  const r = await definirIndicador(prof.id, slug);
+  if (r.ok) {
+    await enviarMensagemTexto(de, `Anotado, ${primeiroNome}! Registramos que ${slug} indicou você. Quando você PUBLICAR seu perfil, quem indicou ganha créditos. Monte seu perfil (envie PERFIL) e, quando gostar, envie PUBLICAR PERFIL.`);
+    return;
+  }
+  const msg = r.motivo === "ja_tinha"
+    ? `${primeiroNome}, você já tem uma indicação registrada; não dá para trocar. Nada mudou.`
+    : r.motivo === "ja_publicado"
+      ? `${primeiroNome}, seu perfil já está publicado, então não é mais possível registrar uma indicação. Nada mudou.`
+      : r.motivo === "auto_indicacao"
+        ? `${primeiroNome}, não dá para indicar a si mesmo. Nada mudou.`
+        : `${primeiroNome}, não encontrei um profissional com esse link de indicação. Confira o código e tente de novo.`;
+  await enviarMensagemTexto(de, msg);
+}
+
 /** Comando PARAR PEDIDOS: desliga o recebimento. Não cancela assinatura. Idempotente. */
 async function desligarRecebePedidos(de: string, profissional: ProfissionalBasico, primeiroNome: string) {
   const parou = await desativarRecebePedidos(profissional.id);
@@ -353,6 +378,14 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // mágico para gerar orçamento em PDF). Só para o profissional cadastrado; nunca cobram nada.
   if (ehComandoMeuLink(texto)) { await responderMeuLink(de, profissional, primeiroNome); return; }
   if (ehComandoOrcamento(texto)) { await responderOrcamento(de, profissional, primeiroNome); return; }
+
+  // Indicação (fase 12): INDICADO POR <slug> registra quem indicou este profissional, antes de publicar o
+  // perfil. Quem indicou ganha créditos quando ESTE publicar (uma vez; auto-indicação bloqueada). Não cobra.
+  const slugIndicador = lerIndicadoPor(texto);
+  if (slugIndicador) { await responderIndicadoPor(de, profissional, slugIndicador, primeiroNome); return; }
+  // Crédito automático "cliente não respondeu" (fase 12): só para um contato PAGO entre 72 h e 7 d, máx.
+  // 1/30 dias. Não estorna o Pix — é crédito. Nunca cobra.
+  if (ehComandoClienteNaoRespondeu(texto)) { await enviarMensagemTexto(de, await registrarCredito72h(profissional)); return; }
 
   // Resposta D+14 "fechou?" (fase 7): FECHOU 1500 / NAO FECHOU / AINDA NAO. Só intercepta quando há uma
   // pergunta ABERTA para este profissional (registrarRespostaFechamento devolve null caso contrário).
