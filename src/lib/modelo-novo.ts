@@ -25,6 +25,10 @@ import {
 import { cpfCnpjValido } from "./documento";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { normalizarComando } from "./comandos-whatsapp";
+import {
+  cidadeAtendePedido, cidadesDentroDoRaio, raioRoteamentoKm, disponivelParaRoteamento,
+  oficioCompativel, prazoAceiteOfertaHoras, MAX_PROFISSIONAIS_POR_PEDIDO,
+} from "./roteamento";
 
 /** Teto de pedidos ENTREGUES a um profissional em 24 h. O excedente espera, dentro do prazo. */
 function tetoDiario(): number {
@@ -46,7 +50,9 @@ const STATUS_BLOQUEADO = ["bloqueado", "banido"];
  */
 export function elegivelParaEntrega(prof: { verifiedAt: Date | null; recebePedidos: boolean; status: string; territorySlug: string }, lead: { verifiedAt: Date | null; consentAt: Date | null; territorySlug: string; createdAt: Date; deliveryState: string; whatsapp: string }, opts: { exigeRecebePedidos: boolean }): boolean {
   if (!prof.verifiedAt || STATUS_BLOQUEADO.includes(prof.status)) return false;
-  if (prof.territorySlug !== lead.territorySlug) return false;
+  // Roteamento (fase 9): mesma cidade ou cidade vizinha dentro do raio (haversine entre sedes). A regra é
+  // determinística, então a elegibilidade reavaliada na oferta, no aceite e na entrega continua coerente.
+  if (!cidadeAtendePedido(prof.territorySlug, lead.territorySlug)) return false;
   if (opts.exigeRecebePedidos && !prof.recebePedidos) return false;
   // Trava única de repasse (fase 6): consentimento vivo, dentro de 7 dias, não revogado/expirado e telefone não apagado.
   return podeRepassar(lead);
@@ -155,17 +161,31 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     return distribuirNominal(lead);
   }
 
-  // Apto = verificado, recebePedidos, mesma cidade, que ainda não recebeu/ofereceu ESTE pedido e que
-  // não tem OUTRA oferta paga em aberto (um pedido pago por vez por profissional, p/ QUERO ESTE ser sem ambiguidade).
-  // Apto = verificado, recebePedidos, não bloqueado, mesma cidade, que ainda não recebeu/ofereceu ESTE
-  // pedido e que não tem OUTRA oferta paga em aberto (uma por profissional, p/ QUERO ESTE sem ambiguidade).
-  const profs = await prisma.professional.findMany({
+  // Máximo de 5 profissionais por pedido (fase 9): já tendo percorrido 5, não vai a mais ninguém — fica
+  // aguardando até expirar nos 7 dias. O pedido só está WAITING_PROFESSIONAL aqui (sem entrega ativa), então
+  // todas as entregas já existentes são terminais (recusado/expirado): a contagem = profissionais já tentados.
+  const jaTentados = await prisma.leadDelivery.count({ where: { leadId: lead.id } });
+  if (jaTentados >= MAX_PROFISSIONAIS_POR_PEDIDO) return { distribuido: false, motivo: "limite_profissionais" };
+
+  // Cidades candidatas (fase 9): a mesma cidade do pedido e, depois, as cidades-sede dentro do raio
+  // (ROTEAMENTO_RAIO_KM, padrão 40, teto 80), ordenadas por distância. Mesma cidade antes de vizinha.
+  const raio = raioRoteamentoKm();
+  const vizinhas = cidadesDentroDoRaio(lead.territorySlug, raio);
+  const cidadesCandidatas = [lead.territorySlug, ...vizinhas.map(v => v.slug)];
+
+  // Apto = verificado, recebePedidos, não bloqueado, na mesma cidade OU em cidade vizinha no raio, que ainda
+  // não recebeu/ofereceu ESTE pedido e que não tem OUTRA oferta paga em aberto (uma por profissional, p/
+  // QUERO ESTE sem ambiguidade). Disponibilidade e ofício do perfil são filtrados em memória (abaixo).
+  const profsRaw = await prisma.professional.findMany({
     where: {
-      territorySlug: lead.territorySlug, verifiedAt: { not: null }, recebePedidos: true,
+      territorySlug: { in: cidadesCandidatas }, verifiedAt: { not: null }, recebePedidos: true,
       status: { notIn: STATUS_BLOQUEADO },
       entregas: { none: { OR: [{ leadId: lead.id }, { tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] } }] } },
-    }, select: { id: true, nome: true, whatsapp: true, status: true },
+    }, select: { id: true, nome: true, whatsapp: true, status: true, territorySlug: true, perfilOficios: true, disponivelAPartirDe: true, disponibilidadeAtualizadaEm: true },
   });
+  // Disponibilidade do perfil (só barra "disponível a partir de" futuro e fresco) e ofício compatível
+  // (quando o pedido tem ofício). Fail-open: perfil sem esses dados segue candidato.
+  const profs = profsRaw.filter(p => disponivelParaRoteamento(p) && oficioCompativel(p.perfilOficios, lead.oficio));
   if (!profs.length) return { distribuido: false, motivo: "sem_profissional_apto" };
   const ids = profs.map(p => p.id);
   const desde24h = new Date(Date.now() - 86400000);
@@ -185,11 +205,18 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
   const teto = tetoDiario();
   const limite = pedidosGratisLimite();
   const billing = cobrancaAutomaticaHabilitada();
-  // Ordem: assinante em dia primeiro; depois rodízio justo (quem recebeu/foi oferecido há mais tempo).
+  // Ordem (fase 9): mesma cidade antes de vizinha. Entre iguais (mesmo tier de cidade): assinante em dia
+  // primeiro (comportamento atual) e, depois, rodízio justo — quem recebeu/foi oferecido há mais tempo
+  // primeiro; empate por id estável.
+  const mesmaCidade = (slug: string) => (slug === lead.territorySlug ? 0 : 1);
   const ordenados = [...profs].sort((a, b) => {
+    const tier = mesmaCidade(a.territorySlug) - mesmaCidade(b.territorySlug);
+    if (tier !== 0) return tier;
     const prioridade = (assinanteEmDia(a.status, billingMap.get(a.id)) ? 0 : 1) - (assinanteEmDia(b.status, billingMap.get(b.id)) ? 0 : 1);
     if (prioridade !== 0) return prioridade;
-    return (lastMap.get(a.id) ?? 0) - (lastMap.get(b.id) ?? 0);
+    const rodizio = (lastMap.get(a.id) ?? 0) - (lastMap.get(b.id) ?? 0);
+    if (rodizio !== 0) return rodizio;
+    return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   });
 
   for (const p of ordenados) {
@@ -732,19 +759,28 @@ async function marcarPagamentoParaRevisao(tx: Prisma.TransactionClient, leadDeli
 }
 
 /**
- * Worker: libera ofertas paradas. Oferta sem resposta (OFERECIDO) ou cobrança não paga
- * (AGUARDANDO_PAGAMENTO) há mais de 24 h é cancelada e o pedido segue ao próximo apto. Devolve quantas liberou.
+ * Worker: libera ofertas paradas e o pedido segue ao próximo apto. Dois prazos distintos (fase 9):
+ *  - OFERECIDO (oferta sem telefone, aguardando QUERO ESTE): expira em OFERTA_PRAZO_ACEITE_HORAS (padrão 2 h)
+ *    a partir do envio (ofertaEnviadaEm). É a troca rápida de candidato.
+ *  - AGUARDANDO_PAGAMENTO (QUERO ESTE já dado; cobrança em emissão/emitida): mantém o prazo de 24 h de
+ *    pagamento a partir da emissão do Pix (ofertaEnviadaEm reiniciado na emissão). Pagamento depois disso
+ *    não entrega (vai a revisão) — comportamento atual.
+ * NÃO expira oferta ainda não enviada (ofertaEnviadaEm null) nem emissão em curso (cobrancaEstado CRIANDO:
+ * o POST pode estar criando a cobrança agora). Devolve quantas liberou.
  */
 export async function expirarOfertasPagas(): Promise<number> {
-  const limite24h = new Date(Date.now() - 86400000);
+  const agora = Date.now();
+  const limiteAceite = new Date(agora - prazoAceiteOfertaHoras() * 3600000); // OFERECIDO (padrão 2 h)
+  const limitePagamento = new Date(agora - 86400000);                        // AGUARDANDO_PAGAMENTO (24 h)
   const velhas = await prisma.leadDelivery.findMany({
     where: {
-      tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] },
-      // NÃO expira oferta ainda não enviada (ofertaEnviadaEm null): o prazo de 24 h começa no envio.
-      // Também não mexe em emissão em curso (CRIANDO): o POST pode estar criando a cobrança agora
-      // (o filtro precisa incluir cobrancaEstado NULL, que o `not` do SQL excluiria).
-      OR: [{ cobrancaEstado: null }, { cobrancaEstado: { not: "CRIANDO" } }],
-      ofertaEnviadaEm: { lt: limite24h },
+      tipo: "PAGO",
+      // CRIANDO nunca expira aqui (emissão em curso); o filtro precisa incluir cobrancaEstado NULL.
+      AND: [{ OR: [{ cobrancaEstado: null }, { cobrancaEstado: { not: "CRIANDO" } }] }],
+      OR: [
+        { estado: "OFERECIDO", ofertaEnviadaEm: { lt: limiteAceite } },
+        { estado: "AGUARDANDO_PAGAMENTO", ofertaEnviadaEm: { lt: limitePagamento } },
+      ],
     }, take: 200, orderBy: { createdAt: "asc" },
   });
   let liberadas = 0;

@@ -9,6 +9,7 @@ import { cidadeTemAssinanteAtivo } from "./pedidos";
 import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
 import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
 import { elegivelParaEntrega, revisarEntregaPaga } from "./modelo-novo";
+import { cidadeAtendePedido } from "./roteamento";
 import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
@@ -118,7 +119,7 @@ export async function processarOutbox() {
       // Oferta paga sem telefone. Só vale enquanto o pedido está OFERECIDO e dentro do prazo.
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
       const viva = !!entrega && entrega.estado === "OFERECIDO" && !!entrega.professional.verifiedAt &&
-        entrega.professional.recebePedidos && entrega.professional.territorySlug === entrega.lead.territorySlug &&
+        entrega.professional.recebePedidos && cidadeAtendePedido(entrega.professional.territorySlug, entrega.lead.territorySlug) &&
         entrega.professional.whatsapp === job.recipient && podeRepassar(entrega.lead);
       // Revalida a cobrança: se foi desligada depois de a oferta nascer, não cobra — vai a revisão.
       if (!viva || !cobrancaLigadaOutbox()) {

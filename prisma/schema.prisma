@@ -76,6 +76,10 @@ model Lead {
   id          String   @id @default(cuid())
   servico     String
   descricao   String?
+  // Roteamento por ofício (fase 9): ofício do pedido (id de src/oficios/especialidades.ts), OPCIONAL.
+  // Quando preenchido, só profissionais com ofício compatível (ou generalistas) são candidatos; nulo =
+  // sem filtro de ofício (comportamento atual). Nenhuma via de produção o preenche ainda — campo dormente.
+  oficio      String?
   territorySlug String
   whatsapp    String
   origem      String   // "calculadora" | "orcamento_pdf" | "pagina_cidade"
