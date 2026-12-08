@@ -3,6 +3,8 @@ import { prisma } from "../../../../lib/db";
 import { segredoIgual } from "../../../../lib/webhook-security";
 import { contarPedidosAguardando, inicioDaJanelaDeEntrega } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, cidadesLiberadasPorVariavel, demandaJanelaDias, demandaMinimaPedidos } from "../../../../lib/demanda";
+import { definirDisjuntor, estadoDisjuntor } from "../../../../lib/disjuntor";
+import { normalizarWhatsApp } from "../../../../lib/public-request";
 
 /** Diagnóstico somente leitura. Nunca retorna CPF, telefone, conteúdo ou segredos. */
 export async function GET(req: NextRequest) {
@@ -30,6 +32,10 @@ export async function GET(req: NextRequest) {
       prisma.leadDelivery.findMany({ where: { tipo: "PAGO", cobrancaEstado: "REVIEW" },
         select: { id: true, estado: true, cobrancaEstado: true, updatedAt: true }, take: 50, orderBy: { updatedAt: "asc" } }),
     ]);
+    // Notas fiscais aguardando configuração/emissão ou com erro. Sem telefone/CPF (a tabela não os guarda).
+    const notasPendentes = await prisma.notaFiscal.findMany({ where: { estado: { in: ["PENDENTE_CONFIG", "PENDENTE", "ERRO"] } },
+      select: { id: true, origem: true, estado: true, valorCentavos: true, erro: true, createdAt: true }, take: 50, orderBy: { createdAt: "asc" } });
+    const disjuntor = await estadoDisjuntor(prisma);
     // Pedidos autorizados esperando profissional, por cidade, e o tamanho da fila de cada uma.
     // Só contagens: nenhum telefone, nome ou conteúdo. O número vem da mesma função das
     // mensagens (contarPedidosAguardando, por pessoa): pedido repetido não infla.
@@ -61,11 +67,14 @@ export async function GET(req: NextRequest) {
         naFila: await prisma.professional.count({ where: { territorySlug: cidade, verifiedAt: { not: null }, status: "capturado" } }) });
     }
     const ultima = await prisma.systemState.findUnique({ where: { key: "jobs:lastRunAt" } });
-    return NextResponse.json({ ok: true, attentionRequired: !!(outbox.length || billing.length || receipts.length || entregas.length), entregas,
+    return NextResponse.json({ ok: true, attentionRequired: !!(outbox.length || billing.length || receipts.length || entregas.length || notasPendentes.length), entregas, notasPendentes,
       pedidosAguardando, pedidosSemFila: pedidosAguardando.filter(p => !p.assinante && !p.naFila && !p.convidados).length,
       demandaPorCidade, demandaMayHaveMore: todasCidadesDemanda.length > cidadesDemanda.length,
       worker: { ultimaExecucao: ultima?.value ?? null },
       limitPerSection: 50, mayHaveMore: [outbox, billing, receipts].some(rows => rows.length === 50), outbox, billing, receipts,
+      // Disjuntor da cobrança (fase 6): estado atual e se o env de pausa dura está ligado.
+      cobrancaDisjuntor: { pausado: !!disjuntor?.pausado || process.env.COBRANCA_DISJUNTOR_PAUSADA === "true",
+        porEstado: disjuntor, envForcaPausa: process.env.COBRANCA_DISJUNTOR_PAUSADA === "true" },
       safeguards: { billingEnabled: process.env.ASAAS_BILLING_ENABLED === "true",
         financialMessagesEnabled: process.env.WHATSAPP_BILLING_TEMPLATES_ENABLED === "true",
         overduePolicyConfigured: process.env.ASAAS_OVERDUE_POLICY === "pause_cancel_after_7_days",
@@ -75,5 +84,36 @@ export async function GET(req: NextRequest) {
         demandaMinimaPedidos: demandaMinimaPedidos(), demandaJanelaDias: janelaDias,
         cidadesLiberadasPorVariavel: [...cidadesLiberadasPorVariavel()] },
     }, { headers });
+  } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
+}
+
+/**
+ * Ações do operador (mesmo token do worker). Hoje: ligar/desligar o disjuntor da cobrança (fase 6).
+ * body: { acao: "pausar_cobranca" | "retomar_cobranca", operador?: string }. Registra quem/quando no SystemState.
+ * O env COBRANCA_DISJUNTOR_PAUSADA=true continua tendo prioridade (pausa dura) e não é alterado por aqui.
+ */
+export async function POST(req: NextRequest) {
+  const headers = { "Cache-Control": "no-store" };
+  if (!segredoIgual(req.headers.get("authorization"), process.env.INTERNAL_JOB_TOKEN ? `Bearer ${process.env.INTERNAL_JOB_TOKEN}` : undefined)) {
+    return NextResponse.json({ ok: false }, { status: 403, headers });
+  }
+  let body: { acao?: unknown; operador?: unknown };
+  try { body = await req.json(); } catch { return NextResponse.json({ ok: false, error: "payload_invalido" }, { status: 400, headers }); }
+  if (body?.acao !== "pausar_cobranca" && body?.acao !== "retomar_cobranca") {
+    return NextResponse.json({ ok: false, error: "acao_invalida" }, { status: 400, headers });
+  }
+  const por = typeof body.operador === "string" && body.operador.trim() ? body.operador.trim() : "operador";
+  const pausar = body.acao === "pausar_cobranca";
+  try {
+    const disjuntor = await definirDisjuntor(prisma, pausar, por);
+    // Aviso ao operador (quando configurado) de que a cobrança foi pausada/retomada, por quem e quando.
+    const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+    if (operador) {
+      await prisma.outboundMessage.create({ data: {
+        key: `alert:disjuntor:${disjuntor.em}`, recipient: operador, kind: "TEXT",
+        payload: { text: `PedreirosBR — operador: a cobrança foi ${pausar ? "PAUSADA" : "RETOMADA"} por ${disjuntor.por} em ${disjuntor.em}. ${pausar ? "Nenhuma cobrança nova nem oferta paga é emitida enquanto estiver pausada; as já emitidas seguem conciliando." : "A cobrança voltou ao normal."}` },
+      } }).catch(() => {});
+    }
+    return NextResponse.json({ ok: true, cobrancaDisjuntor: { ...disjuntor, envForcaPausa: process.env.COBRANCA_DISJUNTOR_PAUSADA === "true" } }, { headers });
   } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
 }

@@ -14,6 +14,7 @@
  */
 
 import { CONSENT_VERSION_PROFISSIONAL } from "./public-request";
+import { disjuntorPausado } from "./disjuntor";
 
 type Env = Record<string, string | undefined>;
 
@@ -61,13 +62,55 @@ export function assinaturaValorCentavos(env: Env = process.env): number {
  * ("true"/"false") para cenários de homologação; na ausência dele, vale o estado real da cobrança.
  */
 export function modeloPorClienteAtivo(env: Env = process.env): boolean {
+  // Pausado pelo disjuntor (fase 6): o texto NÃO anuncia cobrança ativa (vale `cobrancaTemporariamentePausada`).
+  if (disjuntorPausado(env)) return false;
   const override = (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase();
   if (override === "true") return true;
   if (override === "false") return false;
   // Mesma condição da emissão (asaas.cobrancaAutomaticaHabilitada): billing ligado E Asaas configurado.
   // Replicado aqui para evitar ciclo de import; assim o texto não anuncia cobrança sem o Asaas pronto.
+  return cobrancaConfigurada(env);
+}
+
+/** Billing ligado E Asaas configurado, IGNORANDO o disjuntor: a cobrança está montada, ainda que pausada. */
+function cobrancaConfigurada(env: Env = process.env): boolean {
+  const override = (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase();
+  if (override === "true") return true;
+  if (override === "false") return false;
   return (env.ASAAS_BILLING_ENABLED ?? "").trim().toLowerCase() === "true" &&
     !!env.ASAAS_API_KEY && ["sandbox", "production"].includes((env.ASAAS_ENV ?? "").trim());
+}
+
+/**
+ * Cobrança montada, porém PAUSADA agora pelo disjuntor (fase 6). Distingue, no texto, a pausa temporária
+ * (a cobrança existe e volta ao religar) da fase "em implantação" (a cobrança ainda nem foi montada).
+ */
+export function cobrancaTemporariamentePausada(env: Env = process.env): boolean {
+  return cobrancaConfigurada(env) && disjuntorPausado(env);
+}
+
+/** Estado único da cobrança para o texto das páginas/mensagens: ativa | pausada | implantação. */
+export function estadoCobranca(env: Env = process.env): "ativa" | "pausada" | "implantacao" {
+  if (modeloPorClienteAtivo(env)) return "ativa";
+  if (cobrancaTemporariamentePausada(env)) return "pausada";
+  return "implantacao";
+}
+
+/**
+ * Frase curta e honesta sobre a cobrança para as páginas (fonte única). Uma decisão para todos os textos:
+ * ativa descreve a cobrança real; pausada diz que está temporariamente pausada; implantação diz que está
+ * sendo liberada. Em pausada/implantação nada é cobrado.
+ */
+export function fraseCobrancaCurta(env: Env = process.env): string {
+  const gratis = pedidosGratisLimite(env);
+  switch (estadoCobranca(env)) {
+    case "ativa":
+      return `Os primeiros ${gratis} clientes são grátis; depois, ${textoPrecoPorCliente(env)} por cliente ou a assinatura mensal de ${textoAssinaturaMensal(env)}.`;
+    case "pausada":
+      return `A cobrança está temporariamente pausada: os primeiros ${gratis} clientes são grátis e, por enquanto, nada é cobrado depois deles.`;
+    default:
+      return `A cobrança está em implantação (primeiros ${gratis} clientes grátis, depois por cliente ou assinatura).`;
+  }
 }
 
 /**
@@ -113,6 +156,7 @@ export function propostaFormulario(env: Env = process.env) {
     precoCliente: textoPrecoPorCliente(env),
     assinatura: textoAssinaturaMensal(env),
     modeloAtivo: modeloPorClienteAtivo(env),
+    estadoCobranca: estadoCobranca(env),
     consentVersion: CONSENT_VERSION_PROFISSIONAL,
   };
 }
@@ -130,6 +174,13 @@ export function descricaoPropostaPedreiro(env: Env = process.env): string {
     `${textoPrecoPorCliente(env)} por cliente ou uma assinatura mensal de ${textoAssinaturaMensal(env)}. ` +
     `Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem ` +
     `garantia de quantidade. Cada pedido vai a um único profissional.`;
+  if (cobrancaTemporariamentePausada(env)) {
+    return (
+      `Hoje seu perfil é grátis e você pode ativar a preferência de receber os contatos de clientes da ` +
+      `sua cidade. A cobrança está temporariamente pausada: por enquanto, depois dos clientes grátis os ` +
+      `próximos contatos ficam em espera e nada é cobrado. ${comoVaiFuncionar}`
+    );
+  }
   if (!modeloPorClienteAtivo(env)) {
     return (
       `Hoje seu perfil é grátis e você já pode ativar a preferência de receber os contatos de ` +

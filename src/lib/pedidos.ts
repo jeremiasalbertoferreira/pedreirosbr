@@ -1,9 +1,10 @@
 import type { Prisma, PrismaClient } from "@prisma/client";
 import { ofertaVagaCidadeHabilitada, pedidosGratisLimite } from "./proposta";
+import { disjuntorPausado } from "./disjuntor";
 
 /** Cobrança por cliente/assinatura ligada (réplica de asaas.cobrancaAutomaticaHabilitada, evitando ciclo de import). */
 function cobrancaLigada(): boolean {
-  return process.env.ASAAS_BILLING_ENABLED === "true" && !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "");
+  return process.env.ASAAS_BILLING_ENABLED === "true" && !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "") && !disjuntorPausado();
 }
 
 /**

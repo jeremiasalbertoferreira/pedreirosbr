@@ -7,6 +7,7 @@ import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio }
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
 import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos } from "../../../../lib/comandos-whatsapp";
 import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "../../../../lib/proposta";
+import { carregarDisjuntor } from "../../../../lib/disjuntor";
 import { aceitarOfertaPaga, recusarOfertaPaga, assinarModeloNovo, confirmarAssinaturaModeloNovo, resumoMeusPedidos, tratarCpfModeloNovo } from "../../../../lib/modelo-novo";
 import { registrarEntrada } from "../../../../lib/contato-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
@@ -83,6 +84,9 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
   try {
+    // Disjuntor da cobrança (fase 6): recarrega o estado antes de processar comandos que podem emitir
+    // cobrança (QUERO ESTE / ASSINAR / CPF), para o cache refletir um toggle recente mesmo após restart.
+    await carregarDisjuntor(prisma);
     await registrarEntregas(JSON.parse(raw.toString("utf8")));
     // Janela de 24h: registramos a entrada de QUALQUER mensagem recebida (texto, imagem, áudio…),
     // só número e instante, nunca o conteúdo. Usamos o timestamp da Meta; sem timestamp válido não

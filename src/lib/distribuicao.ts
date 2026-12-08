@@ -3,6 +3,7 @@ import { getCidade } from "./data/cidades";
 import { filtroPedidosAguardando, inicioDaJanelaDeEntrega, recontarLeadsTerritorio } from "./pedidos";
 import { ofertaVagaCidadeHabilitada } from "./proposta";
 import { distribuirLeadModeloNovo } from "./modelo-novo";
+import { podeRepassar } from "./repasse";
 
 /** Teto de pedidos entregues a um assinante em 24 horas. O excedente espera o dia seguinte, dentro do prazo de entrega. */
 export function tetoDiarioDePedidos(): number {
@@ -18,7 +19,8 @@ export function tetoDiarioDePedidos(): number {
 export async function distribuirLead(opts: { leadId: string }) {
   if (!ofertaVagaCidadeHabilitada()) return distribuirLeadModeloNovo(opts.leadId);
   const lead = await prisma.lead.findUniqueOrThrow({ where: { id: opts.leadId } });
-  if (!lead.verifiedAt || !lead.consentAt) return { distribuido: false, motivo: "sem_consentimento_confirmado" };
+  // Trava única de repasse (fase 6): consentimento vivo, dentro de 7 dias, não revogado/expirado, telefone não apagado.
+  if (!podeRepassar(lead)) return { distribuido: false, motivo: "sem_consentimento_confirmado" };
   const seat = await prisma.territorySeat.findUnique({ where: { territorySlug: lead.territorySlug } });
   if (!seat) return { distribuido: false, motivo: "sem_assinante" };
   const professional = await prisma.professional.findUnique({ where: { id: seat.professionalId } });

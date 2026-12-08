@@ -15,7 +15,8 @@
     "test:portfolio": "node --test tests/portfolio.test.cjs",
     "test:fase1": "node --test tests/fase1.test.cjs",
     "test:modelo-novo": "node --test tests/modelo-novo.test.cjs",
-    "test:cobranca-runtime": "node --test tests/cobranca-runtime.test.cjs"
+    "test:cobranca-runtime": "node --test tests/cobranca-runtime.test.cjs",
+    "test:legal": "node --test tests/legal.test.cjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

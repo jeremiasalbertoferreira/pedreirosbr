@@ -8,6 +8,8 @@ import { processarInadimplencia } from "../../../../lib/asaas";
 import { inicioDaJanelaDeEntrega, expirarPedidosAntigos } from "../../../../lib/pedidos";
 import { expirarOfertasPagas, expirarEntregasVencidas } from "../../../../lib/modelo-novo";
 import { limparAguardandoExpiradas } from "../../../../lib/perfil-publico/fotos";
+import { carregarDisjuntor } from "../../../../lib/disjuntor";
+import { rodarRetencaoLgpdSeDevido } from "../../../../lib/retencao";
 
 /** Limite de segurança de pedidos distribuídos por execução do worker. */
 function maxDistribuicaoPorExecucao(): number {
@@ -18,6 +20,9 @@ function maxDistribuicaoPorExecucao(): number {
 export async function POST(req: NextRequest) {
   if (!segredoIgual(req.headers.get("authorization"), process.env.INTERNAL_JOB_TOKEN ? `Bearer ${process.env.INTERNAL_JOB_TOKEN}` : undefined)) return NextResponse.json({ ok: false }, { status: 403 });
   try {
+    // Disjuntor da cobrança (fase 6): recarrega o estado do SystemState para o cache do processo antes de
+    // qualquer decisão de emissão desta execução.
+    await carregarDisjuntor(prisma);
     await processarInadimplencia();
     // Modelo novo: libera ofertas paradas (24 h) e cancela ofertas de pedidos já vencidos (7 dias).
     await expirarOfertasPagas();
@@ -54,6 +59,14 @@ export async function POST(req: NextRequest) {
     await prisma.lead.deleteMany({ where: { verifiedAt: null, createdAt: { lt: new Date(Date.now() - 7 * 86400000) } } });
     // Medição de origem/cliques: sem identificador, mas não precisa ficar para sempre. Guardada por 13 meses.
     await prisma.eventoTrafego.deleteMany({ where: { createdAt: { lt: new Date(Date.now() - 395 * 86400000) } } });
+    // Retenção LGPD (fase 6): no máximo 1x/dia, anonimiza o telefone/descrição de pedidos sem finalidade.
+    await rodarRetencaoLgpdSeDevido(prisma);
+    // Mensagens já enviadas/entregues podem carregar o telefone do cliente (payload/recipient): apaga as
+    // terminais antigas para a cópia não sobreviver indefinidamente. Ativas (PENDING/SENDING) ficam; REVIEW
+    // fica por mais tempo (precisa de conferência) e depois também sai.
+    const diasMsg = 30 * 86400000;
+    await prisma.outboundMessage.deleteMany({ where: { state: { in: ["SENT", "DELIVERED"] }, updatedAt: { lt: new Date(Date.now() - diasMsg) } } });
+    await prisma.outboundMessage.deleteMany({ where: { state: { in: ["REVIEW", "FAILED"] }, updatedAt: { lt: new Date(Date.now() - 3 * diasMsg) } } });
     // Sinal de vida: /api/health e o diagnóstico mostram quando o worker rodou pela última vez.
     const agora = new Date().toISOString();
     await prisma.systemState.upsert({ where: { key: "jobs:lastRunAt" }, create: { key: "jobs:lastRunAt", value: agora }, update: { value: agora } });

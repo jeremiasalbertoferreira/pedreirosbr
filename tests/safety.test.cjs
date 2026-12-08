@@ -860,7 +860,8 @@ test('cliente recebe a situação real da cidade: sem profissional ativo ou com 
   await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
   await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
   await pedirEConfirmar('com-assinante', { whatsapp: '11955550005' });
-  assert.ok(textos().some(t => t.includes('profissional do PedreirosBR em São Paulo')));
+  // Consentimento v2 (fase 6): contato a um profissional por vez, que pode pagar uma taxa; só quem aceitar recebe.
+  assert.ok(textos().some(t => t.includes('São Paulo') && t.includes('um profissional por vez') && t.includes('pode pagar uma taxa')));
 });
 
 

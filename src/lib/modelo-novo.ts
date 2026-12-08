@@ -17,6 +17,7 @@ import {
   assinaturaValorCentavos, reaisDeCentavos,
 } from "./proposta";
 import { JANELA_ENTREGA_DIAS, inicioDaJanelaDeEntrega, recontarLeadsTerritorio } from "./pedidos";
+import { podeRepassar } from "./repasse";
 import {
   cobrancaAutomaticaHabilitada, gerarCobrancaCliente, cancelarCobrancaCliente,
   prepararAssinaturaPedreiro, emitirAssinaturaPedreiro,
@@ -41,11 +42,12 @@ const STATUS_BLOQUEADO = ["bloqueado", "banido"];
  * do pedido e com o consentimento do cliente vigente (sem SAIR). `recebePedidos` é exigido para
  * grátis/assinatura; para PAGO já pago, o telefone é devido mesmo que o profissional tenha pausado depois.
  */
-export function elegivelParaEntrega(prof: { verifiedAt: Date | null; recebePedidos: boolean; status: string; territorySlug: string }, lead: { verifiedAt: Date | null; consentAt: Date | null; territorySlug: string; createdAt: Date }, opts: { exigeRecebePedidos: boolean }): boolean {
+export function elegivelParaEntrega(prof: { verifiedAt: Date | null; recebePedidos: boolean; status: string; territorySlug: string }, lead: { verifiedAt: Date | null; consentAt: Date | null; territorySlug: string; createdAt: Date; deliveryState: string; whatsapp: string }, opts: { exigeRecebePedidos: boolean }): boolean {
   if (!prof.verifiedAt || STATUS_BLOQUEADO.includes(prof.status)) return false;
   if (prof.territorySlug !== lead.territorySlug) return false;
   if (opts.exigeRecebePedidos && !prof.recebePedidos) return false;
-  return !!lead.verifiedAt && !!lead.consentAt && lead.createdAt >= inicioDaJanelaDeEntrega();
+  // Trava única de repasse (fase 6): consentimento vivo, dentro de 7 dias, não revogado/expirado e telefone não apagado.
+  return podeRepassar(lead);
 }
 
 /**
@@ -126,8 +128,9 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
   if (!lead) return { distribuido: false, motivo: "lead_inexistente" };
   if (!lead.verifiedAt || !lead.consentAt) return { distribuido: false, motivo: "sem_consentimento_confirmado" };
   if (lead.deliveryState !== "WAITING_PROFESSIONAL") return { distribuido: false, motivo: "nao_aguardando" };
-  // Pedido fora do prazo de 7 dias nunca é oferecido (a expiração o marca EXPIRED no worker).
-  if (lead.createdAt < inicioDaJanelaDeEntrega()) return { distribuido: false, motivo: "fora_do_prazo" };
+  // Trava única de repasse (fase 6): consentimento vivo, dentro dos 7 dias, não revogado/expirado,
+  // telefone não apagado. Pedido fora do prazo é marcado EXPIRED pela expiração do worker.
+  if (!podeRepassar(lead)) return { distribuido: false, motivo: "fora_do_prazo" };
 
   // A mesma pessoa, já com entrega ativa/entregue na cidade na janela, não vira um segundo repasse.
   const repetido = await prisma.lead.findFirst({
@@ -300,6 +303,8 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   if (msgTimestamp && oferta.ofertaEnviadaEm && msgTimestamp * 1000 < oferta.ofertaEnviadaEm.getTime()) return null;
   const primeiroNome = professional.nome.split(" ")[0];
   const cidade = labelCidade(oferta.lead.territorySlug);
+  // Preço que será cobrado = o PERSISTIDO na oferta (o que ele viu), nunca o do ambiente agora.
+  const precoOferta = reaisDeCentavos(oferta.valorCentavos ?? precoPorClienteCentavos());
   // Elegibilidade (B5): pedido pode ter vencido/perdido consentimento, ou o profissional pode ter sido
   // bloqueado/mudado de cidade entre a oferta e o aceite. Não exige recebePedidos (ele está pagando).
   if (!elegivelParaEntrega(professional, oferta.lead, { exigeRecebePedidos: false })) {
@@ -318,11 +323,11 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
       where: { id: oferta.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] }, paymentId: null },
       data: { estado: "AGUARDANDO_PAGAMENTO", cobrancaEstado: "AGUARDANDO_CPF" },
     });
-    return `${primeiroNome}, para emitir a cobrança de ${textoPrecoPorCliente()} deste cliente de ${cidade} (Pix), envie seu CPF ou CNPJ, só os números. Você só recebe o telefone depois do pagamento. Para dispensar, responda NAO QUERO.`;
+    return `${primeiroNome}, para emitir a cobrança de ${precoOferta} deste cliente de ${cidade} (Pix), envie seu CPF ou CNPJ, só os números. Você só recebe o telefone depois do pagamento. Para dispensar, responda NAO QUERO.`;
   }
   const cobranca = await gerarCobrancaCliente(oferta.id);
   if (cobranca.ok && cobranca.link) {
-    return `Fechado, ${primeiroNome}! Para receber o telefone deste cliente de ${cidade} (${textoPrecoPorCliente()}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato por aqui. A cobrança vale por 24 h; sem pagamento, ela é cancelada e o pedido segue para outro profissional. Para dispensar agora, responda NAO QUERO. 🧱`;
+    return `Fechado, ${primeiroNome}! Para receber o telefone deste cliente de ${cidade} (${precoOferta}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato por aqui. A cobrança vale por 24 h; sem pagamento, ela é cancelada e o pedido segue para outro profissional. Para dispensar agora, responda NAO QUERO. 🧱`;
   }
   if (cobranca.motivo === "ainda_tem_gratis") {
     // A cota grátis voltou (ex.: uma entrega grátis falhou): não cobra; o pedido volta à distribuição.
@@ -440,13 +445,13 @@ export async function tratarCpfModeloNovo(professional: Professional, soNumeros:
   await prisma.professional.update({ where: { id: professional.id }, data: { cpf: soNumeros } });
   if (ofertaCpf) {
     const cidade = labelCidade(ofertaCpf.lead.territorySlug);
-    if (!ofertaCpf.lead.verifiedAt || !ofertaCpf.lead.consentAt || ofertaCpf.lead.createdAt < inicioDaJanelaDeEntrega()) {
+    if (!podeRepassar(ofertaCpf.lead)) {
       await liberarOferta(ofertaCpf.id, ofertaCpf.leadId, "EXPIRADO");
       return `${primeiroNome}, este pedido de ${cidade} expirou e não está mais disponível. Nada foi cobrado.`;
     }
     const cobranca = await gerarCobrancaCliente(ofertaCpf.id);
     if (cobranca.ok && cobranca.link) {
-      return `CPF recebido, ${primeiroNome}. Para receber o telefone deste cliente de ${cidade} (${textoPrecoPorCliente()}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato. A cobrança vale por 24 h. Para dispensar, responda NAO QUERO.`;
+      return `CPF recebido, ${primeiroNome}. Para receber o telefone deste cliente de ${cidade} (${reaisDeCentavos(ofertaCpf.valorCentavos ?? precoPorClienteCentavos())}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, envio o contato. A cobrança vale por 24 h. Para dispensar, responda NAO QUERO.`;
     }
     return `Recebido, ${primeiroNome}. Sua solicitação precisa de conferência antes de continuar. Não é necessário repetir; esta mensagem não confirma cobrança nem pagamento.`;
   }
@@ -539,6 +544,19 @@ export async function registrarPagamentoParaConciliacao(leadDeliveryId: string):
   await prisma.$transaction(async tx => {
     const d = await tx.leadDelivery.findUnique({ where: { id: leadDeliveryId } });
     if (!d || d.estado === "ENTREGUE") return; // já entregue: não mexe
+    await marcarPagamentoParaRevisao(tx, leadDeliveryId);
+  });
+}
+
+/**
+ * Pix já pago cuja entrega do telefone não pôde acontecer (SAIR/expiração entre o pagamento e o envio do
+ * outbox). Encaminha ao mesmo fluxo de conciliação/estorno (cobrancaEstado REVIEW + aviso ao operador e ao
+ * profissional), para não ficar um pagamento sem contato e fora da fila financeira. Idempotente.
+ */
+export async function revisarEntregaPaga(leadDeliveryId: string): Promise<void> {
+  await prisma.$transaction(async tx => {
+    const d = await tx.leadDelivery.findUnique({ where: { id: leadDeliveryId } });
+    if (!d || d.tipo !== "PAGO" || !d.paymentId || d.cobrancaEstado === "REVIEW") return;
     await marcarPagamentoParaRevisao(tx, leadDeliveryId);
   });
 }

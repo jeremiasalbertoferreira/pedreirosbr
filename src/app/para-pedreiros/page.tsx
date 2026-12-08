@@ -8,7 +8,7 @@ import {
   pedidosGratisLimite,
   textoPrecoPorCliente,
   textoAssinaturaMensal,
-  modeloPorClienteAtivo,
+  estadoCobranca,
   propostaFormulario,
 } from "../../lib/proposta";
 
@@ -21,9 +21,12 @@ export const dynamic = "force-dynamic";
 export async function generateMetadata(): Promise<Metadata> {
   const gratis = pedidosGratisLimite();
   const precoCliente = textoPrecoPorCliente();
-  const metaCobranca = modeloPorClienteAtivo()
+  const estado = estadoCobranca();
+  const metaCobranca = estado === "ativa"
     ? `Os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`
-    : `A cobrança está em implantação: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`;
+    : estado === "pausada"
+      ? `A cobrança está temporariamente pausada: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`
+      : `A cobrança está em implantação: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`;
   return {
     title: "Para pedreiros: perfil grátis e clientes de obra no WhatsApp",
     description:
@@ -43,8 +46,14 @@ export default function ParaPedreirosPage() {
   const gratis = pedidosGratisLimite();
   const precoCliente = textoPrecoPorCliente();
   const assinatura = textoAssinaturaMensal();
-  const emImplantacao = !modeloPorClienteAtivo();
-  const prefixo = emImplantacao ? "Em implantação: " : "";
+  const estado = estadoCobranca();
+  const emImplantacao = estado !== "ativa"; // implantação OU pausada: a cobrança não está ativa agora
+  const prefixo = estado === "pausada" ? "Cobrança pausada: " : estado === "implantacao" ? "Em implantação: " : "";
+  const fraseRecebimento = estado === "ativa"
+    ? "você passa a recebê-los no WhatsApp"
+    : estado === "pausada"
+      ? "a cobrança está temporariamente pausada e, por enquanto, nada é cobrado"
+      : "o recebimento está sendo liberado por aqui";
   return (
     <div className="space-y-12">
 
@@ -56,7 +65,7 @@ export default function ParaPedreirosPage() {
         </h1>
         <p className="mt-4 max-w-2xl text-lg text-ink-soft">
           Donos de obra usam nossas calculadoras e pedem contato de um profissional. Crie seu perfil de graça e já
-          escolha receber esses contatos — {emImplantacao ? "o recebimento está sendo liberado por aqui" : "você passa a recebê-los no WhatsApp"}.
+          escolha receber esses contatos — {fraseRecebimento}.
           {" "}{emImplantacao
             ? `Como a cobrança vai funcionar: os primeiros ${gratis} clientes grátis; depois, ${precoCliente} por cliente ou a assinatura de ${assinatura}/mês.`
             : `Os primeiros ${gratis} clientes são grátis; depois, ${precoCliente} por cliente ou a assinatura de ${assinatura}/mês.`}
@@ -106,7 +115,7 @@ export default function ParaPedreirosPage() {
           <div>
             <p className="font-display text-3xl font-black text-accent-dark">Começa grátis</p>
             <p className="mt-1 text-sm text-ink-soft">
-              {emImplantacao ? "Quando a cobrança entrar, os" : "Os"} primeiros {gratis} clientes não custam nada. Você avalia o valor de cada contato para o seu negócio antes de pagar qualquer coisa.
+              {estado === "ativa" ? "Os" : estado === "pausada" ? "Quando a cobrança voltar, os" : "Quando a cobrança entrar, os"} primeiros {gratis} clientes não custam nada. Você avalia o valor de cada contato para o seu negócio antes de pagar qualquer coisa.
             </p>
           </div>
           <div>

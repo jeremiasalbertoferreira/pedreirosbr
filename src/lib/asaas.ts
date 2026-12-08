@@ -3,14 +3,17 @@ import { prisma } from "./db";
 import { avaliarDemandaCidade, reservaDispensaPortao } from "./demanda";
 import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada, precoPorClienteCentavos, pedidosGratisLimite } from "./proposta";
 import { getCidade } from "./data/cidades";
-import { inicioDaJanelaDeEntrega } from "./pedidos";
+import { disjuntorPausado } from "./disjuntor";
+import { podeRepassar } from "./repasse";
 
 export function asaasConfigurado(): boolean {
   return !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "");
 }
 
 export function cobrancaAutomaticaHabilitada(): boolean {
-  return process.env.ASAAS_BILLING_ENABLED === "true" && asaasConfigurado();
+  // Disjuntor da cobrança (fase 6): pausado, nenhuma cobrança NOVA é emitida nem oferta paga nasce.
+  // É a UMA decisão — todos os pontos de emissão/oferta chamam esta função.
+  return process.env.ASAAS_BILLING_ENABLED === "true" && asaasConfigurado() && !disjuntorPausado();
 }
 
 /**
@@ -360,8 +363,9 @@ export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<Resu
   const prof = d.professional;
   if (!prof.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado", leadDeliveryId };
   if (!prof.cpf) return { ok: false, motivo: "cpf_ausente", leadDeliveryId };
-  // O pedido pode ter vencido (7 dias) ou perdido o consentimento enquanto esperava.
-  if (!d.lead || !d.lead.verifiedAt || !d.lead.consentAt || d.lead.createdAt < inicioDaJanelaDeEntrega()) {
+  // O pedido pode ter vencido (7 dias), perdido o consentimento, sido revogado ou anonimizado enquanto
+  // esperava. Trava única de repasse (fase 6): não emite a cobrança se o pedido não puder mais ser repassado.
+  if (!d.lead || !podeRepassar(d.lead)) {
     return { ok: false, motivo: "pedido_expirado", leadDeliveryId };
   }
   // Cobra o preço PERSISTIDO na oferta (o que o profissional viu), não o do ambiente agora.
@@ -381,6 +385,12 @@ export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<Resu
   try {
     const customerId = d.customerId ?? await obterOuCriarCustomerAsaas({ professionalId: prof.id, nome: prof.nome, whatsapp: prof.whatsapp, cpf: prof.cpf });
     if (!d.customerId) await prisma.leadDelivery.update({ where: { id: leadDeliveryId }, data: { customerId } });
+    // Disjuntor (fase 6): se a cobrança foi pausada entre o gate inicial e agora (ex.: durante a criação do
+    // cliente), NÃO emite o Pix. Libera a reserva (volta a OFERECIDO) e não dispara o POST de pagamento.
+    if (disjuntorPausado()) {
+      await prisma.leadDelivery.updateMany({ where: { id: leadDeliveryId, cobrancaEstado: "CRIANDO", paymentId: null }, data: { estado: "OFERECIDO", cobrancaEstado: null } });
+      return { ok: false, motivo: "cobranca_desabilitada", leadDeliveryId };
+    }
     const payment = await asaasFetch<{ id?: string; invoiceUrl?: string }>("/payments", { method: "POST", body: JSON.stringify({
       customer: customerId, billingType: "PIX", value: valorCentavos / 100,
       dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
@@ -509,6 +519,12 @@ export async function emitirAssinaturaPedreiro(opts: { professionalId: string; c
       `/subscriptions?customer=${encodeURIComponent(customerId)}`, { method: "GET" },
     );
     if (!Array.isArray(previous.data) || previous.hasMore || previous.data.length) throw new Error("assinatura_legada_requer_reconciliacao");
+    // Disjuntor (fase 6): pausa entre o gate inicial e agora não deixa emitir recorrência nova. Volta a
+    // intenção para AGUARDANDO_CONFIRMACAO (sem assinatura criada) e não dispara o POST.
+    if (disjuntorPausado()) {
+      await prisma.billingSubscription.updateMany({ where: { ...where, state: "EMITINDO", subscriptionId: null }, data: { state: "AGUARDANDO_CONFIRMACAO" } });
+      return { ok: false, motivo: "cobranca_desabilitada" };
+    }
     const subscription = await asaasFetch<{ id?: string }>("/subscriptions", { method: "POST", body: JSON.stringify({
       customer: customerId, billingType: "UNDEFINED", value: valorMensal,
       nextDueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10), cycle: "MONTHLY",
