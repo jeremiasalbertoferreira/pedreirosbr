@@ -109,6 +109,13 @@ model Professional {
   verifiedAt DateTime?
   consentAt DateTime?
   consentVersion String?
+  // Perfil público opcional (/pedreiro/[slug]). Só aparece com PERFIL_PUBLICO_ENABLED=true E opt-in do pedreiro.
+  // O endereço (slug) é sorteado na primeira publicação, nunca derivado do telefone; fica guardado se ele despublicar.
+  perfilPublicoOptIn    Boolean  @default(false)
+  perfilPublicoOptInEm  DateTime?
+  perfilWhatsappPublico Boolean  @default(false) // botão "Chamar no WhatsApp" na página pública; escolha separada
+  perfilBio             String?
+  perfilServicos        String[] @default([])
 }
 
 model VerificationRequest {
