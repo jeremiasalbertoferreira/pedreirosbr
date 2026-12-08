@@ -12,6 +12,7 @@
     "test:quantidades": "node --test tests/quantidades.test.cjs",
     "test:monetizacao": "node --test tests/monetizacao.test.cjs",
     "test:perfil": "node --test tests/perfil-publico.test.cjs",
+    "test:perfil2": "node --test tests/perfil2.test.cjs",
     "test:portfolio": "node --test tests/portfolio.test.cjs",
     "test:fase1": "node --test tests/fase1.test.cjs",
     "test:modelo-novo": "node --test tests/modelo-novo.test.cjs",

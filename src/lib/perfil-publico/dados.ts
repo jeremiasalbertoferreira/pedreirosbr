@@ -1,6 +1,7 @@
 import { prisma } from "../db";
 import { getCidade } from "../data/cidades";
 import { SITE_URL } from "../../oficios";
+import { nomesEspecialidades } from "../../oficios/especialidades";
 import { perfilPublicoHabilitado, portfolioHabilitado } from "./config";
 import { nomesServicosPerfil } from "./servicos";
 import { slugPerfilValido } from "./slug";
@@ -33,6 +34,8 @@ export type PerfilPublico = {
   cidade: { slug: string; nome: string; uf: string } | null;
   bio: string | null;
   servicos: string[];
+  /** Especialidades (multi-ofício, fase 8), por extenso. Só informação; o roteamento por ofício vem na fase 9. */
+  oficios: string[];
   /** Fotos APROVADAS do portfólio (vazio se o portfólio estiver desligado). */
   fotos: FotoGaleria[];
   /** Disponibilidade só de exibição; null se não informada ou com mais de 30 dias sem atualização. */
@@ -65,25 +68,41 @@ export async function buscarPerfilPublico(slug: string): Promise<PerfilPublico |
   if (!perfilPublicoHabilitado() || !slugPerfilValido(slug)) return null;
   const p = await prisma.professional.findFirst({
     where: { ...FILTRO_PERFIL_PUBLICO, slug },
-    select: {
-      id: true, slug: true, nome: true, oficio: true, territorySlug: true, perfilBio: true, perfilServicos: true,
-      perfilWhatsappPublico: true, whatsapp: true, perfilPublicoOptInEm: true, updatedAt: true,
-      disponivelAPartirDe: true, diasAtendimento: true, disponibilidadeAtualizadaEm: true,
-    },
+    select: PERFIL_SELECT,
   });
   if (!p?.slug) return null;
+  const fotos = await listarFotosAprovadas(p.id);
+  return montarPerfilPublico(p, fotos);
+}
+
+/** Campos lidos do Professional para montar o perfil (CPF nunca sai daqui). */
+const PERFIL_SELECT = {
+  id: true, slug: true, nome: true, oficio: true, territorySlug: true, perfilBio: true, perfilServicos: true,
+  perfilOficios: true, perfilWhatsappPublico: true, whatsapp: true, perfilPublicoOptInEm: true, updatedAt: true,
+  disponivelAPartirDe: true, diasAtendimento: true, disponibilidadeAtualizadaEm: true,
+} as const;
+
+type ProfRow = {
+  slug: string | null; nome: string; oficio: string; territorySlug: string; perfilBio: string | null;
+  perfilServicos: string[]; perfilOficios: string[]; perfilWhatsappPublico: boolean; whatsapp: string;
+  perfilPublicoOptInEm: Date | null; updatedAt: Date; disponivelAPartirDe: Date | null;
+  diasAtendimento: string[]; disponibilidadeAtualizadaEm: Date | null;
+};
+
+/** Monta o PerfilPublico a partir da linha do Professional e das fotos aprovadas. Fonte única do formato. */
+function montarPerfilPublico(p: ProfRow, fotos: FotoGaleria[]): PerfilPublico {
   const cidade = getCidade(p.territorySlug);
   const bio = p.perfilBio?.trim() || null;
-  const fotos = await listarFotosAprovadas(p.id);
   const dispVisivel = disponibilidadeVisivel(p.disponibilidadeAtualizadaEm);
   const temDisp = dispVisivel && !!(p.disponivelAPartirDe || p.diasAtendimento.length);
   return {
-    slug: p.slug,
+    slug: p.slug ?? "",
     nome: p.nome.trim(),
     oficio: p.oficio,
     cidade: cidade ? { slug: cidade.slug, nome: cidade.nome, uf: cidade.uf } : null,
     bio,
     servicos: nomesServicosPerfil(p.perfilServicos),
+    oficios: nomesEspecialidades(p.perfilOficios ?? []),
     fotos,
     disponibilidade: temDisp
       ? {
@@ -99,6 +118,69 @@ export async function buscarPerfilPublico(slug: string): Promise<PerfilPublico |
     publicadoEm: p.perfilPublicoOptInEm,
     atualizadoEm: p.updatedAt,
   };
+}
+
+/**
+ * Prévia PRIVADA de um perfil pelo id do profissional (fase 8). Mostra exatamente como o perfil VAI FICAR,
+ * mesmo que ainda não esteja publicado — mas só de um cadastro ativo e verificado (nunca de dado raspado).
+ * Devolve também se já está publicado. A rota que usa isto responde noindex e não entra em sitemap.
+ */
+export async function buscarPerfilPrevia(professionalId: string): Promise<{ perfil: PerfilPublico; publicado: boolean } | null> {
+  if (!perfilPublicoHabilitado()) return null;
+  const p = await prisma.professional.findFirst({
+    where: { id: professionalId, verifiedAt: { not: null }, status: { notIn: STATUS_SEM_PERFIL }, slug: { not: null } },
+    select: { ...PERFIL_SELECT, perfilPublicoOptIn: true },
+  });
+  if (!p?.slug) return null;
+  const fotos = await listarFotosAprovadas(p.id);
+  return { perfil: montarPerfilPublico(p, fotos), publicado: p.perfilPublicoOptIn };
+}
+
+export type PerfilCartaoCidade = {
+  slug: string;
+  nome: string;
+  oficios: string[];
+  servicos: string[];
+  disponivel: boolean;
+};
+
+/**
+ * Perfis PUBLICADOS de uma cidade para o bloco "Pedreiros em [cidade]" (fase 8). Ordem publicada e simples:
+ * quem tem disponibilidade visível primeiro; depois, atividade mais recente (updatedAt). Só perfis publicados
+ * e ativos. Lista vazia com a flag desligada ou banco indisponível (a página então mostra só o CTA normal).
+ */
+export async function listarPerfisPublicadosDaCidade(territorySlug: string, limite = 12): Promise<PerfilCartaoCidade[]> {
+  if (!perfilPublicoHabilitado()) return [];
+  try {
+    const rows = await prisma.professional.findMany({
+      where: { ...FILTRO_PERFIL_PUBLICO, territorySlug },
+      select: {
+        slug: true, nome: true, perfilServicos: true, perfilOficios: true, updatedAt: true,
+        disponivelAPartirDe: true, diasAtendimento: true, disponibilidadeAtualizadaEm: true,
+      },
+      orderBy: { updatedAt: "desc" },
+      take: 200,
+    });
+    const cartoes = rows
+      .filter((r) => r.slug && slugPerfilValido(r.slug))
+      .map((r) => {
+        const dispVisivel = disponibilidadeVisivel(r.disponibilidadeAtualizadaEm);
+        const disponivel = dispVisivel && !!(r.disponivelAPartirDe || r.diasAtendimento.length);
+        return {
+          slug: r.slug!,
+          nome: r.nome.trim(),
+          oficios: nomesEspecialidades(r.perfilOficios ?? []),
+          servicos: nomesServicosPerfil(r.perfilServicos ?? []),
+          disponivel,
+          ordem: r.updatedAt.getTime(),
+        };
+      });
+    // Disponíveis primeiro; depois mais recente (updatedAt desc).
+    cartoes.sort((a, b) => (Number(b.disponivel) - Number(a.disponivel)) || (b.ordem - a.ordem));
+    return cartoes.slice(0, limite).map((c) => ({ slug: c.slug, nome: c.nome, oficios: c.oficios, servicos: c.servicos, disponivel: c.disponivel }));
+  } catch {
+    return [];
+  }
 }
 
 /**

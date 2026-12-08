@@ -86,9 +86,15 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           ...(existing && existing.territorySlug !== data.territorySlug ? { createdAt: new Date(), status: "capturado" } : {}),
         } });
         const proposta = descricaoPropostaPedreiro();
+        // Onboarding do perfil (fase 8): o pedreiro monta o perfil aqui pelo WhatsApp (texto ou áudio),
+        // vê a prévia e só publica com PUBLICAR. Mostramos o exemplo de como fica.
+        const montarPerfil =
+          "Seu perfil é grátis: me conte por aqui o que você faz, os bairros que atende e há quanto tempo trabalha " +
+          "(pode mandar um ÁUDIO ou escrever começando com BIO:), e mande até 3 fotos de obra. Veja como fica: " +
+          "pedreirosbr.com.br/pedreiro/exemplo. Quando gostar, envie PREVIA para ver o seu e PUBLICAR PERFIL para colocar no ar.";
         response = querReceber
-          ? `Cadastro confirmado no PedreirosBR, ${primeiroNome}! Seu perfil é grátis — para publicá-lo, envie PUBLICAR PERFIL. Você marcou que quer receber os contatos de clientes da sua cidade. ${proposta} Para parar quando quiser, envie PARAR PEDIDOS.`
-          : `Cadastro confirmado no PedreirosBR, ${primeiroNome}! Seu perfil é grátis — para publicá-lo, envie PUBLICAR PERFIL. Quando quiser receber os contatos de clientes, envie RECEBER PEDIDOS. ${proposta}`;
+          ? `Cadastro confirmado no PedreirosBR, ${primeiroNome}! ${montarPerfil} Você marcou que quer receber os contatos de clientes da sua cidade. ${proposta} Para parar quando quiser, envie PARAR PEDIDOS.`
+          : `Cadastro confirmado no PedreirosBR, ${primeiroNome}! ${montarPerfil} Quando quiser receber os contatos de clientes, envie RECEBER PEDIDOS. ${proposta}`;
       }
     } else {
       const lead = await tx.lead.findUniqueOrThrow({ where: { id: data.leadId } });

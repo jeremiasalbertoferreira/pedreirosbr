@@ -81,6 +81,13 @@ model Lead {
   origem      String   // "calculadora" | "orcamento_pdf" | "pagina_cidade"
   resultado   Json?    // snapshot do cálculo que originou o lead
   distribuido Boolean  @default(false)
+  // Pedido NOMINAL (fase 8): "Pedir orçamento a [Nome]". Quando preenchido, o pedido vai PRIMEIRO a este
+  // profissional (mesmo medidor grátis → pago → assinatura, mesma trava de repasse). Nulo = pedido comum.
+  preferredProfessionalId String?
+  // Fallback do pedido nominal: null (ainda com o nomeado) | PERGUNTADO (o nomeado não aceitou e o cliente
+  // foi perguntado se aceita outro) | LIBERADO (cliente disse SIM → distribuição normal) | RECUSADO (disse NÃO).
+  // Nenhum pedido nominal vai a outro profissional sem LIBERADO.
+  nominalFallback String?
   createdAt   DateTime @default(now())
   // Última mudança do pedido (inclui a transição de estado). Base de prazo da retenção LGPD: mede a partir
   // do evento (expiração/revogação/entrega), não da criação.
@@ -178,6 +185,9 @@ model Professional {
   perfilWhatsappPublico Boolean  @default(false) // botão "Chamar no WhatsApp" na página pública; escolha separada
   perfilBio             String?
   perfilServicos        String[] @default([])
+  // Multi-ofício (fase 8): especialidades que o profissional marca (lista fechada em src/oficios/especialidades.ts).
+  // Aparece no perfil; no roteamento é só informação (o roteamento por ofício entra na fase 9). Opt-in: nasce vazio.
+  perfilOficios         String[] @default([])
   // Disponibilidade só de EXIBIÇÃO (fase 2). Não influencia a distribuição de pedidos.
   // A página oculta a disponibilidade se disponibilidadeAtualizadaEm tiver mais de 30 dias.
   disponivelAPartirDe         DateTime? // data a partir da qual o pedreiro diz atender (só a data)

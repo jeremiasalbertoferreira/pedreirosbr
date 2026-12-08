@@ -71,6 +71,10 @@ export default function ParaPedreirosPage() {
             : `Os primeiros ${gratis} clientes são grátis; depois, ${precoCliente} por cliente ou a assinatura de ${assinatura}/mês.`}
           {" "}Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.
         </p>
+        <p className="mt-4 text-sm text-ink-soft">
+          Monte seu perfil pelo WhatsApp (por texto ou áudio), veja a prévia e publique quando quiser.{" "}
+          <Link href="/pedreiro/exemplo" className="font-semibold text-accent-dark underline">Veja um exemplo de como fica</Link>.
+        </p>
       </section>
 
       {/* Formulário */}

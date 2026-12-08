@@ -294,6 +294,33 @@ export async function removerFoto(codigo: string, opts: { professionalId?: strin
   });
 }
 
+/**
+ * Apaga TODAS as fotos de um profissional de uma vez (fase 8 — APAGAR PERFIL). Marca REMOVIDA e descarta os
+ * bytes de cada foto que ainda não estava removida, preservando o registro de moderação. Devolve quantas
+ * foram apagadas. Mesma garantia do removerFoto: a imagem some do banco na hora. (Cópias de segurança
+ * diárias ainda podem conter a imagem por até 7 dias; ver docs.)
+ */
+export async function apagarTodasAsFotos(professionalId: string, ator = "pedreiro"): Promise<number> {
+  return prisma.$transaction(async (tx) => {
+    const fotos = await tx.profilePhoto.findMany({
+      where: { professionalId, status: { not: "REMOVIDA" } },
+      select: { id: true, codigo: true },
+    });
+    for (const f of fotos) {
+      await tx.profilePhoto.update({
+        where: { id: f.id },
+        data: {
+          status: "REMOVIDA", moderadaEm: new Date(), moderadaPor: ator,
+          bytes: new Uint8Array(0), tamanhoBytes: 0,
+          previewTokenHash: null, previewTokenExpiraEm: null,
+        },
+      });
+      await tx.photoModerationLog.create({ data: { photoCodigo: f.codigo, professionalId, acao: "REMOVIDA", ator } });
+    }
+    return fotos.length;
+  });
+}
+
 export type FotoGaleria = { codigo: string; largura: number; altura: number };
 
 /** Fotos APROVADAS para a galeria pública, em ordem. Vazio se o portfólio estiver desligado. */

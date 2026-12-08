@@ -18,6 +18,7 @@ import { prisma } from "../db";
 export const TIPOS_EVENTO = [
   // Funil do pedido (servidor)
   "pedido_criado",
+  "pedido_nominal",
   "pedido_verificado",
   "pedido_consentido",
   "pedido_expirado",

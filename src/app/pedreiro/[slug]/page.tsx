@@ -75,6 +75,24 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
         p.disponibilidade.dias.length ? `Atende: ${p.disponibilidade.dias.join(", ")}` : null,
       ].filter(Boolean).join(". ")
     : null;
+  // Negócio local (fase 8): descreve o profissional como prestador de serviço na cidade, só com o que ele
+  // publicou. Sem nota, sem "verificado"/"garantido": preço, prazo e execução são combinados com ele.
+  const negocio: Record<string, unknown> = {
+    "@context": "https://schema.org",
+    "@type": "HomeAndConstructionBusiness",
+    "@id": `${url}#negocio`,
+    name: p.nome,
+    url,
+    ...(p.bio ? { description: p.bio } : {}),
+    ...(p.servicos.length || p.oficios.length ? { knowsAbout: [...p.oficios, ...p.servicos] } : {}),
+    ...(p.fotos.length ? { image: p.fotos.map((f) => `${url}/foto/${f.codigo}`) } : {}),
+    ...(p.cidade
+      ? {
+          areaServed: { "@type": "City", name: p.cidade.nome },
+          address: { "@type": "PostalAddress", addressLocality: p.cidade.nome, addressRegion: p.cidade.uf, addressCountry: "BR" },
+        }
+      : {}),
+  };
   const jsonLd: Record<string, unknown>[] = [
     {
       "@context": "https://schema.org",
@@ -86,6 +104,7 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
       mainEntity: pessoa,
       publisher: { "@id": `${SITE_URL}/#organizacao` },
     },
+    negocio,
     {
       "@context": "https://schema.org",
       "@type": "BreadcrumbList",
@@ -115,11 +134,21 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
             <p className="mt-1 text-ink-soft">
               Pedreiro{cidadeLabel ? <> em <Link href={`/pedreiro-em/${p.cidade!.slug}`} className="font-semibold text-accent-dark underline">{cidadeLabel}</Link></> : null}
             </p>
+            {p.oficios.length > 0 && (
+              <p className="mt-1 text-sm text-ink-soft">{p.oficios.join(" · ")}</p>
+            )}
           </div>
         </div>
 
-        {contato && (
-          <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+        <div className="mt-5 flex flex-col gap-2 sm:flex-row">
+          {/* CTA principal: "Pedir orçamento" (nunca "Contratar"). Leva ao pedido nominal. */}
+          <Link
+            href={`/pedreiro/${p.slug}/orcamento`}
+            className="inline-flex min-h-12 items-center justify-center rounded-xl bg-accent px-5 py-3 font-display text-lg font-bold text-white hover:bg-accent-dark"
+          >
+            Pedir orçamento
+          </Link>
+          {contato && (
             <a
               href={contato}
               target="_blank"
@@ -128,8 +157,8 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
             >
               Chamar {primeiroNome} no WhatsApp
             </a>
-          </div>
-        )}
+          )}
+        </div>
       </header>
 
       {p.bio && (

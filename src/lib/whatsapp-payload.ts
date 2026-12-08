@@ -1,5 +1,6 @@
 export interface MidiaImagem { id: string; mime?: string; }
-export interface MensagemMeta { id: string; from: string; type: "text" | "image"; text: { body: string }; image?: MidiaImagem; timestamp?: number; }
+export interface MidiaAudio { id: string; mime?: string; }
+export interface MensagemMeta { id: string; from: string; type: "text" | "image" | "audio"; text: { body: string }; image?: MidiaImagem; audio?: MidiaAudio; timestamp?: number; }
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("payload_invalido");
   return value as Record<string, unknown>;
@@ -61,8 +62,8 @@ export function mensagensDoNumero(payload: unknown, phoneId: string): MensagemMe
       if (!Array.isArray(value.messages)) throw new Error("payload_invalido");
       for (const item of value.messages) {
         const m = record(item);
-        // Só texto e imagem interessam; outros tipos (áudio, documento, status) são ignorados.
-        if (m.type !== "text" && m.type !== "image") continue;
+        // Texto, imagem e áudio (onboarding por voz, fase 8) interessam; outros tipos são ignorados.
+        if (m.type !== "text" && m.type !== "image" && m.type !== "audio") continue;
         if (typeof m.id !== "string" || !m.id || m.id.length > 512 || typeof m.from !== "string") throw new Error("payload_invalido");
         // Remetente de fora do Brasil não é erro do envelope: é só uma mensagem que não
         // atendemos. Rejeitar o lote inteiro com 400 fazia a Meta reenviar tudo, inclusive
@@ -74,6 +75,12 @@ export function mensagensDoNumero(payload: unknown, phoneId: string): MensagemMe
           const text = record(m.text);
           if (typeof text.body !== "string" || text.body.length > 4096) throw new Error("payload_invalido");
           messages.push({ id: m.id, from: m.from, type: "text", text: { body: text.body }, timestamp: ts });
+        } else if (m.type === "audio") {
+          // Áudio: media id para baixar depois. Sem media id usável, apenas ignora (janela já registrada).
+          const audio = m.audio && typeof m.audio === "object" ? (m.audio as Record<string, unknown>) : {};
+          if (typeof audio.id !== "string" || !audio.id || audio.id.length > 512) continue;
+          const mime = typeof audio.mime_type === "string" ? audio.mime_type.slice(0, 100) : undefined;
+          messages.push({ id: m.id, from: m.from, type: "audio", text: { body: "" }, audio: { id: audio.id, mime }, timestamp: ts });
         } else {
           // Imagem: guardamos o media id (para baixar depois) e a legenda, se houver. Imagem sem media id
           // usável é só ignorada (não derruba o lote com 400): a janela de 24h já é registrada à parte

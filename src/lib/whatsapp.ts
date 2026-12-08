@@ -20,6 +20,9 @@ const GRAPH_VERSION = "v21.0";
 /** Tamanho máximo que aceitamos baixar de uma mídia do WhatsApp (6 MB na entrada). */
 const MAX_MIDIA_BYTES = 6 * 1024 * 1024;
 const TIPOS_MIDIA_ACEITOS = ["image/jpeg", "image/png", "image/webp"];
+// Áudio do onboarding por voz (fase 8): tipos que o WhatsApp entrega em nota de voz/áudio.
+const TIPOS_AUDIO_ACEITOS = ["audio/ogg", "audio/mpeg", "audio/mp4", "audio/aac", "audio/amr", "audio/wav", "audio/x-wav"];
+const MAX_AUDIO_BYTES = 16 * 1024 * 1024; // 16 MB — nota de voz costuma ser bem menor
 
 export interface ResultadoEnvio {
   ok: boolean;
@@ -302,6 +305,15 @@ export type ResultadoMidia =
  * com tipo não suportado / tamanho acima de 6 MB, devolve ok:false sem baixar os bytes.
  */
 export async function baixarMidiaWhatsApp(mediaId: string): Promise<ResultadoMidia> {
+  return baixarMidiaInterna(mediaId, TIPOS_MIDIA_ACEITOS, MAX_MIDIA_BYTES);
+}
+
+/** Baixa um ÁUDIO recebido (nota de voz) no mesmo esquema de dois passos, só com tipos de áudio aceitos. */
+export async function baixarAudioWhatsApp(mediaId: string): Promise<ResultadoMidia> {
+  return baixarMidiaInterna(mediaId, TIPOS_AUDIO_ACEITOS, MAX_AUDIO_BYTES);
+}
+
+async function baixarMidiaInterna(mediaId: string, tiposAceitos: string[], maxBytes: number): Promise<ResultadoMidia> {
   const token = process.env.WHATSAPP_TOKEN;
   if (!token) return { ok: false, motivo: "nao_configurado" };
   if (typeof mediaId !== "string" || !/^[a-zA-Z0-9._-]{1,512}$/.test(mediaId)) return { ok: false, motivo: "media_id_invalido" };
@@ -315,8 +327,8 @@ export async function baixarMidiaWhatsApp(mediaId: string): Promise<ResultadoMid
     const info = (await metaResp.json().catch(() => ({}))) as { url?: string; mime_type?: string; file_size?: number };
     if (typeof info.url !== "string" || !info.url.startsWith("https://")) return { ok: false, motivo: "sem_url" };
     const mime = (info.mime_type ?? "").split(";")[0].trim().toLowerCase();
-    if (mime && !TIPOS_MIDIA_ACEITOS.includes(mime)) return { ok: false, motivo: "tipo_invalido" };
-    if (typeof info.file_size === "number" && info.file_size > MAX_MIDIA_BYTES) return { ok: false, motivo: "muito_grande" };
+    if (mime && !tiposAceitos.includes(mime)) return { ok: false, motivo: "tipo_invalido" };
+    if (typeof info.file_size === "number" && info.file_size > maxBytes) return { ok: false, motivo: "muito_grande" };
     // A URL da mídia fica no domínio da Meta; exige o mesmo token no Authorization.
     const host = new URL(info.url).hostname;
     if (!/(^|\.)(facebook\.com|fbcdn\.net|whatsapp\.net)$/.test(host)) return { ok: false, motivo: "host_invalido" };
@@ -336,7 +348,7 @@ export async function baixarMidiaWhatsApp(mediaId: string): Promise<ResultadoMid
         const { done, value } = await reader.read();
         if (done) break;
         total += value.length;
-        if (total > MAX_MIDIA_BYTES) { await reader.cancel(); return { ok: false, motivo: "muito_grande" }; }
+        if (total > maxBytes) { await reader.cancel(); return { ok: false, motivo: "muito_grande" }; }
         chunks.push(value);
       }
     } finally {

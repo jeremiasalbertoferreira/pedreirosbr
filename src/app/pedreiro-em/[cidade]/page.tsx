@@ -12,6 +12,7 @@ import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
 import { propostaFormulario, fraseCobrancaCurta } from "../../../lib/proposta";
 import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
+import { listarPerfisPublicadosDaCidade } from "../../../lib/perfil-publico/dados";
 
 const oficio = getOficioAtivo();
 
@@ -63,6 +64,8 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
 
   const { uf, reboco, muro, pintura, diariaMin, diariaMax } = referencias(c);
   const cidadesDaUF = cidadesPorUF(c.uf);
+  // Bloco "Pedreiros em [cidade]" (fase 8): só perfis PUBLICADOS. Vazio → a página mostra só o CTA normal.
+  const perfisCidade = await listarPerfisPublicadosDaCidade(c.slug);
   const { afiliados } = lerConfigMonetizacao();
   const vizinhas = cidadesDaUF.filter((x) => x.slug !== c.slug).slice(0, 8);
   // Dado próprio da cidade (população IBGE da base): posição no estado e as cidades de porte mais próximo.
@@ -148,6 +151,41 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
           <CalculadoraCidade servicos={oficio.servicos} uf={uf} cidadesDaUF={cidadesDaUF} cidade={c.slug} afiliados={afiliados} />
         </div>
       </section>
+
+      {perfisCidade.length > 0 && (
+        <section aria-labelledby="perfis-cidade-titulo" className="scroll-mt-24">
+          <h2 id="perfis-cidade-titulo" className="text-2xl font-extrabold text-neutral-900">Pedreiros em {c.nome}</h2>
+          <p className="mt-1 text-neutral-600">
+            {perfisCidade.length === 1
+              ? "1 pedreiro com perfil publicado nesta cidade. Avisamos quando houver mais."
+              : `${perfisCidade.length} pedreiros com perfil publicado nesta cidade.`}
+            {" "}Mostramos primeiro quem indicou disponibilidade; depois, quem atualizou o perfil mais recentemente.
+          </p>
+          <ul className="mt-4 grid gap-3 sm:grid-cols-2">
+            {perfisCidade.map((perfil) => (
+              <li key={perfil.slug} className="rounded-xl border border-orange-200 bg-white p-4">
+                <div className="flex items-center justify-between gap-2">
+                  <Link href={`/pedreiro/${perfil.slug}`} className="font-display text-lg font-bold text-orange-800 underline">
+                    {perfil.nome}
+                  </Link>
+                  {perfil.disponivel && (
+                    <span className="shrink-0 rounded-full bg-green-100 px-2.5 py-1 text-xs font-semibold text-green-800">Disponibilidade informada</span>
+                  )}
+                </div>
+                {(perfil.oficios.length > 0 || perfil.servicos.length > 0) && (
+                  <p className="mt-1 text-sm text-neutral-600">{[...perfil.oficios, ...perfil.servicos].slice(0, 4).join(" · ")}</p>
+                )}
+                <Link href={`/pedreiro/${perfil.slug}/orcamento`} className="mt-3 inline-block rounded-lg bg-orange-700 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-800">
+                  Pedir orçamento
+                </Link>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-neutral-500">
+            Perfis publicados pelos próprios profissionais. Preço, prazo e execução são combinados com cada um; o PedreirosBR não verifica experiência nem avalia o trabalho.
+          </p>
+        </section>
+      )}
 
       <section id="para-profissionais" className="scroll-mt-24">
         <h2 className="text-2xl font-extrabold text-neutral-900">É {oficio.nome.toLowerCase()} em {c.nome}?</h2>
