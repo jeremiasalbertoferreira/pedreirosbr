@@ -34,6 +34,13 @@ export async function criarLinkEdicao(professionalId: string, whatsapp: string):
   return `${SITE_URL}/pedreiro/editar/entrar?t=${token}`;
 }
 
+/** Verifica (SEM consumir) se o token do link é válido: existe, é PERFIL_EDIT, não usado e não vencido. */
+export async function linkEdicaoValido(token: string): Promise<boolean> {
+  if (!tokenValido(token)) return false;
+  const req = await prisma.verificationRequest.findUnique({ where: { tokenHash: sha(token) } });
+  return !!req && req.kind === "PERFIL_EDIT" && !req.consumedAt && req.expiresAt > new Date();
+}
+
 /**
  * Consome o token do link (uso único, dentro da validade) e abre uma sessão. Devolve o valor do
  * cookie e o token de CSRF, ou null se o token for inválido, vencido ou já usado.

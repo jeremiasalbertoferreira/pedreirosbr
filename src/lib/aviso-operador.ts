@@ -30,6 +30,16 @@ export function nomeModeloAvisoOperador(): string {
 }
 
 /**
+ * Modelo do aviso de FOTO (fora da janela de 24h). NÃO reutiliza "aviso_operador", cujo corpo aprovado
+ * fala em consentimento do cliente para compartilhar contato — texto falso num aviso de foto. Usa um
+ * modelo próprio (padrão "aviso_operador_foto"); enquanto ele não estiver aprovado na Meta, o aviso
+ * fora da janela fica em revisão na outbox (o aviso dentro da janela é texto livre e não depende dele).
+ */
+export function nomeModeloAvisoOperadorFoto(): string {
+  return process.env.WHATSAPP_TEMPLATE_ALERT_FOTO ?? "aviso_operador_foto";
+}
+
+/**
  * Aviso ao operador de que há uma FOTO de perfil para moderar. Texto livre (dentro da janela de 24h
  * do operador). Não contém dados do cliente nem os bytes da imagem: só o código curto da foto.
  */
@@ -59,7 +69,7 @@ export function montarAvisoOperadorFoto(codigo: string, previewUrl?: string) {
     ? `Prévia: ${previewUrl} — depois APROVAR FOTO ${c} ou REMOVER FOTO ${c}.`
     : `Responda APROVAR FOTO ${c} ou REMOVER FOTO ${c}.`;
   return {
-    template: nomeModeloAvisoOperador(),
+    template: nomeModeloAvisoOperadorFoto(),
     parametros: [
       { type: "text" as const, text: situacao },
       { type: "text" as const, text: resumo },

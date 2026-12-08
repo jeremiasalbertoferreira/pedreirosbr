@@ -210,38 +210,52 @@ export async function adicionarFotoPendente(professionalId: string, input: Buffe
 }
 
 /**
- * O pedreiro respondeu SIM à declaração de licença: promove a imagem mais recente AGUARDANDO_ACEITE
- * (dentro de 24 h) para PENDENTE, registra o aceite, gera a prévia e avisa o operador — tudo em transação.
+ * O pedreiro respondeu SIM à declaração: promove uma imagem AGUARDANDO_ACEITE (dentro de 24 h) para
+ * PENDENTE, registra o aceite, gera a prévia e avisa o operador — tudo em transação. O aceite é
+ * VINCULADO: com `codigo`, promove exatamente aquela foto; sem código, só promove se houver exatamente
+ * uma aguardando (senão devolve "ambiguo" e pede o código). A promoção é condicionada ao estado/prazo
+ * na própria escrita (updateMany com where de status e data).
  */
-export async function aceitarLicencaFoto(professionalId: string): Promise<{ ok: boolean; codigo?: string; motivo?: MotivoRecusa | "nenhuma" }> {
+export async function aceitarLicencaFoto(
+  professionalId: string,
+  codigo?: string,
+): Promise<{ ok: boolean; codigo?: string; motivo?: MotivoRecusa | "nenhuma" | "ambiguo" }> {
   if (!portfolioAtivo()) return { ok: false, motivo: "desligado" };
   const limite24h = new Date(Date.now() - ACEITE_VALIDADE_MS);
-  const foto = await prisma.profilePhoto.findFirst({
-    where: { professionalId, status: "AGUARDANDO_ACEITE", criadaEm: { gte: limite24h } },
-    orderBy: { criadaEm: "desc" },
-    select: { id: true, codigo: true },
-  });
-  if (!foto) return { ok: false, motivo: "nenhuma" };
+  const baseWhere = { professionalId, status: "AGUARDANDO_ACEITE", criadaEm: { gte: limite24h } } as const;
+
+  let alvo: { id: string; codigo: string } | null;
+  if (codigo) {
+    alvo = await prisma.profilePhoto.findFirst({ where: { ...baseWhere, codigo }, select: { id: true, codigo: true } });
+    if (!alvo) return { ok: false, motivo: "nenhuma" };
+  } else {
+    const aguardando = await prisma.profilePhoto.findMany({ where: baseWhere, orderBy: { criadaEm: "desc" }, select: { id: true, codigo: true }, take: 2 });
+    if (aguardando.length === 0) return { ok: false, motivo: "nenhuma" };
+    if (aguardando.length > 1) return { ok: false, motivo: "ambiguo" };
+    alvo = aguardando[0];
+  }
+
   const token = randomBytes(24).toString("hex");
   const res = await prisma.$transaction(async (tx) => {
     await travarProfissional(tx, professionalId);
     const publicadas = await tx.profilePhoto.count({ where: { professionalId, status: { in: ["PENDENTE", "APROVADA"] } } });
     if (publicadas >= MAX_FOTOS_PUBLICADAS) return { limite: true as const };
+    // Condiciona a promoção ao estado E ao prazo no momento da escrita.
     const upd = await tx.profilePhoto.updateMany({
-      where: { id: foto.id, status: "AGUARDANDO_ACEITE" },
+      where: { id: alvo!.id, status: "AGUARDANDO_ACEITE", criadaEm: { gte: limite24h } },
       data: {
         status: "PENDENTE", licencaAceitaEm: new Date(), licencaVersao: DECLARACAO_VERSAO, licencaOrigem: "sim", ordem: publicadas,
         previewTokenHash: sha(token), previewTokenExpiraEm: new Date(Date.now() + PREVIEW_VALIDADE_MS),
       },
     });
     if (!upd.count) return { jaFeito: true as const };
-    await tx.photoModerationLog.create({ data: { photoCodigo: foto.codigo, professionalId, acao: "ENVIADA", ator: "pedreiro" } });
-    await enfileirarAvisoFoto(tx, foto.codigo, token);
+    await tx.photoModerationLog.create({ data: { photoCodigo: alvo!.codigo, professionalId, acao: "ENVIADA", ator: "pedreiro" } });
+    await enfileirarAvisoFoto(tx, alvo!.codigo, token);
     return { ok: true as const };
   });
   if ("limite" in res) return { ok: false, motivo: "limite" };
   if ("jaFeito" in res) return { ok: false, motivo: "nenhuma" };
-  return { ok: true, codigo: foto.codigo };
+  return { ok: true, codigo: alvo!.codigo };
 }
 
 /** Aprova uma foto pendente (só o operador chama). Idempotente; foto + log na mesma transação. */
@@ -258,14 +272,23 @@ export async function aprovarFoto(codigo: string, ator = "operador"): Promise<{ 
 
 /**
  * Remove (despublica) uma foto, inclusive já aprovada. Com professionalId, só remove foto daquele
- * profissional (o próprio pedreiro). Foto + log na mesma transação.
+ * profissional (o próprio pedreiro). APAGA os bytes da imagem (campo zerado) — inclusive de fotos
+ * rejeitadas por conter dados pessoais — e preserva o registro de moderação. Foto + log na mesma
+ * transação. (Cópias de segurança diárias ainda podem conter a imagem por até 7 dias; ver docs.)
  */
 export async function removerFoto(codigo: string, opts: { professionalId?: string; ator: string }): Promise<{ ok: boolean; professionalId?: string }> {
   return prisma.$transaction(async (tx) => {
     const where = opts.professionalId ? { codigo, professionalId: opts.professionalId } : { codigo };
     const foto = await tx.profilePhoto.findFirst({ where, select: { id: true, status: true, professionalId: true } });
     if (!foto || foto.status === "REMOVIDA") return { ok: false };
-    await tx.profilePhoto.update({ where: { id: foto.id }, data: { status: "REMOVIDA", moderadaEm: new Date(), moderadaPor: opts.ator, previewTokenHash: null, previewTokenExpiraEm: null } });
+    await tx.profilePhoto.update({
+      where: { id: foto.id },
+      data: {
+        status: "REMOVIDA", moderadaEm: new Date(), moderadaPor: opts.ator,
+        bytes: new Uint8Array(0), tamanhoBytes: 0, // descarta os bytes; a linha fica só para auditoria
+        previewTokenHash: null, previewTokenExpiraEm: null,
+      },
+    });
     await tx.photoModerationLog.create({ data: { photoCodigo: codigo, professionalId: foto.professionalId, acao: "REMOVIDA", ator: opts.ator } });
     return { ok: true, professionalId: foto.professionalId };
   });
@@ -325,17 +348,21 @@ export async function buscarFotoParaServir(slug: string, codigo: string): Promis
  */
 export async function limparAguardandoExpiradas(): Promise<number> {
   const limite = new Date(Date.now() - ACEITE_VALIDADE_MS);
-  const vencidas = await prisma.profilePhoto.findMany({
-    where: { status: "AGUARDANDO_ACEITE", criadaEm: { lt: limite } },
-    select: { id: true, codigo: true, professionalId: true },
-    take: 500,
+  return prisma.$transaction(async (tx) => {
+    // Apaga condicionado ao estado E ao prazo na própria escrita, e devolve as linhas EFETIVAMENTE
+    // removidas (RETURNING). Assim um aceite que acabou de promover a foto (status != AGUARDANDO_ACEITE)
+    // não é apagado nem gera auditoria de expiração.
+    const removidas = await tx.$queryRaw<{ codigo: string; professionalId: string }[]>`
+      DELETE FROM "ProfilePhoto"
+      WHERE "status" = 'AGUARDANDO_ACEITE' AND "criadaEm" < ${limite}
+      RETURNING "codigo", "professionalId"
+    `;
+    if (!removidas.length) return 0;
+    await tx.photoModerationLog.createMany({
+      data: removidas.map((f) => ({ photoCodigo: f.codigo, professionalId: f.professionalId, acao: "EXPIRADA", ator: "sistema" })),
+    });
+    return removidas.length;
   });
-  if (!vencidas.length) return 0;
-  await prisma.photoModerationLog.createMany({
-    data: vencidas.map((f) => ({ photoCodigo: f.codigo, professionalId: f.professionalId, acao: "EXPIRADA", ator: "sistema" })),
-  });
-  const r = await prisma.profilePhoto.deleteMany({ where: { id: { in: vencidas.map((f) => f.id) } } });
-  return r.count;
 }
 
 /**

@@ -15,6 +15,8 @@ process.env.PERFIL_PUBLICO_ENABLED = 'true';
 process.env.WHATSAPP_TOKEN = 'test-token';
 process.env.WHATSAPP_PHONE_NUMBER_ID = 'test-phone';
 process.env.OWNER_ALERT_WHATSAPP = '31988887777';
+process.env.WHATSAPP_APP_SECRET = 'test-secret';
+process.env.WHATSAPP_VERIFY_TOKEN = 'test-verify';
 delete process.env.PORTFOLIO_ENABLED; // padrão: ligado
 
 require.extensions['.ts'] = (module, filename) => {
@@ -23,6 +25,7 @@ require.extensions['.ts'] = (module, filename) => {
     module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
   } }).outputText, filename);
 };
+const { createHmac } = require('node:crypto');
 const { NextRequest } = require('next/server');
 const sharp = require('sharp');
 const { prisma } = require('../src/lib/db.ts');
@@ -40,14 +43,28 @@ const imagemRoute = require('../src/app/pedreiro/[slug]/foto/[codigo]/route.ts')
 const previaRoute = require('../src/app/pedreiro/foto-previa/[codigo]/route.ts');
 const entrarRoute = require('../src/app/pedreiro/editar/entrar/route.ts');
 const acaoRoute = require('../src/app/pedreiro/editar/acao/route.ts');
+const metaWebhook = require('../src/app/api/whatsapp/webhook/route.ts');
 
-let IMG_JPEG, IMG_ORIENT, IMG_GIF, IMG_AVIF;
+// Webhook assinado (como a Meta envia): legenda de imagem nunca pode virar comando de texto.
+function webhookImagem(id, caption) {
+  const body = JSON.stringify({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'test-phone' },
+    messages: [{ id, from: '5511988887777', type: 'image', image: { id: 'media-123', caption }, timestamp: String(Math.floor(Date.now() / 1000)) }],
+  } }] }] });
+  const sig = 'sha256=' + createHmac('sha256', 'test-secret').update(body).digest('hex');
+  return metaWebhook.POST(new NextRequest('https://pedreirosbr.com.br/api/whatsapp/webhook', { method: 'POST', body, headers: { 'x-hub-signature-256': sig, 'content-type': 'application/json' } }));
+}
+
+let IMG_JPEG, IMG_ORIENT, IMG_GIF, IMG_AVIF, IMG_GPS;
 before(async () => {
   IMG_JPEG = await sharp({ create: { width: 800, height: 600, channels: 3, background: { r: 120, g: 90, b: 60 } } }).jpeg().toBuffer();
   IMG_ORIENT = await sharp({ create: { width: 2000, height: 1000, channels: 3, background: { r: 10, g: 20, b: 30 } } })
     .withMetadata({ orientation: 6 }).jpeg().toBuffer();
   IMG_GIF = await sharp({ create: { width: 40, height: 40, channels: 3, background: { r: 1, g: 2, b: 3 } } }).gif().toBuffer();
   IMG_AVIF = await sharp({ create: { width: 60, height: 60, channels: 3, background: { r: 5, g: 6, b: 7 } } }).avif().toBuffer();
+  // Entrada COM GPS conhecido (IFD3): GPSDateStamp distintivo para comprovar na entrada e ausência na saída.
+  IMG_GPS = await sharp({ create: { width: 1200, height: 800, channels: 3, background: { r: 30, g: 60, b: 90 } } })
+    .withExif({ IFD0: { Copyright: 'PBRTEST' }, IFD3: { GPSLatitudeRef: 'S', GPSLongitudeRef: 'W', GPSDateStamp: '2020:07:15' } }).jpeg().toBuffer();
 });
 
 async function limpar() {
@@ -103,12 +120,24 @@ test('processamento: remove EXIF, respeita orientação, cabe em 400 KB; recusa 
   assert.equal(meta.format, 'webp');
   assert.equal(meta.exif, undefined);
   assert.ok(!meta.orientation || meta.orientation === 1);
-  // Recusas:
+  // Recusas (HEIC/HEIF e AVIF ficam de fora; só JPG/PNG/WebP):
   assert.equal((await fotos.processarImagem(IMG_AVIF)).motivo, 'formato_invalido', 'AVIF recusado');
   assert.equal((await fotos.processarImagem(IMG_GIF)).motivo, 'formato_invalido');
   assert.equal((await fotos.processarImagem(Buffer.alloc(fotos.MAX_ENTRADA_BYTES + 1))).motivo, 'muito_grande');
   assert.equal((await fotos.processarImagem(Buffer.from('nao e imagem'))).motivo, 'ilegivel');
   assert.equal((await fotos.processarImagem(Buffer.alloc(0))).motivo, 'vazia');
+});
+
+test('processamento: GPS presente na entrada é removido na saída', async () => {
+  // Comprova o GPS na ENTRADA (GPSDateStamp distintivo no bloco EXIF).
+  const metaEntrada = await sharp(IMG_GPS).metadata();
+  assert.ok(metaEntrada.exif, 'entrada tem EXIF');
+  assert.ok(metaEntrada.exif.toString('latin1').includes('2020:07:15'), 'entrada tem GPS conhecido');
+  // Processa e comprova a AUSÊNCIA de qualquer EXIF (logo, sem GPS) na saída.
+  const r = await fotos.processarImagem(IMG_GPS);
+  assert.equal(r.ok, true);
+  const metaSaida = await sharp(Buffer.from(r.bytes)).metadata();
+  assert.equal(metaSaida.exif, undefined, 'saída não tem EXIF/GPS');
 });
 
 // ---------- Moderação prévia ----------
@@ -331,16 +360,29 @@ test('comandos DISPONIVEL/DIAS gravam e aparecem no perfil; expiram após 30 dia
 });
 
 // ---------- Link mágico pela ROTA ----------
-test('link mágico: entrar seta cookie httpOnly/secure/sameSite; uso único concorrente', async () => {
-  await criarPro();
-  const link = await criarLinkEdicao(PRO.id, PRO.whatsapp);
-  const token = new URL(link).searchParams.get('t');
-  const entrar = (t) => entrarRoute.GET(new NextRequest('https://pedreirosbr.com.br/pedreiro/editar/entrar?t=' + t));
+const entrarPost = (token, headers) => entrarRoute.POST(new NextRequest('https://pedreirosbr.com.br/pedreiro/editar/entrar', {
+  method: 'POST', headers: { origin: 'https://pedreirosbr.com.br', 'content-type': 'application/x-www-form-urlencoded', ...(headers || {}) }, body: 't=' + token,
+}));
 
-  // Uso único sob concorrência: só uma resposta recebe Set-Cookie de sessão.
-  const [a, b] = await Promise.all([entrar(token), entrar(token)]);
+test('link mágico: GET mostra confirmação sem consumir; POST resgata (origem + RequestLimit), cookie seguro, uso único', async () => {
+  await criarPro();
+  const token = new URL(await criarLinkEdicao(PRO.id, PRO.whatsapp)).searchParams.get('t');
+
+  // GET não consome: mostra a página de confirmação e preserva o link.
+  const g = await entrarRoute.GET(new NextRequest('https://pedreirosbr.com.br/pedreiro/editar/entrar?t=' + token));
+  assert.equal(g.status, 200);
+  assert.match(g.headers.get('content-type'), /text\/html/);
+  assert.match(await g.text(), /Abrir edição/);
+  assert.equal((await prisma.verificationRequest.findFirst({ where: { kind: 'PERFIL_EDIT' } })).consumedAt, null, 'GET preserva o token');
+  assert.equal(await prisma.perfilEditSession.count(), 0);
+
+  // POST sem origem → 403 (anti-CSRF).
+  assert.equal((await entrarRoute.POST(new NextRequest('https://pedreirosbr.com.br/pedreiro/editar/entrar', { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: 't=' + token }))).status, 403);
+
+  // POST concorrente: uso único, só um resgate abre sessão e seta cookie.
+  const [a, b] = await Promise.all([entrarPost(token), entrarPost(token)]);
   const comCookie = [a, b].filter((r) => (r.headers.get('set-cookie') || '').includes(COOKIE_SESSAO + '='));
-  assert.equal(comCookie.length, 1, 'só um entrar abre sessão');
+  assert.equal(comCookie.length, 1, 'só um POST abre sessão');
   const setCookie = comCookie[0].headers.get('set-cookie');
   assert.match(setCookie, /HttpOnly/i);
   assert.match(setCookie, /Secure/i);
@@ -470,18 +512,27 @@ test('licença: legenda que não é exatamente FOTO não vira aceite; FOTO regis
   assert.equal(g.licencaVersao, fotos.DECLARACAO_VERSAO);
 });
 
-test('SIM vincula ao aguardando mais recente e registra origem sim', async () => {
+test('aceite vinculado: SIM <codigo> promove a foto certa; SIM ambíguo com duas aguardando não promove nada', async () => {
   await criarPro();
-  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async () => {}, '', 'wamid.a');
-  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async () => {}, '', 'wamid.b');
-  // Garante ordem determinística de "mais recente".
-  await prisma.profilePhoto.updateMany({ where: { mensagemId: 'wamid.a' }, data: { criadaEm: new Date(Date.now() - 60000) } });
-  assert.equal(await tratarComandoPerfil('5511988887777', 'SIM', async () => {}), true);
-  const b = await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.b' } });
-  const a = await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.a' } });
-  assert.equal(b.status, 'PENDENTE');
-  assert.equal(b.licencaOrigem, 'sim');
-  assert.equal(a.status, 'AGUARDANDO_ACEITE', 'só a mais recente foi promovida');
+  const resp = [];
+  const responder = async (_p, t) => resp.push(t);
+  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, responder, '', 'wamid.a');
+  await tratarFotoRecebida('5511988887777', { id: 'media-123' }, responder, '', 'wamid.b');
+  const codA = (await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.a' } })).codigo;
+  const codB = (await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.b' } })).codigo;
+
+  // SIM genérico com DUAS aguardando: ambíguo, nada é promovido; pede o código.
+  assert.equal(await tratarComandoPerfil('5511988887777', 'SIM', responder), true);
+  assert.equal((await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.a' } })).status, 'AGUARDANDO_ACEITE');
+  assert.equal((await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.b' } })).status, 'AGUARDANDO_ACEITE');
+  assert.match(resp.at(-1), /SIM/);
+
+  // "SIM <codigo>" promove exatamente a foto A (resposta fora de ordem), deixando B aguardando.
+  assert.equal(await tratarComandoPerfil('5511988887777', 'SIM ' + codA, responder), true);
+  assert.equal((await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.a' } })).status, 'PENDENTE');
+  assert.equal((await prisma.profilePhoto.findFirst({ where: { codigo: codA } })).licencaOrigem, 'sim');
+  assert.equal((await prisma.profilePhoto.findFirst({ where: { mensagemId: 'wamid.b' } })).status, 'AGUARDANDO_ACEITE');
+  void codB;
 });
 
 // ---------- Disponibilidade: preservar ano ----------
@@ -499,15 +550,45 @@ test('disponibilidade: editar só os dias preserva o ano salvo', async () => {
 test('redirects usam origem canônica (sem 0.0.0.0/localhost no Location)', async () => {
   await criarPro();
   const token = new URL(await criarLinkEdicao(PRO.id, PRO.whatsapp)).searchParams.get('t');
-  // Simula o host interno do container standalone atrás do proxy.
-  const r = await entrarRoute.GET(new NextRequest('https://0.0.0.0:3000/pedreiro/editar/entrar?t=' + token));
-  const loc = r.headers.get('location');
-  assert.match(loc, /^https:\/\/pedreirosbr\.com\.br\/pedreiro\/editar/);
-  assert.doesNotMatch(loc, /0\.0\.0\.0|localhost/);
+  // POST de resgate a partir do host interno do container standalone: Location deve ser canônico.
+  const p = await entrarRoute.POST(new NextRequest('https://0.0.0.0:3000/pedreiro/editar/entrar', { method: 'POST', headers: { origin: 'https://pedreirosbr.com.br', 'content-type': 'application/x-www-form-urlencoded' }, body: 't=' + token }));
+  assert.equal(p.status, 303);
+  assert.match(p.headers.get('location'), /^https:\/\/pedreirosbr\.com\.br\/pedreiro\/editar/);
+  assert.doesNotMatch(p.headers.get('location'), /0\.0\.0\.0|localhost/);
   // A rota de ação também: sessão ausente volta para a página pela origem canônica.
-  const s = await consumirLinkEdicao(new URL(await criarLinkEdicao(PRO.id, PRO.whatsapp)).searchParams.get('t'));
-  void s;
   const r2 = await acaoRoute.POST(new NextRequest('https://0.0.0.0:3000/pedreiro/editar/acao', { method: 'POST', headers: { origin: 'https://pedreirosbr.com.br', 'content-type': 'application/x-www-form-urlencoded' }, body: 'acao=bio' }));
   assert.equal(r2.status, 303);
   assert.match(r2.headers.get('location'), /^https:\/\/pedreirosbr\.com\.br\//);
+  assert.doesNotMatch(r2.headers.get('location'), /0\.0\.0\.0|localhost/);
+});
+
+// ---------- Item 1: legenda de imagem nunca executa comando (webhook) ----------
+test('webhook: legenda de imagem (QUERO / CANCELAR ASSINATURA / PARAR PEDIDOS) não altera nada', async () => {
+  await criarPro({ recebePedidos: false, status: 'capturado' });
+  for (const cap of ['QUERO', 'CANCELAR ASSINATURA', 'PARAR PEDIDOS']) {
+    const r = await webhookImagem('wamid.' + cap.replace(/\s/g, ''), cap);
+    assert.equal(r.status, 200);
+  }
+  const p = await prisma.professional.findUnique({ where: { id: PRO.id } });
+  assert.equal(p.recebePedidos, false, 'QUERO na legenda não ligou o recebimento');
+  assert.equal(p.status, 'capturado', 'status inalterado');
+  assert.equal(await prisma.billingSubscription.count(), 0, 'CANCELAR na legenda não mexeu em cobrança');
+  // As imagens entraram como AGUARDANDO_ACEITE (legenda não é FOTO), não viraram comandos.
+  assert.ok((await prisma.profilePhoto.count({ where: { status: 'AGUARDANDO_ACEITE' } })) >= 1);
+});
+
+// ---------- Item 5: remoção apaga os bytes e preserva auditoria ----------
+test('remoção apaga os bytes da foto e mantém o registro de moderação', async () => {
+  await criarPro();
+  const add = await fotos.registrarFoto(PRO.id, IMG_JPEG, { origem: 'whatsapp', exigeAceite: false });
+  await fotos.aprovarFoto(add.codigo, 'operador');
+  assert.ok((await prisma.profilePhoto.findUnique({ where: { codigo: add.codigo } })).bytes.length > 0);
+  assert.equal((await fotos.removerFoto(add.codigo, { ator: 'operador' })).ok, true);
+  const f = await prisma.profilePhoto.findUnique({ where: { codigo: add.codigo } });
+  assert.equal(f.status, 'REMOVIDA');
+  assert.equal(f.bytes.length, 0, 'bytes descartados');
+  assert.equal(f.tamanhoBytes, 0);
+  // Auditoria preservada (ENVIADA, APROVADA, REMOVIDA), sem bytes.
+  const logs = await prisma.photoModerationLog.findMany({ where: { photoCodigo: add.codigo } });
+  assert.ok(logs.some((l) => l.acao === 'REMOVIDA'));
 });

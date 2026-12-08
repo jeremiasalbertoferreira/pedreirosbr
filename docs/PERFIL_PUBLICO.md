@@ -41,19 +41,23 @@ Avaliações ainda não aparecem (ver "Próximos passos").
   com `pg_advisory_xact_lock`, então o teto de 8 não é ultrapassado nem sob concorrência.
 - **Moderação prévia**: toda foto vai à moderação como PENDENTE e só aparece depois de APROVADA. O operador
   (`OWNER_ALERT_WHATSAPP`) é avisado pelo caminho de aviso ao operador (texto livre dentro da janela de 24 h;
-  fora dela, o modelo `aviso_operador`), com um **link de prévia privada** para conferir a foto ANTES de aprovar:
-  `/pedreiro/foto-previa/<codigo>?t=<token>` (token aleatório por foto, só hash no banco, validade 72 h; resposta
-  `no-store` + `X-Robots-Tag: noindex`). Modera por WhatsApp, só do número do operador: `APROVAR FOTO <codigo>` /
-  `REMOVER FOTO <codigo>`. `REMOVER FOTO` também despublica foto já aprovada. O código é curto e aleatório (nunca o
-  id interno). Toda ação fica em `PhotoModerationLog` (quem, quando, sem bytes).
+  fora dela, o modelo próprio **`aviso_operador_foto`** — **não** o `aviso_operador` de lead, cujo corpo fala em
+  consentimento do cliente, texto falso para foto). O aviso traz um **link de prévia privada** para conferir a foto
+  ANTES de aprovar: `/pedreiro/foto-previa/<codigo>?t=<token>` (token aleatório por foto, só hash no banco, validade
+  72 h; resposta `no-store` + `X-Robots-Tag: noindex`). Modera por WhatsApp, só do número do operador: `APROVAR FOTO
+  <codigo>` / `REMOVER FOTO <codigo>`. `REMOVER FOTO` também despublica foto já aprovada. O código é curto e aleatório
+  (nunca o id interno). Toda ação fica em `PhotoModerationLog` (quem, quando, sem bytes).
 - **Licença (dois estados de entrada)**: a legenda **exatamente** `FOTO` ao enviar a imagem = aceite explícito da
   declaração (foto própria/autorizada, sem rosto nem endereço de cliente); a foto entra **PENDENTE** e vai à
   moderação. Imagem **sem** essa legenda fica **`AGUARDANDO_ACEITE`** (não vai à moderação, não conta no teto de 8)
-  e só é promovida a PENDENTE quando o pedreiro responde `SIM` à declaração curta — o SIM promove a imagem aguardando
-  mais recente. O aceite registra `licencaAceitaEm`, a versão da declaração e a origem (`legenda`|`sim`|`web`).
-  Limite de **2** imagens `AGUARDANDO_ACEITE` por profissional; as que passam de 24 h sem o SIM são apagadas pelo
-  worker interno (bytes fora do banco, auditoria preservada). Pela página de edição, a declaração é um checkbox
-  obrigatório (origem `web`). O próprio pedreiro pode remover suas fotos.
+  e só é promovida a PENDENTE quando o pedreiro responde **`SIM <codigo>`** (ou `SIM` quando há exatamente uma
+  aguardando) — o aceite é vinculado àquela foto. O aceite registra `licencaAceitaEm`, a versão da declaração e a
+  origem (`legenda`|`sim`|`web`). Limite de **2** imagens `AGUARDANDO_ACEITE` por profissional; as que passam de 24 h
+  sem o SIM são apagadas pelo worker interno (bytes fora do banco, auditoria preservada). Pela página de edição, a
+  declaração é um checkbox obrigatório (origem `web`). O próprio pedreiro pode remover suas fotos.
+- **Remoção e retenção**: remover uma foto (pelo operador ou pelo próprio pedreiro) **apaga os bytes** no Postgres
+  na hora e mantém só o registro de moderação (sem bytes). As cópias de segurança diárias cifradas ainda podem
+  conter a imagem por até **7 dias** (ciclo de retenção dos backups), depois expiram.
 - **Rota de imagem pública**: `/pedreiro/<slug>/foto/<codigo>` serve os bytes só se o portfólio está ligado, o
   perfil está publicado/ativo, o slug bate, a foto está APROVADA e dentro do teto de 8; 404 caso contrário. Cache
   `no-cache, must-revalidate` com `ETag`: o cache guarda mas **revalida com a origem em todo acesso** (que confere o
@@ -109,9 +113,11 @@ WhatsApp, a edição usa o canal que já autentica o número (webhook da Meta):
 | `LIMPAR SERVICOS` | remove os serviços |
 | `MOSTRAR WHATSAPP NO PERFIL` | mostra o botão de WhatsApp |
 | `OCULTAR WHATSAPP DO PERFIL` | esconde o botão |
-| `FOTO` + imagem (ou só a imagem) | adiciona uma foto de obra (entra PENDENTE, para moderação) |
+| imagem com legenda **exatamente** `FOTO` | aceite explícito da licença → foto entra **PENDENTE** (vai à moderação) |
+| imagem **sem** a legenda `FOTO` | fica **`AGUARDANDO_ACEITE`**; responde o código e pede `SIM <codigo>` (expira em 24 h) |
+| `SIM <codigo>` (ou `SIM` quando há só uma aguardando) | confirma a licença daquela foto e a envia à moderação |
 | `FOTOS` | lista as fotos e os códigos, com o status |
-| `REMOVER FOTO <codigo>` | remove uma foto do próprio perfil |
+| `REMOVER FOTO <codigo>` | remove uma foto do próprio perfil (apaga os bytes, mantém a auditoria) |
 | `DISPONIVEL 15/03` / `DISPONIVEL HOJE` | informa a data a partir da qual atende |
 | `DIAS seg,ter,qua` | informa os dias de atendimento (tolerante a acento/maiúscula; "dias úteis", "todos os dias") |
 | `EDITAR PERFIL` | link de uso único para editar tudo pelo site (`/pedreiro/editar`) |

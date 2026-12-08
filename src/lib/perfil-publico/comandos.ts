@@ -31,7 +31,7 @@ export type ComandoPerfil =
   | { tipo: "foto_ajuda" }
   | { tipo: "fotos_status" }
   | { tipo: "remover_foto"; codigo: string }
-  | { tipo: "aceitar_licenca_foto" };
+  | { tipo: "aceitar_licenca_foto"; codigo?: string };
 
 /** Tira só o prefixo do comando ("BIO:") e devolve o resto como a pessoa escreveu (acentos preservados). */
 function depoisDoPrefixo(texto: string, prefixo: RegExp): string | null {
@@ -60,6 +60,10 @@ export function lerComandoPerfil(texto: string): ComandoPerfil | null {
   if (["foto", "enviar foto", "adicionar foto", "mandar foto", "enviar fotos"].includes(n)) return { tipo: "foto_ajuda" };
   if (["fotos", "minhas fotos", "ver fotos", "status das fotos"].includes(n)) return { tipo: "fotos_status" };
   // Aceite da licença da foto (resposta à declaração curta quando a imagem vem sem legenda FOTO).
+  // Preferimos "SIM <codigo>", que vincula o aceite a uma foto específica. SIM sem código só vale
+  // quando há exatamente uma foto aguardando (resolvido em tratarComandoPerfil/aceitarLicencaFoto).
+  const simComCodigo = /^sim[\s:]+([a-z0-9]{4,16})$/.exec(n);
+  if (simComCodigo) return { tipo: "aceitar_licenca_foto", codigo: simComCodigo[1] };
   if (["sim", "sim confirmo", "confirmo", "aceito", "autorizo", "sim autorizo"].includes(n)) return { tipo: "aceitar_licenca_foto" };
   const bio = depoisDoPrefixo(texto, /^bio\s*[:\-]\s*/i);
   if (bio !== null) return { tipo: "bio", texto: bio };
@@ -158,13 +162,18 @@ export async function tratarComandoPerfil(
   // Sem isso, devolvemos false para não engolir um "SIM" que pertença a outro fluxo do webhook.
   if (comando.tipo === "aceitar_licenca_foto") {
     if (!portfolioHabilitado() || !p.verifiedAt || STATUS_SEM_PERFIL.includes(p.status)) return false;
-    const r = await aceitarLicencaFoto(p.id);
-    if (!r.ok && r.motivo === "nenhuma") return false;
+    const r = await aceitarLicencaFoto(p.id, comando.codigo);
+    // SIM sem código e nada aguardando: não é para nós, deixa outros fluxos tratarem "SIM".
+    if (!r.ok && r.motivo === "nenhuma" && !comando.codigo) return false;
     const resp = r.ok
       ? `Perfeito! Registramos sua autorização. Recebemos sua foto (código ${r.codigo}); ela passa por uma conferência rápida antes de aparecer no seu perfil. Para acompanhar, envie FOTOS.`
-      : r.motivo === "limite"
-        ? mensagemRecusaFoto("limite")
-        : "Não consegui registrar a foto agora. Tente enviar a imagem de novo.";
+      : r.motivo === "ambiguo"
+        ? "Você tem mais de uma foto aguardando confirmação. Responda SIM seguido do código, ex.: SIM abc123. Envie FOTOS para ver os códigos."
+        : r.motivo === "nenhuma"
+          ? `Não encontrei uma foto aguardando com o código ${comando.codigo}. Envie FOTOS para ver os códigos.`
+          : r.motivo === "limite"
+            ? mensagemRecusaFoto("limite")
+            : "Não consegui registrar a foto agora. Tente enviar a imagem de novo.";
     try { await responder(de, resp); } catch { console.error("[perfil-publico] resposta de aceite não enviada"); }
     return true;
   }
@@ -406,11 +415,11 @@ export async function tratarFotoRecebida(
     if (!r.ok) return mensagemRecusaFoto(r.motivo);
     if (r.status === "AGUARDANDO_ACEITE") {
       return [
-        "Recebi sua imagem. 📸 Antes de publicá-la, preciso da sua autorização.",
+        `Recebi sua imagem (código ${r.codigo}). 📸 Antes de publicá-la, preciso da sua autorização.`,
         "",
         DECLARACAO_CURTA,
         "",
-        "Se for isso mesmo, responda SIM para enviar à conferência. (vale por 24 horas)",
+        `Se for isso mesmo, responda SIM ${r.codigo} para enviar à conferência. (vale por 24 horas)`,
         "Da próxima vez, pode mandar a imagem com a legenda FOTO que já entra direto.",
       ].join("\n");
     }

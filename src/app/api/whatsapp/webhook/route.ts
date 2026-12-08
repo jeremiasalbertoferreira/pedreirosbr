@@ -227,11 +227,11 @@ async function responderModeloNovo(
 }
 
 async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string) {
-  // Imagem recebida: só interessa como foto do portfólio de quem já publicou o perfil. A legenda (texto)
-  // com FOTO conta como aceite da licença; sem ela, a foto fica aguardando o SIM. Se tratarFotoRecebida
-  // não cuidar (portfólio desligado ou remetente não é profissional confirmado — ex.: cliente respondendo
-  // com imagem), seguimos para o fluxo de texto, que dá a orientação de atendimento.
-  if (media && (await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId))) return;
+  // Imagem SEMPRE encerra aqui: a legenda nunca é interpretada como comando de texto (só a palavra FOTO,
+  // tratada dentro de tratarFotoRecebida, vale como aceite de licença). Assim uma legenda "CANCELAR
+  // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
+  // profissional confirmado simplesmente não gera ação (tratarFotoRecebida devolve false).
+  if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId); return; }
   const normalizado = texto.trim().toLowerCase();
   const comandoCancelamento = ehComandoCancelamento(texto);
   if (!comandoCancelamento && await confirmarWhatsApp(de, texto)) return;
