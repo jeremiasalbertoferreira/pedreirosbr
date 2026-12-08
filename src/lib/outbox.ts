@@ -9,6 +9,7 @@ import { cidadeTemAssinanteAtivo } from "./pedidos";
 import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
 import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
 import { elegivelParaEntrega, revisarEntregaPaga, liberarOfertaNaoEnviada } from "./modelo-novo";
+import { estornoCreditoArg } from "./creditos";
 import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
@@ -124,11 +125,13 @@ export async function processarOutbox() {
         // Pausado (PARAR PEDIDOS), cidade mudada, pedido vencido ou consentimento revogado antes do envio:
         // um grátis/assinatura NÃO consome a cota sem o contato chegar. Cancela a entrega e devolve o
         // pedido à fila (vai a outro apto). PAGO segue para revisão (o pagador precisa ser atendido).
-        if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA" || entrega.tipo === "PROPRIO")) {
+        if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA" || entrega.tipo === "PROPRIO" || entrega.tipo === "CREDITO")) {
           await prisma.$transaction([
             prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } }),
             prisma.lead.updateMany({ where: { id: entrega.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
             prisma.outboundMessage.delete({ where: { key: job.key } }),
+            // Crédito (fase 12): o contato não chegou → devolve o crédito consumido (idempotente).
+            ...(entrega.tipo === "CREDITO" ? [prisma.creditoMovimento.createMany(estornoCreditoArg(entrega.professionalId, entrega.id))] : []),
           ]);
           processed++;
           continue;
@@ -181,6 +184,16 @@ export async function processarOutbox() {
         await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: entrega.lead.territorySlug,
           leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId,
           dados: { oferta: "paga", servico: entrega.lead.servico } });
+        // Experimento de preço (fase 12): exposição medida AGORA (o profissional viu o preço), uma vez por
+        // entrega, com deliveryId. Só quando o braço viajou no payload (experimento ligado).
+        if (typeof payload.experimento === "string") {
+          const holdoutRaw = (payload as Record<string, unknown>).holdout;
+          await registrarEventoNegocio({ tipo: "experimento_exposicao", territorySlug: entrega.lead.territorySlug,
+            leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId,
+            dados: { experimento: payload.experimento, variante: String(payload.variante),
+              holdout: holdoutRaw === true || holdoutRaw === "true",
+              ...(typeof payload.porte === "string" ? { porte: payload.porte } : {}) } });
+        }
       }
       // Falha no envio da oferta: não prende o pedido até os 7 dias — libera a oferta ainda OFERECIDO para
       // seguir ao próximo apto. A oferta não leva telefone, então reofertar não vaza contato.
@@ -297,7 +310,7 @@ export async function processarOutbox() {
           where: { leadId: lead.id, estado: { in: ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] } },
           orderBy: { createdAt: "desc" }, select: { tipo: true, estado: true, ofertaEnviadaEm: true },
         });
-        const comoFoi = entrega?.tipo === "ASSINATURA" ? "assinante" : entrega?.tipo === "PAGO" ? "pago" : entrega?.tipo === "PROPRIO" ? "contato próprio" : "grátis";
+        const comoFoi = entrega?.tipo === "ASSINATURA" ? "assinante" : entrega?.tipo === "PAGO" ? "pago" : entrega?.tipo === "PROPRIO" ? "contato próprio" : entrega?.tipo === "CREDITO" ? "crédito" : "grátis";
         let linha: string;
         if (!entrega) linha = "Sem profissional apto no momento; o pedido aguarda.";
         else if (entrega.estado === "ENTREGUE" || entrega.estado === "ENVIANDO") linha = `Encaminhado a um profissional (${comoFoi}).`;
@@ -327,11 +340,12 @@ export async function processarOutbox() {
     const falhaDefinitiva = !result.ok && /^http_4\d\d$/.test(result.motivo ?? "");
     if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string" && falhaDefinitiva) {
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId } });
-      if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA" || entrega.tipo === "PROPRIO")) {
+      if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA" || entrega.tipo === "PROPRIO" || entrega.tipo === "CREDITO")) {
         await prisma.$transaction([
           prisma.leadDelivery.updateMany({ where: { id: entrega.id, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } }),
           prisma.lead.updateMany({ where: { id: payload.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
           prisma.outboundMessage.delete({ where: { key: job.key } }),
+          ...(entrega.tipo === "CREDITO" ? [prisma.creditoMovimento.createMany(estornoCreditoArg(entrega.professionalId, entrega.id))] : []),
         ]);
         processed++;
         continue;
@@ -345,7 +359,7 @@ export async function processarOutbox() {
       // cidade e deliveryId — é o fluxo dominante (grátis). Para grátis/assinatura, a mensagem é a própria
       // oferta: grava também oferta_enviada. PAGO já teve oferta_enviada no envio da OFERTA.
       const tipo = typeof payload.tipo === "string" ? payload.tipo : undefined;
-      const oferta = tipo === "ASSINATURA" ? "assinatura" : tipo === "PAGO" ? "paga" : tipo === "PROPRIO" ? "proprio" : "gratis";
+      const oferta = tipo === "ASSINATURA" ? "assinatura" : tipo === "PAGO" ? "paga" : tipo === "PROPRIO" ? "proprio" : tipo === "CREDITO" ? "credito" : "gratis";
       const slug = typeof payload.territorySlug === "string" ? payload.territorySlug : null;
       await registrarEventoNegocio({ tipo: "contato_entregue", territorySlug: slug, leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId, dados: { oferta } });
       // Escopo (fase 11): as fotos do cliente vão ao profissional SÓ agora, junto com a entrega do contato,
@@ -353,7 +367,7 @@ export async function processarOutbox() {
       if (typeof payload.leadId === "string" && typeof payload.professionalId === "string") {
         await enfileirarFotosParaProfissional(payload.leadId, payload.professionalId, payload.leadDeliveryId, job.recipient, payload.city).catch(() => {});
       }
-      if (tipo === "GRATIS" || tipo === "ASSINATURA" || tipo === "PROPRIO") {
+      if (tipo === "GRATIS" || tipo === "ASSINATURA" || tipo === "PROPRIO" || tipo === "CREDITO") {
         await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: slug, leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId, dados: { oferta } });
       }
     }
@@ -385,9 +399,11 @@ async function reconciliarEntrega(messageId: string) {
           await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: "ENVIANDO" }, data: { estado: "ENTREGUE", entregueEm: new Date() } });
           await tx.lead.update({ where: { id: p.leadId }, data: { distribuido: true, deliveryState: "DELIVERED" } });
           // contato_entregue já é gravado no momento do ENVIO (acima, com cidade e deliveryId); não repetir aqui.
-        } else if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA" || entrega.tipo === "PROPRIO")) {
+        } else if (entrega && (entrega.tipo === "GRATIS" || entrega.tipo === "ASSINATURA" || entrega.tipo === "PROPRIO" || entrega.tipo === "CREDITO")) {
           await tx.leadDelivery.updateMany({ where: { id: p.leadDeliveryId, estado: { in: ["ENVIANDO", "ENTREGUE"] } }, data: { estado: "CANCELADO", entregueEm: null } });
           await tx.lead.updateMany({ where: { id: p.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } });
+          // Crédito (fase 12): callback de falha → devolve o crédito consumido (idempotente).
+          if (entrega.tipo === "CREDITO") await tx.creditoMovimento.createMany(estornoCreditoArg(entrega.professionalId, p.leadDeliveryId));
         } else {
           // PAGO cujo envio do telefone falhou no callback: marca o pedido e a COBRANÇA em revisão, para o
           // Pix pago aparecer na fila financeira de estorno (não só o pedido).

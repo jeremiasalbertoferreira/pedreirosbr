@@ -75,7 +75,7 @@ async function limpar() {
   await prisma.outboundMessage.deleteMany();
   await prisma.contatoWhatsapp.deleteMany();
   await prisma.requestLimit.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
 }
 
 const PRO = {

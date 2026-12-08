@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { getCidade } from "../../../lib/data/cidades";
 import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, CONSENT_VERSION_PROFISSIONAL } from "../../../lib/public-request";
 import { criarVerificacao } from "../../../lib/verification";
+import { buscarIndicadorPorSlug } from "../../../lib/creditos";
 
 export async function POST(req: NextRequest) {
   try {
@@ -15,8 +16,16 @@ export async function POST(req: NextRequest) {
     if (!await limitarPorIp(req, "professional", 20) || !await limitar(`professional:${whatsapp}`)) return NextResponse.json({ ok: false, error: "Muitas tentativas. Aguarde uma hora." }, { status: 429 });
     // Opt-in opcional de receber contatos de clientes: só é verdadeiro quando a caixa (desmarcada por padrão) foi marcada.
     const recebePedidos = body.recebePedidos === true;
+    // Indicação (fase 12): link /para-pedreiros?indicado_por=<slug>. Resolve o slug do indicador para o id
+    // na entrada (sem expor dados); self-indicação pelo mesmo telefone é descartada aqui. O crédito só é
+    // concedido quando ESTE profissional publicar o perfil (verification grava o vínculo; creditos.ts credita).
+    let indicadoPorId: string | undefined;
+    if (typeof body.indicadoPor === "string" && body.indicadoPor.trim()) {
+      const indicador = await buscarIndicadorPorSlug(body.indicadoPor);
+      if (indicador && indicador.whatsapp !== whatsapp) indicadoPorId = indicador.id;
+    }
     // Grava a versão aceita no próprio pedido: um link legado ainda válido não vira aceite da versão nova.
-    const verificationUrl = await criarVerificacao("PROFESSIONAL", whatsapp, { nome, territorySlug: city.slug, recebePedidos, consentVersion: CONSENT_VERSION_PROFISSIONAL });
+    const verificationUrl = await criarVerificacao("PROFESSIONAL", whatsapp, { nome, territorySlug: city.slug, recebePedidos, consentVersion: CONSENT_VERSION_PROFISSIONAL, ...(indicadoPorId ? { indicadoPorId } : {}) });
     // Nenhum cadastro é alterado antes de receber confirmação assinada da Meta do próprio telefone.
     return NextResponse.json({ ok: true, verificationUrl });
   } catch {

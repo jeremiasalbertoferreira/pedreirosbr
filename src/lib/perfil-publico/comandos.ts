@@ -13,6 +13,7 @@ import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDo
 import { baixarMidiaWhatsApp, baixarAudioWhatsApp } from "../whatsapp";
 import type { MidiaImagem, MidiaAudio } from "../whatsapp-payload";
 import { registrarEventoNegocio } from "../metricas/eventos";
+import { creditarIndicacaoAoPublicar } from "../creditos";
 import { interpretarEspecialidades, nomesEspecialidades, ESPECIALIDADES } from "../../oficios/especialidades";
 import { transcreverEResumirAudio, iaConfigurada } from "./onboarding";
 import { SITE_URL } from "../../oficios";
@@ -234,6 +235,10 @@ export async function tratarComandoPerfil(
         });
         // Funil (fase 7): perfil publicado (só na transição de oculto → no ar, não em re-publicação).
         if (publicou.count) await registrarEventoNegocio({ tipo: "perfil_publicado", territorySlug: p.territorySlug, professionalId: p.id });
+        // Indicação (fase 12): quem indicou ESTE profissional ganha créditos quando ele está publicado.
+        // Chamado em TODA publicação bem-sucedida (não só na transição) e idempotente (chave ind:<id>): se a
+        // concessão tiver falhado numa publicação anterior, um novo PUBLICAR a recupera, sem duplicar.
+        await creditarIndicacaoAoPublicar(p.id);
         const link = urlPerfil(slug);
         const compartilhar = `https://wa.me/?text=${encodeURIComponent(`Meu perfil de pedreiro no PedreirosBR: ${link}`)}`;
         return [

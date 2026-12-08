@@ -5,6 +5,8 @@ import { contarPedidosAguardando, inicioDaJanelaDeEntrega } from "../../../../li
 import { avaliarDemandaCidade, cidadesLiberadasPorVariavel, demandaJanelaDias, demandaMinimaPedidos } from "../../../../lib/demanda";
 import { definirDisjuntor, estadoDisjuntor } from "../../../../lib/disjuntor";
 import { normalizarWhatsApp } from "../../../../lib/public-request";
+import { ajusteOperador } from "../../../../lib/creditos";
+import { EXPERIMENTOS, estadoExperimento } from "../../../../lib/experimentos";
 
 /** Diagnóstico somente leitura. Nunca retorna CPF, telefone, conteúdo ou segredos. */
 export async function GET(req: NextRequest) {
@@ -36,6 +38,11 @@ export async function GET(req: NextRequest) {
     const notasPendentes = await prisma.notaFiscal.findMany({ where: { estado: { in: ["PENDENTE_CONFIG", "PENDENTE", "ERRO"] } },
       select: { id: true, origem: true, estado: true, valorCentavos: true, erro: true, createdAt: true }, take: 50, orderBy: { createdAt: "asc" } });
     const disjuntor = await estadoDisjuntor(prisma);
+    // Experimentos (fase 12): estado on/off e holdout de cada experimento registrado. Padrão desligado.
+    const experimentos = await Promise.all(Object.values(EXPERIMENTOS).map(async def => {
+      const e = await estadoExperimento(prisma, def.chave);
+      return { chave: def.chave, descricao: def.descricao, implementado: def.implementado, ligado: e.ligado, percentualHoldout: e.percentualHoldout };
+    }));
     // Pedidos autorizados esperando profissional, por cidade, e o tamanho da fila de cada uma.
     // Só contagens: nenhum telefone, nome ou conteúdo. O número vem da mesma função das
     // mensagens (contarPedidosAguardando, por pessoa): pedido repetido não infla.
@@ -71,6 +78,7 @@ export async function GET(req: NextRequest) {
       pedidosAguardando, pedidosSemFila: pedidosAguardando.filter(p => !p.assinante && !p.naFila && !p.convidados).length,
       demandaPorCidade, demandaMayHaveMore: todasCidadesDemanda.length > cidadesDemanda.length,
       worker: { ultimaExecucao: ultima?.value ?? null },
+      experimentos,
       limitPerSection: 50, mayHaveMore: [outbox, billing, receipts].some(rows => rows.length === 50), outbox, billing, receipts,
       // Disjuntor da cobrança (fase 6): estado atual e se o env de pausa dura está ligado.
       cobrancaDisjuntor: { pausado: !!disjuntor?.pausado || process.env.COBRANCA_DISJUNTOR_PAUSADA === "true",
@@ -88,17 +96,68 @@ export async function GET(req: NextRequest) {
 }
 
 /**
- * Ações do operador (mesmo token do worker). Hoje: ligar/desligar o disjuntor da cobrança (fase 6).
- * body: { acao: "pausar_cobranca" | "retomar_cobranca", operador?: string }. Registra quem/quando no SystemState.
+ * Ações do operador:
+ *  - "pausar_cobranca" | "retomar_cobranca" (fase 6): disjuntor da cobrança. Token do worker/operador.
+ *  - "ajuste_credito" (fase 12): ajuste manual de créditos. body: { professionalId, delta, motivo }.
+ *  - "ligar_experimento" | "desligar_experimento" (fase 12): liga/desliga um experimento registrado.
+ *      body: { chave, percentualHoldout? }. Padrão desligado; só o DONO liga.
+ *
+ * Autorização: o token do worker (INTERNAL_JOB_TOKEN) autoriza o disjuntor. As ações sensíveis do dono
+ * (ajuste de crédito e ligar/desligar experimento) exigem o token do dono (OWNER_OPERATIONS_TOKEN) QUANDO
+ * ele estiver configurado — o token do worker, por si, NÃO pode mexer nelas. Sem OWNER_OPERATIONS_TOKEN
+ * definido, caem no token do worker (padrão seguro, comportamento anterior). O holdout mínimo é 10% (a
+ * garantia do experimento desta fase): não é possível zerá-lo por aqui.
  * O env COBRANCA_DISJUNTOR_PAUSADA=true continua tendo prioridade (pausa dura) e não é alterado por aqui.
  */
 export async function POST(req: NextRequest) {
   const headers = { "Cache-Control": "no-store" };
-  if (!segredoIgual(req.headers.get("authorization"), process.env.INTERNAL_JOB_TOKEN ? `Bearer ${process.env.INTERNAL_JOB_TOKEN}` : undefined)) {
-    return NextResponse.json({ ok: false }, { status: 403, headers });
-  }
-  let body: { acao?: unknown; operador?: unknown };
+  const auth = req.headers.get("authorization");
+  const jobTok = process.env.INTERNAL_JOB_TOKEN;
+  const ownerTok = process.env.OWNER_OPERATIONS_TOKEN;
+  const isJob = !!jobTok && segredoIgual(auth, `Bearer ${jobTok}`);
+  const isOwner = !!ownerTok && segredoIgual(auth, `Bearer ${ownerTok}`);
+  if (!isJob && !isOwner) return NextResponse.json({ ok: false }, { status: 403, headers });
+  // Ações sensíveis do dono: exigem o token do dono quando ele existe; senão, caem no token do worker.
+  const donoAutorizado = ownerTok ? isOwner : isJob;
+  let body: { acao?: unknown; operador?: unknown; professionalId?: unknown; delta?: unknown; motivo?: unknown; chave?: unknown; percentualHoldout?: unknown };
   try { body = await req.json(); } catch { return NextResponse.json({ ok: false, error: "payload_invalido" }, { status: 400, headers }); }
+
+  // Ajuste manual de créditos (fase 12): ±N, com motivo obrigatório; nunca deixa o saldo negativo.
+  if (body?.acao === "ajuste_credito") {
+    if (!donoAutorizado) return NextResponse.json({ ok: false, error: "requer_token_do_dono" }, { status: 403, headers });
+    if (typeof body.professionalId !== "string" || !Number.isInteger(body.delta) || typeof body.motivo !== "string") {
+      return NextResponse.json({ ok: false, error: "ajuste_invalido" }, { status: 400, headers });
+    }
+    try {
+      const r = await ajusteOperador(body.professionalId, body.delta as number, body.motivo);
+      return NextResponse.json(r, { status: r.ok ? 200 : 400, headers });
+    } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
+  }
+
+  // Ligar/desligar um experimento registrado (fase 12). Só chaves conhecidas; padrão desligado; só o dono.
+  if (body?.acao === "ligar_experimento" || body?.acao === "desligar_experimento") {
+    if (!donoAutorizado) return NextResponse.json({ ok: false, error: "requer_token_do_dono" }, { status: 403, headers });
+    const chave = typeof body.chave === "string" ? body.chave : "";
+    if (!EXPERIMENTOS[chave]) return NextResponse.json({ ok: false, error: "experimento_desconhecido" }, { status: 400, headers });
+    const ligar = body.acao === "ligar_experimento";
+    // Holdout mínimo de 10% (garantia desta fase): um valor abaixo de 10 é recusado, não aceito nem zerado.
+    let holdout: number | undefined;
+    if (body.percentualHoldout !== undefined) {
+      if (!Number.isInteger(body.percentualHoldout) || (body.percentualHoldout as number) < 10 || (body.percentualHoldout as number) > 90) {
+        return NextResponse.json({ ok: false, error: "holdout_invalido" }, { status: 400, headers });
+      }
+      holdout = body.percentualHoldout as number;
+    }
+    try {
+      const row = await prisma.experimento.upsert({
+        where: { chave },
+        create: { chave, ligado: ligar, percentualHoldout: holdout ?? 10 },
+        update: { ligado: ligar, ...(holdout !== undefined ? { percentualHoldout: holdout } : {}) },
+      });
+      return NextResponse.json({ ok: true, experimento: { chave: row.chave, ligado: row.ligado, percentualHoldout: row.percentualHoldout, implementado: EXPERIMENTOS[chave].implementado } }, { headers });
+    } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
+  }
+
   if (body?.acao !== "pausar_cobranca" && body?.acao !== "retomar_cobranca") {
     return NextResponse.json({ ok: false, error: "acao_invalida" }, { status: 400, headers });
   }

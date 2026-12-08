@@ -97,6 +97,10 @@ jobs:
         run: npm run test:escopo
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes do ledger de créditos e flags de experimento com holdout (fase 12)
+        run: npm run test:creditos
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

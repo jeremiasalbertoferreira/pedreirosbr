@@ -84,6 +84,25 @@ export function ehComandoOrcamento(texto: string): boolean {
   return ORCAMENTO.has(normalizarComando(texto));
 }
 
+const CLIENTE_NAO_RESPONDEU = new Set([
+  "cliente nao respondeu", "o cliente nao respondeu", "cliente nao respondeu nada",
+  "cliente nao retornou", "cliente sumiu", "nao respondeu",
+]);
+/** CLIENTE NAO RESPONDEU (fase 12): pede o crédito automático de um contato pago sem resposta. Frase inteira. */
+export function ehComandoClienteNaoRespondeu(texto: string): boolean {
+  return CLIENTE_NAO_RESPONDEU.has(normalizarComando(texto));
+}
+
+/**
+ * INDICADO POR <slug> (fase 12): registra quem indicou este profissional (antes de publicar o perfil).
+ * Devolve o slug normalizado (minúsculas, só [a-z0-9-]), ou null se não é o comando / slug inválido.
+ */
+export function lerIndicadoPor(texto: string): string | null {
+  const semAcento = texto.normalize("NFD").replace(/\p{M}/gu, "").trim();
+  const m = /^indicad[oa]\s+por[\s:]+([a-z0-9-]{3,80})\s*$/i.exec(semAcento);
+  return m ? m[1].toLowerCase() : null;
+}
+
 const PAINEL = new Set(["painel", "painel operador", "abrir painel"]);
 /** PAINEL (fase 7): o operador dono pede o link de acesso ao painel. Frase inteira. */
 export function ehComandoPainel(texto: string): boolean {

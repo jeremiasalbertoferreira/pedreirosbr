@@ -82,6 +82,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         await tx.professional.upsert({ where: { whatsapp }, create: {
           nome: data.nome, whatsapp, territorySlug: data.territorySlug, origem: "para-pedreiros",
           verifiedAt: new Date(), consentAt: new Date(), consentVersion: versaoAceita,
+          // Indicação (fase 12): vínculo gravado só na CRIAÇÃO (cadastro novo). Não altera um cadastro
+          // existente que apenas reconfirma. O crédito é concedido quando este profissional publicar.
+          ...(typeof data.indicadoPorId === "string" && data.indicadoPorId ? { indicadoPorProfessionalId: data.indicadoPorId } : {}),
           ...optIn,
         }, update: {
           nome: data.nome, territorySlug: data.territorySlug, verifiedAt: new Date(), consentAt: new Date(), consentVersion: versaoAceita,

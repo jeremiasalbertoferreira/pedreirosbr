@@ -42,7 +42,7 @@ beforeEach(async () => {
   await prisma.billingPayment.deleteMany();
   await prisma.billingSubscription.deleteMany();
   await prisma.territory.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP', assinaturaAtiva: true } });
   Object.assign(process.env, {
     WHATSAPP_APP_SECRET: 'test-app-secret', WHATSAPP_PHONE_NUMBER_ID: 'test-phone',
@@ -253,6 +253,9 @@ test('assinante recebe sem cobrança por cliente; inadimplente volta à regra po
   await criarProfissional({ status: 'assinante', cpf: CPF });
   // Assinante em dia exige registro financeiro com ciclo pago e não cancelado.
   await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_p1', activePaymentId: 'pay_p1' } });
+  // Ordem da fase 12: grátis → crédito → assinatura → pago. A assinatura só assume DEPOIS dos grátis
+  // (na prática a assinatura só é liberada após esgotá-los), então a fixture esgota o grátis primeiro.
+  await esgotarGratis();
   const r = await entregar((await criarLead()).id);
   assert.equal(r.tipo, 'ASSINATURA');
   assert.equal(paymentPosts().length, 0);

@@ -58,6 +58,13 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, p
     if (!consent) { setErro("Confirme os termos para continuar."); return; }
     setErro("");
     setEnviando(true);
+    // Indicação (fase 12): link /para-pedreiros?indicado_por=<slug>. Lido da URL no cliente; o servidor
+    // valida o slug e só concede crédito a quem indicou quando ESTE perfil for publicado.
+    let indicadoPor: string | undefined;
+    try {
+      const v = new URLSearchParams(window.location.search).get("indicado_por");
+      if (v && /^[a-z0-9-]{3,80}$/i.test(v.trim())) indicadoPor = v.trim().toLowerCase();
+    } catch { /* sem window/URL: segue sem indicação */ }
     try {
       const resp = await fetch("/api/profissional", {
         method: "POST",
@@ -65,6 +72,7 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, p
         body: JSON.stringify({
           nome: nome.trim(), whatsapp: digitos, territorySlug: cidadeSlug, uf,
           consent, recebePedidos, consentVersion: proposta.consentVersion,
+          ...(indicadoPor ? { indicadoPor } : {}),
         }),
       });
       const data = await resp.json();

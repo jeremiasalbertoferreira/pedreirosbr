@@ -40,6 +40,8 @@ export const TIPOS_EVENTO = [
   "assinatura_criada",
   "assinatura_cancelada",
   "fechamento_respondido",
+  // Experimentos (fase 12) — exposição a um braço, sem PII
+  "experimento_exposicao",
   // Navegador (só com aceite de cookies)
   "calculo_concluido",
   "cta_pedido_clique",
@@ -58,6 +60,10 @@ const CHAVES_DADOS = new Set([
   "resposta",      // fechamento: "FECHOU" | "NAO_FECHOU" | "AINDA_NAO"
   "ordinalGratis", // qual grátis foi (número)
   "comCidade",     // booleano
+  "experimento",   // chave do experimento (slug de catálogo)
+  "variante",      // braço atribuído (slug de catálogo)
+  "holdout",       // booleano: no controle/holdout
+  "porte",         // "pequeno" | "medio" | "grande"
 ]);
 
 export function ehTipoEventoNavegador(tipo: unknown): tipo is TipoEventoNegocio {

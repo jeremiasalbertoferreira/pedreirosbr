@@ -29,6 +29,8 @@ import {
   cidadeAtendePedido, cidadesDentroDoRaio, disponivelParaRoteamento,
   oficioCompativel, prazoAceiteOfertaHoras, MAX_PROFISSIONAIS_POR_PEDIDO,
 } from "./roteamento";
+import { saldoCreditos, consumirCreditoNaEntrega, estornoCreditoArg, reconciliarIndicacaoPorCpf } from "./creditos";
+import { precoDoContato, type PrecoContato } from "./experimentos";
 
 /** Teto de pedidos ENTREGUES a um profissional em 24 h. O excedente espera, dentro do prazo. */
 function tetoDiario(): number {
@@ -210,7 +212,7 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
   if (!profs.length) return { distribuido: false, motivo: "sem_profissional_apto" };
   const ids = profs.map(p => p.id);
   const desde24h = new Date(Date.now() - 86400000);
-  const [entregasRecentes, ultimas, gratisReserv, gratisConf, billings] = await Promise.all([
+  const [entregasRecentes, ultimas, gratisReserv, gratisConf, billings, creditSums] = await Promise.all([
     // Teto diário e rodízio ignoram contatos PRÓPRIOS (tipo PROPRIO, fase 10): eles não consomem a cota
     // diária nem empurram o profissional para o fim do rodízio dos pedidos comuns que a gente distribui.
     prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: { not: "PROPRIO" }, estado: "ENTREGUE", entregueEm: { gte: desde24h } }, _count: { _all: true } }),
@@ -218,12 +220,15 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: "GRATIS", estado: { in: ["ENVIANDO", "ENTREGUE"] } }, _count: { _all: true } }),
     prisma.leadDelivery.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids }, tipo: "GRATIS", estado: "ENTREGUE" }, _count: { _all: true } }),
     prisma.billingSubscription.findMany({ where: { professionalId: { in: ids } }, select: { professionalId: true, state: true, activePaymentId: true, cancellationState: true } }),
+    // Saldo de créditos extras (fase 12): só um pré-filtro (a decisão final é sob FOR UPDATE em comprometerEntrega).
+    prisma.creditoMovimento.groupBy({ by: ["professionalId"], where: { professionalId: { in: ids } }, _sum: { delta: true } }),
   ]);
   const capMap = new Map(entregasRecentes.map(e => [e.professionalId, e._count._all]));
   const lastMap = new Map(ultimas.map(u => [u.professionalId, u._max.createdAt?.getTime() ?? 0]));
   const reservMap = new Map(gratisReserv.map(g => [g.professionalId, g._count._all])); // ENVIANDO + ENTREGUE (slots)
   const confMap = new Map(gratisConf.map(g => [g.professionalId, g._count._all]));     // ENTREGUE (confirmados)
   const billingMap = new Map(billings.map(b => [b.professionalId, b]));
+  const creditMap = new Map(creditSums.map(c => [c.professionalId, c._sum.delta ?? 0]));
 
   const teto = tetoDiario();
   const limite = pedidosGratisLimite();
@@ -247,10 +252,13 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     const assinante = assinanteEmDia(p.status, billingMap.get(p.id));
     const reservados = reservMap.get(p.id) ?? 0; // slots grátis usados (em andamento + confirmados)
     const confirmados = confMap.get(p.id) ?? 0;  // grátis confirmados
-    if ((assinante || reservados < limite) && atCap) continue; // entrega de telefone barrada pelo teto hoje
-    // Grátis em andamento (reservado e não confirmado): não oferece pago nem novo grátis além do limite.
-    if (!assinante && reservados >= limite && confirmados < limite) continue; // aguarda confirmação do grátis
-    if (!assinante && reservados >= limite && !billing) continue; // grátis esgotados e cobrança desligada: não recebe
+    // Crédito extra (fase 12): com os grátis esgotados e saldo > 0, o profissional recebe o contato pelo
+    // crédito (entrega CREDITO, telefone, sem cobrança) — INDEPENDENTE de a cobrança estar ligada.
+    const temCredito = !assinante && reservados >= limite && (creditMap.get(p.id) ?? 0) > 0;
+    if ((assinante || reservados < limite || temCredito) && atCap) continue; // entrega de telefone barrada pelo teto hoje
+    // Grátis em andamento (reservado e não confirmado) e SEM crédito: não oferece pago nem novo grátis além do limite.
+    if (!assinante && reservados >= limite && confirmados < limite && !temCredito) continue; // aguarda confirmação do grátis
+    if (!assinante && reservados >= limite && !temCredito && !billing) continue; // grátis esgotados, sem crédito e cobrança desligada: não recebe
     const committed = await comprometerEntrega(lead, p);
     if (committed) {
       // Funil (fase 7): o evento oferta_enviada NÃO é gravado aqui (o pedido só foi COMPROMETIDO, ainda na
@@ -394,7 +402,7 @@ export async function responderFallbackNominal(
  */
 async function comprometerEntrega(
   lead: Lead, prof: { id: string; whatsapp: string; status: string },
-): Promise<"GRATIS" | "ASSINATURA" | "PAGO" | "PROPRIO" | null> {
+): Promise<"GRATIS" | "ASSINATURA" | "PAGO" | "PROPRIO" | "CREDITO" | null> {
   const city = labelCidade(lead.territorySlug);
   const { summary, servico, data } = resumoDoPedido(lead);
   const servicoComData = `${servico} (pedido de ${data})`; // data em TODA oferta
@@ -405,25 +413,36 @@ async function comprometerEntrega(
   // NÃO consome os grátis (tipo PROPRIO, fora do medidor) e fica livre do teto diário. Só vale para o dono
   // do link; depois de LIBERADO (cliente disse SIM ao fallback) os outros profissionais seguem o medidor normal.
   const ehProprio = lead.origem === "link_pedreiro" && lead.preferredProfessionalId === prof.id;
+  // Experimento de preço por porte (fase 12): capturado na oferta paga para medir receita por braço.
+  // Desligado ⇒ atribuição no controle e preço = PRECO_POR_CLIENTE_CENTAVOS (idêntico a hoje).
+  const preco: { info: PrecoContato | null } = { info: null };
   try {
-    return await prisma.$transaction(async tx => {
-      // Serializa as decisões de entrega deste profissional: a recontagem de grátis abaixo é confiável.
+    const committed = await prisma.$transaction(async tx => {
+      // Serializa as decisões de entrega deste profissional: a recontagem de grátis/créditos abaixo é confiável.
       await tx.$queryRaw`SELECT id FROM "Professional" WHERE id = ${prof.id} FOR UPDATE`;
       // Decide o tipo com os contadores de grátis recontados sob trava (reservados = ENVIANDO+ENTREGUE;
       // confirmados = ENTREGUE) e o estado da assinatura relido (ciclo pago e não cancelado).
       const billingAtual = ehProprio ? null : await tx.billingSubscription.findUnique({ where: { professionalId: prof.id }, select: { state: true, activePaymentId: true, cancellationState: true } });
-      let tipo: "GRATIS" | "ASSINATURA" | "PAGO" | "PROPRIO";
+      let tipo: "GRATIS" | "ASSINATURA" | "PAGO" | "PROPRIO" | "CREDITO";
       let estado: "ENVIANDO" | "OFERECIDO";
       let reservadosAntes = 0;
       if (ehProprio) { tipo = "PROPRIO"; estado = "ENVIANDO"; }
-      else if (assinanteEmDia(prof.status, billingAtual)) { tipo = "ASSINATURA"; estado = "ENVIANDO"; }
       else {
         reservadosAntes = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: "GRATIS", estado: { in: ["ENVIANDO", "ENTREGUE"] } } });
         const confirmados = await tx.leadDelivery.count({ where: { professionalId: prof.id, tipo: "GRATIS", estado: "ENTREGUE" } });
+        // Ordem de uso (fase 12), igual à da spec: grátis iniciais → crédito extra do ledger (entrega
+        // CREDITO, sem cobrança) → assinatura → oferta paga. O saldo é lido SOB a trava FOR UPDATE do
+        // profissional; o CONSUMO é gravado com a mesma entrega (deliveryId único), então duas entregas
+        // concorrentes nunca gastam o mesmo crédito e o saldo nunca fica negativo. Grátis em andamento
+        // (reservado e não confirmado) NÃO vira crédito nem pago: aguarda a confirmação do grátis.
+        const gratisEmAndamento = reservadosAntes >= limite && confirmados < limite;
         if (reservadosAntes < limite) { tipo = "GRATIS"; estado = "ENVIANDO"; }
-        else if (billing && confirmados >= limite) { tipo = "PAGO"; estado = "OFERECIDO"; }
-        else return null; // grátis em andamento ou cobrança desligada: não entrega agora.
+        else if (!gratisEmAndamento && await saldoCreditos(tx, prof.id) > 0) { tipo = "CREDITO"; estado = "ENVIANDO"; }
+        else if (!gratisEmAndamento && assinanteEmDia(prof.status, billingAtual)) { tipo = "ASSINATURA"; estado = "ENVIANDO"; }
+        else if (!gratisEmAndamento && billing && confirmados >= limite) { tipo = "PAGO"; estado = "OFERECIDO"; }
+        else return null; // grátis em andamento, sem crédito/assinatura e cobrança desligada: não entrega agora.
       }
+      if (tipo === "PAGO") preco.info = await precoDoContato(tx, lead, prof.id);
       // Teto diário (fase 9) sob a MESMA trava por profissional: vale para a ENTREGA de telefone
       // (grátis/assinatura, estado ENVIANDO). Conta confirmadas nas últimas 24 h MAIS as em voo (ENVIANDO,
       // ainda não confirmadas) — assim um lote concorrente não ultrapassa o teto reservando além da conta.
@@ -445,15 +464,20 @@ async function comprometerEntrega(
       if (tentados >= MAX_PROFISSIONAIS_POR_PEDIDO) throw new Error("limite_profissionais");
       const entrega = await tx.leadDelivery.create({ data: {
         leadId: lead.id, professionalId: prof.id, tipo, estado,
-        valorCentavos: tipo === "PAGO" ? precoPorClienteCentavos() : null,
+        valorCentavos: tipo === "PAGO" ? (preco.info?.valorCentavos ?? precoPorClienteCentavos()) : null,
       } });
+      // Consumo do crédito extra (fase 12): mesma transação, deliveryId único ⇒ um crédito por entrega,
+      // idempotente e sem corrida. O saldo já foi conferido > 0 sob a trava FOR UPDATE acima.
+      if (tipo === "CREDITO") await consumirCreditoNaEntrega(tx, prof.id, entrega.id);
       if (estado === "ENVIANDO") {
-        // Grátis/assinatura: a entrega vira ENTREGUE só quando a Meta confirmar o envio (outbox).
+        // Grátis/assinatura/crédito/próprio: a entrega vira ENTREGUE só quando a Meta confirmar o envio (outbox).
         const nota = tipo === "GRATIS"
           ? notaGratis(reservadosAntes + 1, limite)
           : tipo === "PROPRIO"
             ? `Este é um contato que VOCÊ trouxe pelo seu link pessoal — é grátis e não consome os seus clientes grátis.${notaDoClienteProprio(lead)}`
-            : "Você é assinante: este contato não tem custo por cliente.";
+            : tipo === "CREDITO"
+              ? "Este contato foi entregue usando 1 crédito da sua conta — sem cobrança. Responda MEUS PEDIDOS para ver seu saldo."
+              : "Você é assinante: este contato não tem custo por cliente.";
         await tx.outboundMessage.create({ data: {
           key: `lead:${entrega.id}`, recipient: prof.whatsapp, kind: "LEAD",
           // territorySlug + tipo no payload: o evento contato_entregue (e oferta_enviada grátis/assinatura)
@@ -461,13 +485,21 @@ async function comprometerEntrega(
           payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, territorySlug: lead.territorySlug, tipo, city, summary, phone: lead.whatsapp, nota },
         } });
       } else {
+        // Experimento de preço (fase 12): o braço atribuído viaja no payload da OFERTA; a EXPOSIÇÃO só é
+        // registrada quando a oferta efetivamente SAI ao profissional (outbox), uma vez por entrega, com
+        // deliveryId — não aqui, para não contar ofertas retidas/canceladas antes de ele ver o preço.
+        const expo = preco.info?.atribuicao.ligado
+          ? { experimento: preco.info.atribuicao.chave, variante: preco.info.atribuicao.variante, holdout: preco.info.atribuicao.holdout, ...(preco.info.porte ? { porte: preco.info.porte } : {}) }
+          : {};
         await tx.outboundMessage.create({ data: {
           key: `oferta:${entrega.id}`, recipient: prof.whatsapp, kind: "OFERTA",
-          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, territorySlug: lead.territorySlug, city, servico: servicoComData, preco: textoPrecoPorCliente() },
+          // Preço vindo do experimento (fase 12): desligado/holdout ⇒ textoPrecoPorCliente() de hoje.
+          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, territorySlug: lead.territorySlug, city, servico: servicoComData, preco: reaisDeCentavos(preco.info?.valorCentavos ?? precoPorClienteCentavos()), ...expo },
         } });
       }
       return tipo;
     });
+    return committed;
   } catch {
     // P2002 no índice parcial: o pedido acabou de ser comprometido a outro profissional. Reverte tudo.
     return null;
@@ -520,6 +552,36 @@ export async function liberarOfertaNaoEnviada(leadDeliveryId: string, leadId: st
 }
 
 /**
+ * Crédito (fase 12): desvia uma oferta paga para o caminho GRÁTIS por crédito. Cancela o Pix (se já
+ * emitido) e, só se o cancelamento for seguro, CONVERTE a MESMA entrega em CREDITO (ENVIANDO) — sem criar
+ * uma nova (o índice único leadId+professionalId impede recriar para o mesmo profissional) — consome 1
+ * crédito e enfileira a entrega do telefone ao próprio profissional, sem cobrança. Idempotente: uma
+ * entrega que já não está mais como oferta paga não é convertida duas vezes. Devolve false quando o Pix
+ * não pôde ser cancelado ou o crédito sumiu sob a trava (fica como está; não cobra nem credita errado).
+ */
+async function redirecionarOfertaParaCredito(leadDeliveryId: string, leadId: string, paymentId: string | null): Promise<boolean> {
+  void leadId;
+  if (paymentId && !(await cancelarCobrancaCliente(leadDeliveryId))) return false;
+  return prisma.$transaction(async tx => {
+    const d = await tx.leadDelivery.findUnique({ where: { id: leadDeliveryId }, include: { lead: true, professional: true } });
+    if (!d) return false;
+    if (d.tipo !== "PAGO" || !["OFERECIDO", "AGUARDANDO_PAGAMENTO"].includes(d.estado)) return true; // já resolvido/convertido
+    await tx.$queryRaw`SELECT id FROM "Professional" WHERE id = ${d.professionalId} FOR UPDATE`;
+    if (await saldoCreditos(tx, d.professionalId) <= 0) return false; // crédito sumiu sob a trava: não converte
+    // Converte a MESMA linha em CREDITO (ENVIANDO) e consome o crédito (deliveryId único = este id).
+    await tx.leadDelivery.update({ where: { id: d.id }, data: { tipo: "CREDITO", estado: "ENVIANDO", valorCentavos: null, cobrancaEstado: null, ofertaEnviadaEm: null } });
+    await consumirCreditoNaEntrega(tx, d.professionalId, d.id);
+    const city = labelCidade(d.lead.territorySlug);
+    const { summary } = resumoDoPedido(d.lead);
+    await tx.outboundMessage.create({ data: {
+      key: `lead:${d.id}`, recipient: d.professional.whatsapp, kind: "LEAD",
+      payload: { leadDeliveryId: d.id, leadId: d.leadId, professionalId: d.professionalId, territorySlug: d.lead.territorySlug, tipo: "CREDITO", city, summary, phone: d.lead.whatsapp, nota: "Este contato foi entregue usando 1 crédito da sua conta — sem cobrança. Responda MEUS PEDIDOS para ver seu saldo." },
+    } });
+    return true;
+  });
+}
+
+/**
  * QUERO ESTE: aceita a oferta paga ENVIADA e vigente. Pede CPF se faltar; cria a cobrança avulsa;
  * idempotente. `msgTimestamp` (segundos, da Meta): um comando anterior ao envio da oferta atual é
  * ignorado (aceite estável — mensagem atrasada/reprocessada não cobra pela oferta errada).
@@ -554,6 +616,14 @@ export async function aceitarOfertaPaga(professional: Professional, msgTimestamp
   }
   if (!cobrancaAutomaticaHabilitada()) {
     return `${primeiroNome}, a cobrança por cliente ainda não está disponível por aqui. Nada foi cobrado.`;
+  }
+  // Crédito (fase 12): se o profissional GANHOU crédito entre a oferta e o QUERO ESTE (indicação, ajuste,
+  // crédito 72 h), NÃO cobra. Cancela a oferta (e o Pix, se já emitido) e devolve o pedido à distribuição —
+  // ele chega de volta como entrega CREDITO, sem cobrança. Vale também para QUERO ESTE repetido.
+  if (await saldoCreditos(prisma, professional.id) > 0) {
+    const r = await redirecionarOfertaParaCredito(oferta.id, oferta.leadId, oferta.paymentId);
+    if (!r) return `${primeiroNome}, há uma cobrança deste cliente de ${cidade} em conferência; estamos cancelando. Não pague a cobrança. Em dúvida, contato@jeafex.com.br.`;
+    return `${primeiroNome}, você tem crédito, então nada foi cobrado. Este pedido volta para a distribuição e chega a você usando um crédito, sem custo. Responda MEUS PEDIDOS para ver seu saldo.`;
   }
   // Aceite (QUERO ESTE) ATÔMICO: só a transição vencedora OFERECIDO→AGUARDANDO_PAGAMENTO conta como
   // oferta_aceita (uma vez, com o tempo medido do envio no painel). QUERO ESTE repetido (já
@@ -695,6 +765,9 @@ export async function tratarCpfModeloNovo(professional: Professional, soNumeros:
     return "Esse número não confere como CPF ou CNPJ. Confira e envie de novo, só os dígitos. Nada foi cobrado.";
   }
   await prisma.professional.update({ where: { id: professional.id }, data: { cpf: soNumeros } });
+  // Indicação (fase 12): agora que o CPF é conhecido, reconcilia auto-indicação por CPF (estorna crédito de
+  // indicação se o indicador/indicado forem a mesma pessoa pelo documento). Nunca lança nem expõe o CPF.
+  await reconciliarIndicacaoPorCpf(professional.id);
   if (ofertaCpf) {
     const cidade = labelCidade(ofertaCpf.lead.territorySlug);
     if (!podeRepassar(ofertaCpf.lead)) {
@@ -702,6 +775,11 @@ export async function tratarCpfModeloNovo(professional: Professional, soNumeros:
       return `${primeiroNome}, este pedido de ${cidade} expirou e não está mais disponível. Nada foi cobrado.`;
     }
     const cobranca = await gerarCobrancaCliente(ofertaCpf.id);
+    // Crédito (fase 12): se um crédito foi concedido antes do CPF, não cobra — redireciona para o crédito.
+    if (cobranca.motivo === "tem_credito") {
+      await redirecionarOfertaParaCredito(ofertaCpf.id, ofertaCpf.leadId, ofertaCpf.paymentId);
+      return `${primeiroNome}, você tem crédito, então nada foi cobrado. Este pedido volta para a distribuição e chega a você usando um crédito, sem custo. Responda MEUS PEDIDOS para ver seu saldo.`;
+    }
     if (cobranca.ok && cobranca.link) {
       await registrarEventoNegocio({ tipo: "cobranca_emitida", territorySlug: ofertaCpf.lead.territorySlug, leadId: ofertaCpf.leadId,
         professionalId: professional.id, deliveryId: ofertaCpf.id, valorCentavos: ofertaCpf.valorCentavos ?? precoPorClienteCentavos() });
@@ -737,20 +815,35 @@ export async function resumoMeusPedidos(professional: Professional): Promise<str
   } else {
     linhas.push("• Recebimento de clientes: ligado.");
   }
+  // Créditos extras (fase 12): saldo do ledger (indicação, crédito 72 h, ajuste). Lido antes para as
+  // mensagens não dizerem "em espera" quando ainda há crédito para entregar sem cobrança.
+  const creditos = await saldoCreditos(prisma, professional.id);
+  // Linha de grátis SEMPRE (inclusive assinante/inadimplente): o saldo de grátis não some por ser assinante.
+  const linhaGratis = restantes > 0
+    ? `• Clientes grátis: ${restantes} de ${limite} restantes.`
+    : `• Clientes grátis: esgotados (${limite} de ${limite}).`;
   if (await profAssinanteEmDia(professional)) {
     linhas.push(`• Assinatura: ativa (${textoAssinaturaMensal()}/mês) — você recebe todos os clientes sem pagar por contato. Para encerrar, envie CANCELAR ASSINATURA.`);
+    linhas.push(linhaGratis);
   } else if (professional.status === "inadimplente") {
     linhas.push(`• Assinatura: com mensalidade em atraso — enquanto isso, vale a regra por cliente. Para encerrar, envie CANCELAR ASSINATURA.`);
+    linhas.push(linhaGratis);
   } else if (cobrancaAutomaticaHabilitada()) {
     linhas.push(restantes > 0
-      ? `• Clientes grátis: ${restantes} de ${limite} restantes. Depois dos grátis, ${textoPrecoPorCliente()} por cliente ou a assinatura de ${textoAssinaturaMensal()}/mês (responda ASSINAR).`
-      : `• Clientes grátis: esgotados (${limite} de ${limite}). Agora, ${textoPrecoPorCliente()} por cliente (você aceita QUERO ESTE antes de pagar) ou a assinatura de ${textoAssinaturaMensal()}/mês (responda ASSINAR).`);
+      ? `${linhaGratis} Depois dos grátis, ${textoPrecoPorCliente()} por cliente ou a assinatura de ${textoAssinaturaMensal()}/mês (responda ASSINAR).`
+      : `${linhaGratis} Agora, ${textoPrecoPorCliente()} por cliente (você aceita QUERO ESTE antes de pagar) ou a assinatura de ${textoAssinaturaMensal()}/mês (responda ASSINAR).`);
+  } else if (restantes > 0) {
+    linhas.push(`${linhaGratis} Depois deles, o recebimento pausa por enquanto — ainda estamos liberando o modelo pago; avisaremos por aqui.`);
+  } else if (creditos > 0) {
+    // Grátis esgotados e cobrança desligada, MAS há crédito: os próximos contatos chegam pelo crédito.
+    linhas.push(`${linhaGratis} Os próximos contatos chegam usando seus créditos, sem cobrança.`);
   } else {
-    // Cobrança desligada: depois dos grátis o recebimento pausa. Nada de anunciar preço como ativo.
-    linhas.push(restantes > 0
-      ? `• Clientes grátis: ${restantes} de ${limite} restantes. Depois deles, o recebimento pausa por enquanto — ainda estamos liberando o modelo pago; avisaremos por aqui.`
-      : `• Clientes grátis: esgotados (${limite} de ${limite}). Por enquanto, novos contatos ficam em espera até liberarmos o modelo pago; avisaremos por aqui.`);
+    linhas.push(`${linhaGratis} Por enquanto, novos contatos ficam em espera até liberarmos o modelo pago; avisaremos por aqui.`);
   }
+  // Linha de créditos SEMPRE (inclusive saldo zero): os dois saldos ficam visíveis.
+  linhas.push(creditos > 0
+    ? `• Créditos: ${creditos} ${creditos === 1 ? "crédito" : "créditos"} — o próximo contato (ou os próximos) chega sem cobrança, usando um crédito, logo depois dos seus clientes grátis.`
+    : `• Créditos: 0. Você ganha créditos indicando outros profissionais (eles enviam INDICADO POR com seu link) e por contatos pagos que o cliente não respondeu (CLIENTE NAO RESPONDEU).`);
   if (ofertaAberta) linhas.push("• Há um pedido aguardando sua resposta: QUERO ESTE para receber o contato (pago) ou NAO QUERO para dispensar.");
   linhas.push("Sem garantia de quantidade de pedidos. Cada pedido vai a um único profissional.");
   return linhas.join("\n");
@@ -907,6 +1000,8 @@ export async function expirarEntregasVencidas(): Promise<number> {
     const [, r] = await prisma.$transaction([
       prisma.leadDelivery.updateMany({ where: { id: d.id, estado: { in: ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO"] } }, data: { estado: "EXPIRADO", entregueEm: null } }),
       prisma.lead.updateMany({ where: { id: d.leadId, deliveryState: "QUEUED" }, data: { deliveryState: "EXPIRED" } }),
+      // Crédito (fase 12): uma entrega CREDITO que expirou sem o contato chegar devolve o crédito (idempotente).
+      ...(d.tipo === "CREDITO" ? [prisma.creditoMovimento.createMany(estornoCreditoArg(d.professionalId, d.id))] : []),
     ]);
     if (r.count) await registrarEventoNegocio({ tipo: "pedido_expirado", leadId: d.leadId, professionalId: d.professionalId, deliveryId: d.id });
     expiradas++;

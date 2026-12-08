@@ -178,7 +178,7 @@ model LeadDelivery {
   lead           Lead         @relation(fields: [leadId], references: [id], onDelete: Restrict)
   professionalId String
   professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Restrict)
-  tipo           String // GRATIS | PAGO | ASSINATURA
+  tipo           String // GRATIS | PAGO | ASSINATURA | PROPRIO | CREDITO
   estado         String // ENVIANDO | OFERECIDO | AGUARDANDO_PAGAMENTO | ENTREGUE | RECUSADO | EXPIRADO | CANCELADO
   // Cobrança avulsa Pix (só tipo PAGO). Registro durável ANTES do POST ao Asaas:
   // CRIANDO | AGUARDANDO_CPF | EMITIDA | REVIEW. Nunca repetir POST financeiro às cegas.
@@ -251,8 +251,14 @@ model Professional {
   disponivelAPartirDe         DateTime? // data a partir da qual o pedreiro diz atender (só a data)
   diasAtendimento             String[]  @default([]) // ["seg","ter","qua","qui","sex","sab","dom"]
   disponibilidadeAtualizadaEm DateTime?
+  // Indicação (fase 12): quem indicou ESTE profissional. Gravado UMA vez, antes de publicar o perfil,
+  // pelo link /para-pedreiros?indicado_por=<slug> (cadastro) ou pelo comando INDICADO POR <slug>. Quando
+  // ESTE profissional PUBLICA o perfil, quem indicou ganha INDICACAO_CREDITOS no ledger (uma vez só;
+  // auto-indicação pelo mesmo telefone/CPF é bloqueada). Nulo = sem indicação. Ver src/lib/creditos.ts.
+  indicadoPorProfessionalId   String?
   fotos                       ProfilePhoto[]
   entregas                    LeadDelivery[]
+  creditoMovimentos           CreditoMovimento[]
 }
 
 /// Foto de obra do portfólio do perfil (fase 2). Bytes JÁ PROCESSADOS (WebP, sem EXIF/GPS).
@@ -460,6 +466,41 @@ model Evento {
 
   @@index([tipo, createdAt])
   @@index([territorySlug, createdAt])
+}
+
+/// Ledger ÚNICO de créditos EXTRAS do profissional (fase 12). Os N grátis INICIAIS continuam sendo o
+/// contador derivado de LeadDelivery (GRATIS/ENTREGUE), não entram aqui. Este ledger cuida só dos créditos
+/// extras: indicação (+INDICACAO_CREDITOS), crédito 72 h (+1), ajuste do operador (±), e o CONSUMO (-1) de
+/// um crédito numa entrega. Saldo = soma(delta); nunca negativo (consumo serializado por profissional sob
+/// FOR UPDATE em comprometerEntrega). Nenhuma linha é editada depois de criada. Ver src/lib/creditos.ts.
+model CreditoMovimento {
+  id             String       @id @default(cuid())
+  professionalId String
+  professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+  tipo           String   // GRATIS_INICIAL | INDICACAO | CREDITO_72H | AJUSTE_OPERADOR | CONSUMO
+  delta          Int      // crédito: +N; consumo: -1
+  // CONSUMO: a entrega (LeadDelivery.id) que gastou o crédito. Único → um crédito por entrega
+  // (idempotente; duas entregas concorrentes nunca gastam o mesmo crédito duas vezes).
+  deliveryId     String?  @unique
+  // Idempotência dos créditos SEM entrega: indicação ("ind:<indicadoId>") e crédito 72 h ("c72:<deliveryId>").
+  chave          String?  @unique
+  motivo         String?
+  createdAt      DateTime @default(now())
+
+  @@index([professionalId, createdAt])
+}
+
+/// Experimento de produto com holdout (fase 12). Guarda só o on/off e o % de holdout; a ATRIBUIÇÃO é
+/// determinística por hash(sujeito + chave) em código (src/lib/experimentos.ts). Padrão DESLIGADO — só o
+/// dono liga/desliga via /api/internal/operations. 10% sempre no controle (holdout). A exposição é medida
+/// em Evento (experimento_exposicao), para comparar receita por pedido entre os braços.
+model Experimento {
+  chave             String   @id
+  ligado            Boolean  @default(false)
+  percentualHoldout Int      @default(10)
+  config            Json?
+  criadoEm          DateTime @default(now())
+  atualizadoEm      DateTime @updatedAt
 }
 
 /// Sessão curta do painel do operador (/admin/painel, fase 7). Mesmo padrão do PerfilEditSession: só o

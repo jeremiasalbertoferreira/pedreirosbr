@@ -40,7 +40,7 @@ beforeEach(async () => {
   await prisma.billingPayment.deleteMany();
   await prisma.billingSubscription.deleteMany();
   await prisma.territory.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.creditoMovimento.deleteMany(); await prisma.professional.deleteMany();
   Object.assign(process.env, {
     WHATSAPP_APP_SECRET: 'test-app-secret', WHATSAPP_PHONE_NUMBER_ID: 'test-phone',
     WHATSAPP_VERIFY_TOKEN: 'test-verify', WHATSAPP_TOKEN: 'test-token',
@@ -89,6 +89,11 @@ async function criarAssinanteComAssento(recebePedidos = true) {
     territorySlug: 'sao-paulo-sp', status: 'assinante', verifiedAt: new Date(), recebePedidos, recebePedidosEm: recebePedidos ? new Date() : null } });
   // Assinante em dia no modelo novo exige registro financeiro com ciclo pago e não cancelado.
   await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_p1', activePaymentId: 'pay_p1' } });
+  // Fase 12: a ordem é grátis → crédito → assinatura → pago. A assinatura só assume DEPOIS dos grátis
+  // (como na prática ela só é liberada após esgotá-los), então o assinante do teste já tem o grátis esgotado.
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  const g = await prisma.lead.create({ data: { whatsapp: '11955550099', territorySlug: 'sao-paulo-sp', servico: 'reboco', origem: 'calculadora', verifiedAt: new Date(), consentAt: new Date(), deliveryState: 'DELIVERED', resultado: { summary: 'x' } } });
+  await prisma.leadDelivery.create({ data: { leadId: g.id, professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE', entregueEm: new Date() } });
 }
 
 // ---- proposta.ts: fonte única, parse fail-closed e helpers de texto ----

@@ -17,14 +17,17 @@ const ORIGENS_LEAD = new Set(["calculadora", "calculadora_cta"]);
 /** Monta o resumo/serviço do pedido, recalculando NO SERVIDOR a partir das medidas recebidas. Devolve null
  *  se a calculadora/medidas forem inválidas. Dois tipos: serviço (preço) e quantidade (geometria). */
 function montarPedido(body: Record<string, unknown>, local: string, uf: UFData):
-  { servicoSlug: string; summary: string; materials: string } | null {
+  { servicoSlug: string; summary: string; materials: string; valorMaxCentavos?: number; areaM2?: number } | null {
   if (body.tipoCalc === "quantidade") {
     const q = typeof body.quantidadeSlug === "string" ? getQuantidade(body.quantidadeSlug) : undefined;
     if (!q) return null;
     const valores = (body.valores && typeof body.valores === "object" && !Array.isArray(body.valores)) ? (body.valores as ValoresQ) : {};
     if (validar(q, valores)) return null; // medidas fora da faixa → recusa (mesma validação da página)
     const r = q.calcular(valores);
-    return { servicoSlug: q.slug, summary: `${q.nome} em ${local}: ${r.principal.rotulo} — ${r.principal.valor}`, materials: r.lista.join("; ") };
+    // Calculadora de quantidade (geometria) não estima preço; guarda a área quando houver, como sinal de porte.
+    const area = Number((valores as Record<string, unknown>).area);
+    return { servicoSlug: q.slug, summary: `${q.nome} em ${local}: ${r.principal.rotulo} — ${r.principal.valor}`, materials: r.lista.join("; "),
+      ...(Number.isFinite(area) && area > 0 ? { areaM2: area } : {}) };
   }
   const service = getOficioAtivo().servicos.find((s) => s.slug === body.servico);
   if (!service) return null;
@@ -34,6 +37,9 @@ function montarPedido(body: Record<string, unknown>, local: string, uf: UFData):
     servicoSlug: service.slug,
     summary: resultado ? resumoDoResultado(service, local, resultado) : `${service.nome} em ${local}`,
     materials: resultado ? materiaisDoResultado(resultado) : "",
+    // Sinal numérico de PORTE (fase 12): valor estimado (teto da faixa) e área efetiva, calculados no
+    // servidor. Alimentam o experimento preco_por_porte (porteDoPedido). Só numéricos; nunca texto livre.
+    ...(resultado ? { valorMaxCentavos: Math.round(resultado.totalMax * 100), areaM2: resultado.areaEfetiva } : {}),
   };
 }
 
@@ -63,7 +69,7 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Confira a calculadora e as medidas." }, { status: 400 });
     }
     if (!await limitarPorIp(req, "lead", 20) || !await limitar(`lead:${whatsapp}`)) return NextResponse.json({ ok: false, error: "Muitas tentativas. Aguarde uma hora." }, { status: 429 });
-    const { servicoSlug, summary, materials } = pedido;
+    const { servicoSlug, summary, materials, valorMaxCentavos, areaM2 } = pedido;
     const lead = await prisma.lead.create({ data: {
       servico: servicoSlug, territorySlug: city?.slug ?? `uf-${uf.uf.toLowerCase()}`, whatsapp, origem,
       descricao: autoriza ? summary : null,
@@ -74,7 +80,7 @@ export async function POST(req: NextRequest) {
       alcanceKm: city ? raioRoteamentoKm() : 0,
       // Guarda a versão aceita pelo cliente (v2 nova ou legada no período de transição), nunca uma fixa.
       consentAt: autoriza ? new Date() : null, consentVersion: body.consentVersion,
-      resultado: { summary, materials },
+      resultado: { summary, materials, ...(valorMaxCentavos !== undefined ? { valorMaxCentavos } : {}), ...(areaM2 !== undefined ? { areaM2 } : {}) },
     } });
     // Funil (fase 7): pedido criado. Sem PII — só serviço, origem e se já tem cidade. Nunca bloqueia o fluxo.
     await registrarEventoNegocio({ tipo: "pedido_criado", territorySlug: lead.territorySlug, leadId: lead.id,
