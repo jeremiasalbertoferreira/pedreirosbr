@@ -28,6 +28,10 @@ export const TIPOS_EVENTO = [
   "cobranca_emitida",
   "pagamento_confirmado",
   "contato_entregue",
+  // Escopo do cliente (fase 11) — sem PII
+  "escopo_iniciado",
+  "escopo_concluido",
+  "foto_recebida",
   // Funil do profissional (servidor)
   "profissional_cadastrado",
   "profissional_verificado",

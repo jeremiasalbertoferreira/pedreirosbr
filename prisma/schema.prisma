@@ -110,8 +110,58 @@ model Lead {
   // descrição é zerada. Nulo = dados ainda presentes.
   dadosApagadosEm DateTime?
   entregas LeadDelivery[]
+  // Escopo do cliente (fase 11): fluxo de perguntas curtas pelo WhatsApp depois da confirmação, e as
+  // fotos opcionais do serviço. Ambos nascem só com ESCOPO_CLIENTE_ENABLED=true e são apagados junto com
+  // a retenção LGPD do pedido (src/lib/retencao.ts).
+  escopo LeadScope?
+  fotos  LeadFoto[]
 
   @@index([territorySlug, createdAt])
+}
+
+/// Escopo do cliente (fase 11): MÁQUINA DE ESTADOS do fluxo curto de perguntas que, depois de o cliente
+/// confirmar o pedido no WhatsApp (janela de 24 h aberta), levanta tipo de serviço (se faltar), medidas
+/// aproximadas, bairro, prazo e até 3 fotos. Cada campo é opcional (PULAR). Um escopo por pedido (PK = leadId).
+/// NUNCA guarda telefone/nome/CPF: o telefone mora no Lead. Os textos livres curtos (medidas/bairro) são
+/// limpos pela retenção LGPD junto com o pedido. Escopo abandonado expira em 24 h, sem efeito colateral.
+model LeadScope {
+  leadId          String   @id
+  lead            Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  // SERVICO | MEDIDAS | BAIRRO | PRAZO | FOTOS | CONCLUIDO | ABANDONADO | EXPIRADO
+  estado          String
+  servicoTexto    String?
+  medidas         String?
+  bairro          String?
+  prazo           String?
+  perguntaEnviadaEm DateTime?
+  iniciadoEm      DateTime @default(now())
+  concluidoEm     DateTime?
+  atualizadoEm    DateTime @updatedAt
+
+  @@index([estado, atualizadoEm])
+}
+
+/// Foto opcional que o cliente envia no escopo (fase 11). Bytes JÁ PROCESSADOS (WebP, sem EXIF/GPS),
+/// como o portfólio do perfil. Guardada no próprio Postgres, ligada ao pedido, no máximo 3 por pedido.
+/// Enviada ao profissional SÓ junto com a entrega do contato. Apagada junto com a retenção LGPD do pedido.
+model LeadFoto {
+  id           String   @id @default(cuid())
+  leadId       String
+  lead         Lead     @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  codigo       String   @unique // código curto aleatório; nunca o id interno
+  // Idempotência: id da mensagem da Meta que trouxe a foto (único). Um retry do webhook não duplica.
+  mensagemId   String?  @unique
+  bytes        Bytes // imagem processada (WebP, <= ~400 KB)
+  contentType  String   @default("image/webp")
+  largura      Int
+  altura       Int
+  tamanhoBytes Int
+  ordem        Int      @default(0)
+  criadaEm     DateTime @default(now())
+  // Quando os bytes foram apagados (retenção LGPD / expiração do escopo). Nulo = foto ainda presente.
+  apagadaEm    DateTime?
+
+  @@index([leadId, criadaEm])
 }
 
 /// Modelo novo (fase 3): registro de uma entrega/oferta de UM pedido a UM profissional.
@@ -282,7 +332,7 @@ model TerritorySeat {
 model OutboundMessage {
   key String @id
   recipient String
-  kind String // TEXT | LEAD | INVITE | BILLING
+  kind String // TEXT | LEAD | INVITE | BILLING | OFERTA | ALERT | ALERT_FOTO | LEAD_FOTO
   payload Json
   state String @default("PENDING") // PENDING | SENDING | SENT | DELIVERED | REVIEW
   messageId String? @unique

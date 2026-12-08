@@ -8,6 +8,7 @@ import { processarInadimplencia } from "../../../../lib/asaas";
 import { inicioDaJanelaDeEntrega, expirarPedidosAntigos } from "../../../../lib/pedidos";
 import { expirarOfertasPagas, expirarEntregasVencidas } from "../../../../lib/modelo-novo";
 import { limparAguardandoExpiradas } from "../../../../lib/perfil-publico/fotos";
+import { expirarEscoposAntigos } from "../../../../lib/escopo";
 import { carregarDisjuntor } from "../../../../lib/disjuntor";
 import { rodarRetencaoLgpdSeDevido } from "../../../../lib/retencao";
 import { carregarQualidadeWhatsapp, monitorarQualidadeWhatsappSeDevido } from "../../../../lib/metricas/whatsapp-qualidade";
@@ -63,6 +64,8 @@ export async function POST(req: NextRequest) {
     await prisma.contatoWhatsapp.deleteMany({ where: { ultimaEntradaEm: { lt: new Date(Date.now() - 2 * 86400000) } } });
     // Fotos aguardando aceite (sem o SIM) por mais de 24h: apaga os bytes do banco, mantém a auditoria.
     await limparAguardandoExpiradas();
+    // Escopo do cliente (fase 11) sem atividade por mais de 24h: EXPIRADO e fotos apagadas. Sem efeito colateral.
+    await expirarEscoposAntigos();
     // Pedido que nunca foi confirmado pelo WhatsApp não tem finalidade: o telefone é apagado em 7 dias.
     await prisma.lead.deleteMany({ where: { verifiedAt: null, createdAt: { lt: new Date(Date.now() - 7 * 86400000) } } });
     // Medição de origem/cliques: sem identificador, mas não precisa ficar para sempre. Guardada por 13 meses.

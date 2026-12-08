@@ -93,6 +93,10 @@ jobs:
         run: npm run test:ferramentas
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes do escopo do cliente (perguntas 24h, fotos sem EXIF, "estimativa, não orçamento" — fase 11)
+        run: npm run test:escopo
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

@@ -24,6 +24,7 @@ import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
 import { canonicoWhatsApp, CONSENT_VERSION_PROFISSIONAL } from "../../../../lib/public-request";
 import { tratarComandoPerfil, tratarFotoRecebida, tratarAudioRecebido } from "../../../../lib/perfil-publico/comandos";
+import { tratarRespostaEscopo, tratarFotoEscopo, interromperEscopo } from "../../../../lib/escopo";
 import { tratarComandoModeracaoFoto } from "../../../../lib/perfil-publico/moderacao";
 import { responderFallbackNominal } from "../../../../lib/modelo-novo";
 import type { MidiaImagem, MidiaAudio } from "../../../../lib/whatsapp-payload";
@@ -150,14 +151,19 @@ async function revogarPedidosDoCliente(zap: string): Promise<number> {
   return retirados.count;
 }
 
-async function responderCliente(de: string, zap: string, normalizado: string) {
-  if (/^(sair|parar)[\s!.]*$/.test(normalizado)) {
+async function responderCliente(de: string, zap: string, normalizado: string, texto: string, mensagemId?: string) {
+  // SAIR/PARAR/APAGAR do cliente valem em qualquer passo: revogam o pedido aguardando E interrompem o
+  // escopo (fase 11), apagando as fotos já enviadas.
+  if (/^(sair|parar|apagar)[\s!.]*$/.test(normalizado)) {
     const retirados = await revogarPedidosDoCliente(zap);
+    await interromperEscopo(zap);
     await orientarUmaVezPorHora(de, "client-optout", retirados
-      ? "Pronto: retiramos a autorização. Vamos bloquear os envios que ainda não começaram. Para excluir seus dados, escreva para contato@jeafex.com.br."
+      ? "Pronto: retiramos a autorização e encerramos as perguntas. Vamos bloquear os envios que ainda não começaram. Para excluir seus dados, escreva para contato@jeafex.com.br."
       : "Não há pedido seu aguardando repasse a profissionais, e este número não envia mensagens promocionais. Para excluir seus dados, escreva para contato@jeafex.com.br.");
     return;
   }
+  // Resposta a uma pergunta do escopo do cliente (fase 11), se houver um escopo ativo deste número.
+  if (await tratarRespostaEscopo(zap, texto, mensagemId)) return;
   await orientarUmaVezPorHora(de, "client-help",
     "Este número do PedreirosBR envia confirmações automáticas e não é acompanhado por atendentes. Atendimento: contato@jeafex.com.br. " +
     "Se você autorizou o contato de um profissional e quer cancelar, responda SAIR. Calculadoras: https://pedreirosbr.com.br");
@@ -292,7 +298,13 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // tratada dentro de tratarFotoRecebida, vale como aceite de licença). Assim uma legenda "CANCELAR
   // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
   // profissional confirmado simplesmente não gera ação (tratarFotoRecebida devolve false).
-  if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId); return; }
+  if (media) {
+    // Imagem de PROFISSIONAL vai ao portfólio (fase 8). Se não for (cliente), e houver um escopo ativo no
+    // passo FOTOS (fase 11), a imagem é foto do pedido. Qualquer outra imagem é ignorada, como antes.
+    if (await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId)) return;
+    await tratarFotoEscopo(de, media, mensagemId);
+    return;
+  }
   // Áudio (onboarding por voz, fase 8): transcrito só com IA configurada; sem IA, pede texto. Encerra aqui.
   if (audio) { await tratarAudioRecebido(de, audio, enviarMensagemTexto); return; }
   // PAINEL (fase 7): só o operador dono (OWNER_ALERT_WHATSAPP) recebe o link de acesso ao painel. Ele
@@ -324,7 +336,7 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   });
   if (profissionais.length > 1) throw new Error("remetente_ambiguo");
   const profissional = profissionais[0];
-  if (!profissional) { await responderCliente(de, zap, normalizado); return; }
+  if (!profissional) { await responderCliente(de, zap, normalizado, texto, mensagemId); return; }
   // O remetente também é profissional. Ainda assim, SAIR/NÃO/PARAR revoga os pedidos de cliente que
   // este mesmo número tenha autorizado — o papel de cliente não fica preso ao cadastro profissional.
   if (/^(sair|parar)[\s!.]*$/.test(normalizado)) { await revogarPedidosDoCliente(zap); }

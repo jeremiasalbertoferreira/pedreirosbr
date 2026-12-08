@@ -295,6 +295,48 @@ export async function enviarFechamentoTemplate(zap: string, servico: string, cid
   ]);
 }
 
+/**
+ * Envia uma IMAGEM (bytes já processados, WebP sem EXIF) ao profissional, dentro da janela de 24 h. Dois
+ * passos na Graph API: faz upload da mídia (/media) e depois envia a mensagem de imagem pelo media id. Sem
+ * token configurado vira no-op. Usada só na entrega das fotos do escopo do cliente (fase 11), junto do contato.
+ */
+export async function enviarImagemWhatsApp(zap: string, bytes: Buffer, contentType: string, caption: string): Promise<ResultadoEnvio> {
+  const token = process.env.WHATSAPP_TOKEN;
+  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
+  if (!token || !phoneId) return { ok: false, motivo: "nao_configurado" };
+  const mime = contentType && /^image\//.test(contentType) ? contentType : "image/webp";
+  try {
+    const form = new FormData();
+    form.append("messaging_product", "whatsapp");
+    form.append("type", mime);
+    form.append("file", new Blob([new Uint8Array(bytes)], { type: mime }), "foto.webp");
+    const up = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneId}/media`, {
+      method: "POST", signal: AbortSignal.timeout(15_000), headers: { Authorization: `Bearer ${token}` }, body: form,
+    });
+    const upData = (await up.json().catch(() => ({}))) as { id?: string; error?: { code?: number } };
+    if (!up.ok || typeof upData.id !== "string") {
+      return { ok: false, motivo: `http_${up.status}`, retentavel: recusaTemporaria(up.status, upData.error) };
+    }
+    const resp = await fetch(`https://graph.facebook.com/${GRAPH_VERSION}/${phoneId}/messages`, {
+      method: "POST", signal: AbortSignal.timeout(10_000),
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        messaging_product: "whatsapp", to: paraFormatoInternacional(zap), type: "image",
+        image: { id: upData.id, caption: caption.slice(0, 900) },
+      }),
+    });
+    const data = (await resp.json().catch(() => ({}))) as { messages?: { id: string }[]; error?: { code?: number } };
+    if (!resp.ok) {
+      console.error("[whatsapp] falha imagem Meta:", resp.status, data.error?.code);
+      return { ok: false, motivo: `http_${resp.status}`, retentavel: recusaTemporaria(resp.status, data.error) };
+    }
+    return { ok: true, messageId: data.messages?.[0]?.id };
+  } catch {
+    console.error("[whatsapp] erro de rede (imagem)");
+    return { ok: false, motivo: "erro_rede" };
+  }
+}
+
 export type ResultadoMidia =
   | { ok: true; bytes: Buffer; contentType: string }
   | { ok: false; motivo: string };

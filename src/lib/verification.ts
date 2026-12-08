@@ -7,6 +7,7 @@ import { getOficioAtivo } from "../oficios";
 import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, recontarLeadsTerritorio } from "./pedidos";
 import { distribuirLeadModeloNovo } from "./modelo-novo";
 import { registrarEventoNegocio, type EntradaEvento } from "./metricas/eventos";
+import { iniciarEscopo, escopoClienteHabilitado } from "./escopo";
 
 /**
  * A autorização de repasse viaja na própria mensagem que a pessoa envia.
@@ -34,6 +35,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
   // A Meta pode entregar o remetente sem o nono dígito; o cadastro guarda a forma canônica.
   const whatsapp = canonicoWhatsApp(sender.slice(2));
   let distribuirDepois: string | null = null;
+  // Escopo do cliente (fase 11): iniciado APÓS o commit (como a distribuição), sem segurar a transação do
+  // negócio. Só para pedido autorizado e com a flag ligada; iniciarEscopo revalida e é idempotente.
+  let iniciarEscopoDepois: string | null = null;
   // Eventos do funil (fase 7): coletados dentro da transação e gravados DEPOIS do commit — nunca
   // seguram nem derrubam a transação do negócio.
   const eventos: EntradaEvento[] = [];
@@ -149,6 +153,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         // Modelo novo: distribui logo após o commit (fora da transação), para a oferta/entrega
         // existir e o aviso ao operador já refletir se foi a um profissional ou ficou sem.
         if (!ofertaVagaCidadeHabilitada()) distribuirDepois = lead.id;
+        if (escopoClienteHabilitado()) iniciarEscopoDepois = lead.id;
         // Aviso ao operador: nenhum pedido autorizado fica sem que alguém saiba dele. EXCETO o contato PRÓPRIO
         // (link /ir): ele vai SÓ ao dono do link, então o telefone do cliente nunca é enviado ao operador — o
         // alerta (que leva o telefone) não é enfileirado. Antes do SIM do fallback, o único destino possível
@@ -169,5 +174,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
   // Distribui o pedido recém-autorizado (modelo novo). Idempotente: os índices de LeadDelivery
   // impedem entrega dupla; o worker reprocessa caso esta chamada falhe.
   if (distribuirDepois) await distribuirLeadModeloNovo(distribuirDepois).catch(() => {});
+  // Escopo do cliente (fase 11): depois da distribuição, abre o fluxo de perguntas (idempotente, não lança).
+  if (iniciarEscopoDepois) await iniciarEscopo(iniciarEscopoDepois).catch(() => {});
   return true;
 }

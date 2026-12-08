@@ -1,6 +1,6 @@
 import { prisma } from "./db";
 import type { OutboundMessage } from "@prisma/client";
-import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, enviarPedidoDisponivel, nomeModeloPedidoDisponivel, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
+import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarImagemWhatsApp, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, enviarPedidoDisponivel, nomeModeloPedidoDisponivel, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
 import { situacaoAvisoOperador, textoAvisoFotoLivre, type SituacaoCidadeOperador } from "./aviso-operador";
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
@@ -12,6 +12,7 @@ import { elegivelParaEntrega, revisarEntregaPaga, liberarOfertaNaoEnviada } from
 import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
+import { detalhesEscopoParaProfissional, enfileirarFotosParaProfissional } from "./escopo";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -32,11 +33,16 @@ async function enviarLeadOutbox(recipient: string, payload: Record<string, strin
     return enviarNovoLead(recipient, payload.city, payload.summary, payload.phone);
   }
   const nota = payload.nota ? payload.nota : "";
+  // Escopo do cliente (fase 11): enriquece a ENTREGA do contato com os dados já informados (bairro, prazo,
+  // medidas, nº de fotos) — lido na hora do envio, para o escopo preenchido depois da distribuição também
+  // chegar. Só junto do contato (aqui há telefone), nunca na oferta sem telefone.
+  const detalhes = payload.leadId ? await detalhesEscopoParaProfissional(payload.leadId) : "";
+  const extra = [nota, detalhes].filter(Boolean).join("\n\n");
   const aberta = await janelaAberta(prisma, paraFormatoInternacional(recipient));
   if (aberta) {
-    return enviarMensagemTexto(recipient, `Novo cliente em ${payload.city}!\n\n${payload.summary}\nWhatsApp do cliente: ${payload.phone}${nota ? `\n\n${nota}` : ""}`);
+    return enviarMensagemTexto(recipient, `Novo cliente em ${payload.city}!\n\n${payload.summary}\nWhatsApp do cliente: ${payload.phone}${extra ? `\n\n${extra}` : ""}`);
   }
-  return enviarNovoLead(recipient, payload.city, `${payload.summary}${nota ? ` — ${nota}` : ""}`, payload.phone);
+  return enviarNovoLead(recipient, payload.city, `${payload.summary}${extra ? ` — ${extra}` : ""}`, payload.phone);
 }
 
 /**
@@ -177,6 +183,29 @@ export async function processarOutbox() {
       processed++;
       continue;
     }
+    if (job.kind === "LEAD_FOTO") {
+      // Foto do escopo do cliente (fase 11) entregue ao profissional — só é enfileirada quando o contato já
+      // foi entregue (abaixo), então aqui é só enviar a imagem. Bytes apagados (retenção/expiração) → REVIEW.
+      const foto = await prisma.leadFoto.findUnique({ where: { id: String(payload.leadFotoId ?? "") } });
+      if (!foto || foto.apagadaEm || foto.bytes.length === 0) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+      const legenda = `Foto enviada pelo cliente${payload.city ? ` — pedido em ${payload.city}` : ""}.`;
+      const envio = await enviarImagemWhatsApp(job.recipient, Buffer.from(foto.bytes), foto.contentType, legenda);
+      const esperaFoto = !envio.ok && envio.retentavel ? ESPERAS_MIN[job.attempts] : undefined;
+      if (esperaFoto !== undefined) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + esperaFoto * 60000) } });
+        processed++;
+        continue;
+      }
+      await prisma.outboundMessage.update({ where: { key: job.key }, data: {
+        state: envio.ok && envio.messageId ? "SENT" : "REVIEW", messageId: envio.messageId,
+      } });
+      if (envio.messageId) await reconciliarEntrega(envio.messageId);
+      processed++;
+      continue;
+    }
     if (job.kind === "LEAD" && typeof payload.leadDeliveryId !== "string") {
       const pro = await prisma.professional.findUnique({ where: { id: payload.professionalId } });
       const seat = pro ? await prisma.territorySeat.findUnique({ where: { territorySlug: pro.territorySlug } }) : null;
@@ -298,6 +327,10 @@ export async function processarOutbox() {
       const oferta = tipo === "ASSINATURA" ? "assinatura" : tipo === "PAGO" ? "paga" : tipo === "PROPRIO" ? "proprio" : "gratis";
       const slug = typeof payload.territorySlug === "string" ? payload.territorySlug : null;
       await registrarEventoNegocio({ tipo: "contato_entregue", territorySlug: slug, leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId, dados: { oferta } });
+      // Escopo (fase 11): as fotos do cliente vão ao profissional SÓ agora, junto com a entrega do contato.
+      if (typeof payload.leadId === "string" && typeof payload.professionalId === "string") {
+        await enfileirarFotosParaProfissional(payload.leadId, payload.professionalId, job.recipient, payload.city).catch(() => {});
+      }
       if (tipo === "GRATIS" || tipo === "ASSINATURA" || tipo === "PROPRIO") {
         await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: slug, leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId, dados: { oferta } });
       }

@@ -81,6 +81,12 @@ async function anonimizar(db: Db, segredo: string, lead: { id: string; whatsapp:
   // e as confirmações/avisos enviados ao próprio cliente (recipient = telefone do cliente).
   await db.outboundMessage.deleteMany({ where: { kind: "LEAD", payload: { path: ["leadId"], equals: lead.id } } });
   await db.outboundMessage.deleteMany({ where: { recipient: { in: recipientsDoCliente(lead.whatsapp) } } });
+  // Escopo do cliente (fase 11): apaga as fotos do pedido e limpa os textos livres curtos do escopo
+  // (medidas/bairro/serviço/prazo). O escopo em si é marcado anonimizado (mantém só o estado terminal).
+  await db.leadFoto.deleteMany({ where: { leadId: lead.id } });
+  await db.leadScope.updateMany({ where: { leadId: lead.id }, data: {
+    estado: "EXPIRADO", servicoTexto: null, medidas: null, bairro: null, prazo: null,
+  } });
   return true;
 }
 
