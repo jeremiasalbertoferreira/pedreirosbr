@@ -147,9 +147,6 @@ async function revogarPedidosDoCliente(zap: string): Promise<number> {
 }
 
 async function responderCliente(de: string, zap: string, normalizado: string) {
-  // Pedido NOMINAL (fase 8): se houver pergunta de fallback aberta para este número (o nomeado não pôde
-  // atender), SIM libera a distribuição normal e NÃO encerra. Vem antes do SAIR/ajuda.
-  if (await responderFallbackNominal(de, zap, normalizado, enviarMensagemTexto)) return;
   if (/^(sair|parar)[\s!.]*$/.test(normalizado)) {
     const retirados = await revogarPedidosDoCliente(zap);
     await orientarUmaVezPorHora(de, "client-optout", retirados
@@ -263,6 +260,11 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
   // A Meta pode identificar o mesmo celular sem o nono dígito; o cadastro guarda a forma canônica.
   const zap = canonicoWhatsApp(nacional);
+
+  // Pedido NOMINAL (fase 8): resposta do CLIENTE à pergunta de fallback (SIM/NÃO). Vem ANTES de tudo que é
+  // específico do profissional, para que um número que também é profissional cadastrado consiga responder
+  // como cliente. Só age sobre um pedido nominal perguntado a ESTE número cuja pergunta já saiu (B4/B5).
+  if (await responderFallbackNominal(de, zap, normalizado, enviarMensagemTexto)) return;
 
   const profissionais = await prisma.professional.findMany({
     where: { whatsapp: { in: [...new Set([zap, nacional, de])] } }, take: 2,

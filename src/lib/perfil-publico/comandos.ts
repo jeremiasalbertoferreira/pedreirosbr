@@ -9,7 +9,7 @@ import { STATUS_SEM_PERFIL, urlPerfil } from "./dados";
 import { interpretarData, interpretarDias, nomesDias, formatarDataDisponivel } from "./disponibilidade";
 import { criarLinkEdicao } from "./sessao";
 import { criarLinkPrevia } from "./previa";
-import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDoPerfil, removerFoto, apagarTodasAsFotos, MAX_FOTOS_PUBLICADAS, type MotivoRecusaExtra } from "./fotos";
+import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDoPerfil, removerFoto, apagarPerfilCompleto, MAX_FOTOS_PUBLICADAS, type MotivoRecusaExtra } from "./fotos";
 import { baixarMidiaWhatsApp, baixarAudioWhatsApp } from "../whatsapp";
 import type { MidiaImagem, MidiaAudio } from "../whatsapp-payload";
 import { registrarEventoNegocio } from "../metricas/eventos";
@@ -152,6 +152,26 @@ function ajuda(p: { slug: string | null; publicado: boolean; whatsappPublico: bo
 }
 
 /**
+ * Garante que o profissional tem um endereço (slug) sorteado, criando um se faltar. Usado por PUBLICAR e
+ * por PREVIA — assim a prévia já mostra o endereço definitivo e publicar depois não troca o link.
+ * Devolve o slug, ou null se não conseguiu criar (colisões seguidas do código aleatório).
+ */
+async function garantirSlug(id: string, nome: string, slugAtual: string | null): Promise<string | null> {
+  let slug = slugAtual;
+  for (let tentativa = 0; !slug && tentativa < 5; tentativa++) {
+    const candidato = gerarSlugPerfil(nome);
+    try {
+      const r = await prisma.professional.updateMany({ where: { id, slug: null }, data: { slug: candidato } });
+      if (r.count) slug = candidato;
+      else slug = (await prisma.professional.findUnique({ where: { id }, select: { slug: true } }))?.slug ?? null;
+    } catch (e) {
+      if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== "P2002") throw e;
+    }
+  }
+  return slug;
+}
+
+/**
  * Executa um comando de perfil vindo do WhatsApp do próprio pedreiro (remetente autenticado pela Meta).
  * Devolve true se era comando de perfil e foi tratado (o webhook não segue para os outros fluxos).
  *
@@ -206,18 +226,7 @@ export async function tratarComandoPerfil(
     }
     switch (comando.tipo) {
       case "publicar": {
-        let slug = p.slug;
-        for (let tentativa = 0; !slug && tentativa < 5; tentativa++) {
-          const candidato = gerarSlugPerfil(p.nome);
-          try {
-            const r = await prisma.professional.updateMany({ where: { id: p.id, slug: null }, data: { slug: candidato } });
-            if (r.count) slug = candidato;
-            else slug = (await prisma.professional.findUnique({ where: { id: p.id }, select: { slug: true } }))?.slug ?? null;
-          } catch (e) {
-            // Colisão do código aleatório (unique): tenta outro.
-            if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== "P2002") throw e;
-          }
-        }
+        const slug = await garantirSlug(p.id, p.nome, p.slug);
         if (!slug) return "Não conseguimos criar o endereço do seu perfil agora. Tente de novo em alguns minutos.";
         const publicou = await prisma.professional.updateMany({
           where: { id: p.id, perfilPublicoOptIn: false },
@@ -244,20 +253,13 @@ export async function tratarComandoPerfil(
         return "Pronto: seu perfil público saiu do ar e não aparece mais no site nem no Google. Suas informações continuam guardadas; para publicar de novo no mesmo endereço, envie PUBLICAR PERFIL.";
       }
       case "apagar": {
-        // APAGAR PERFIL: despublica E apaga textos/fotos na hora (não só esconde). O endereço (slug) fica
-        // guardado, mas sem conteúdo. Pedidos/cobrança não são tocados — só o conteúdo do perfil.
-        const fotosApagadas = await apagarTodasAsFotos(p.id, "pedreiro");
-        await prisma.professional.update({
-          where: { id: p.id },
-          data: {
-            perfilPublicoOptIn: false, perfilPublicoOptInEm: null,
-            perfilBio: null, perfilServicos: [], perfilOficios: [], perfilWhatsappPublico: false,
-            disponivelAPartirDe: null, diasAtendimento: [], disponibilidadeAtualizadaEm: null,
-          },
-        });
+        // APAGAR PERFIL: despublica E apaga textos/fotos na hora, numa única transação (não só esconde).
+        // O endereço (slug) fica guardado, mas sem conteúdo. Pedidos/cobrança não são tocados.
+        const fotosApagadas = await apagarPerfilCompleto(p.id, p.whatsapp, "pedreiro");
         return `Pronto: seu perfil saiu do ar e apagamos agora a apresentação, os serviços${fotosApagadas ? ` e ${fotosApagadas} ${fotosApagadas === 1 ? "foto" : "fotos"}` : ""}. Nada mais aparece no site nem no Google. Se quiser recomeçar, é só mandar sua apresentação com BIO: e publicar de novo.`;
       }
       case "previa": {
+        await garantirSlug(p.id, p.nome, p.slug); // reserva o endereço, sem publicar
         const link = await criarLinkPrevia(p.id, p.whatsapp);
         const estado = p.perfilPublicoOptIn ? "Seu perfil já está publicado; esta prévia mostra como ele aparece." : "Seu perfil ainda NÃO está público — esta é uma prévia só sua.";
         return [
@@ -457,9 +459,8 @@ export async function tratarFotoRecebida(
     if (STATUS_SEM_PERFIL.includes(p.status)) {
       return "Seu cadastro não está ativo, então o perfil público fica indisponível. Para voltar, cadastre-se de novo em pedreirosbr.com.br/para-pedreiros.";
     }
-    if (!p.perfilPublicoOptIn) {
-      return "Antes de adicionar fotos, publique seu perfil: envie PUBLICAR PERFIL. Depois é só mandar a imagem aqui.";
-    }
+    // Fotos entram no RASCUNHO, antes de publicar (fase 8). Só aparecem no perfil público depois de
+    // aprovadas E com o perfil publicado; enquanto isso ficam guardadas no rascunho.
     if ((await contarFotosPublicadas(p.id)) >= MAX_FOTOS_PUBLICADAS) {
       return mensagemRecusaFoto("limite");
     }

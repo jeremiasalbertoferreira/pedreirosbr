@@ -5,7 +5,8 @@ import { useState } from "react";
 interface Props {
   slug: string;
   nome: string;
-  cidadeLabel: string | null;
+  /** Texto do consentimento v2 nominal, fonte única no servidor (textoConsentimentoNominal). */
+  consentText: string;
 }
 
 /**
@@ -13,7 +14,7 @@ interface Props {
  * curta opcional + o consentimento v2 (versão nominal, obrigatório). Nunca diz "Contratar". O pedido vai
  * primeiro ao profissional do perfil; o cliente confirma pelo WhatsApp como de costume.
  */
-export function PedirOrcamentoNominal({ slug, nome, cidadeLabel }: Props) {
+export function PedirOrcamentoNominal({ slug, nome, consentText }: Props) {
   const primeiro = nome.split(/\s+/)[0] || "o profissional";
   const [zap, setZap] = useState("");
   const [descricao, setDescricao] = useState("");
@@ -98,12 +99,7 @@ export function PedirOrcamentoNominal({ slug, nome, cidadeLabel }: Props) {
           checked={autoriza}
           onChange={(e) => setAutoriza(e.target.checked)}
         />
-        <span>
-          Autorizo enviar meu telefone e pedido a <strong className="text-paper">{primeiro}</strong>
-          {cidadeLabel ? <> em {cidadeLabel}</> : null}. O profissional pode pagar uma taxa ao PedreirosBR para
-          receber meu contato. Se {primeiro} não aceitar, só ofereço a outro profissional se eu autorizar; e só
-          quem aceitar recebe meu telefone. O pedido vale por 7 dias.
-        </span>
+        <span>Autorizo: {consentText}</span>
       </label>
       <button
         onClick={enviar}

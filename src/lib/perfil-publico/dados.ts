@@ -127,11 +127,14 @@ function montarPerfilPublico(p: ProfRow, fotos: FotoGaleria[]): PerfilPublico {
  */
 export async function buscarPerfilPrevia(professionalId: string): Promise<{ perfil: PerfilPublico; publicado: boolean } | null> {
   if (!perfilPublicoHabilitado()) return null;
+  // Prévia do RASCUNHO: não exige slug nem publicação — o rascunho pode nem ter endereço ainda. Exige só
+  // cadastro verificado e ativo (nunca de dado raspado). As imagens são servidas por rota privada do token.
   const p = await prisma.professional.findFirst({
-    where: { id: professionalId, verifiedAt: { not: null }, status: { notIn: STATUS_SEM_PERFIL }, slug: { not: null } },
+    where: { id: professionalId, verifiedAt: { not: null }, status: { notIn: STATUS_SEM_PERFIL } },
     select: { ...PERFIL_SELECT, perfilPublicoOptIn: true },
   });
-  if (!p?.slug) return null;
+  if (!p) return null;
+  // Fotos aprovadas do rascunho (listarFotosAprovadas não depende de publicação, só do portfólio ligado).
   const fotos = await listarFotosAprovadas(p.id);
   return { perfil: montarPerfilPublico(p, fotos), publicado: p.perfilPublicoOptIn };
 }
@@ -180,6 +183,16 @@ export async function listarPerfisPublicadosDaCidade(territorySlug: string, limi
     return cartoes.slice(0, limite).map((c) => ({ slug: c.slug, nome: c.nome, oficios: c.oficios, servicos: c.servicos, disponivel: c.disponivel }));
   } catch {
     return [];
+  }
+}
+
+/** Total de perfis publicados e ativos de uma cidade (para o bloco mostrar a contagem real, não o tamanho da lista). */
+export async function contarPerfisPublicadosDaCidade(territorySlug: string): Promise<number> {
+  if (!perfilPublicoHabilitado()) return 0;
+  try {
+    return await prisma.professional.count({ where: { ...FILTRO_PERFIL_PUBLICO, territorySlug } });
+  } catch {
+    return 0;
   }
 }
 

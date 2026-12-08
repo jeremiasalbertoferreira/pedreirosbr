@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { buscarPerfilPublico, urlPerfil } from "../../../../lib/perfil-publico/dados";
+import { textoConsentimentoNominal } from "../../../../lib/public-request";
 import { PedirOrcamentoNominal } from "../../../../components/PedirOrcamentoNominal";
 
 // Página transacional: lida em runtime (flag + publicação valem na hora) e fora de índice.
@@ -38,7 +39,7 @@ export default async function OrcamentoNominalPage({ params }: { params: Promise
           profissional. O PedreirosBR não garante nem avalia o trabalho.
         </p>
       </div>
-      <PedirOrcamentoNominal slug={p.slug} nome={p.nome} cidadeLabel={cidadeLabel} />
+      <PedirOrcamentoNominal slug={p.slug} nome={p.nome} consentText={textoConsentimentoNominal(p.nome)} />
     </div>
   );
 }

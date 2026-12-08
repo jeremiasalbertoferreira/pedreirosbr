@@ -30,6 +30,10 @@ const { registrarEntrada } = require('../src/lib/contato-whatsapp.ts');
 const { buscarPerfilPublico, listarPerfisPublicadosDaCidade, buscarPerfilPrevia } = require('../src/lib/perfil-publico/dados.ts');
 const { interpretarEspecialidades, nomesEspecialidades } = require('../src/oficios/especialidades.ts');
 const { iaConfigurada } = require('../src/lib/perfil-publico/onboarding.ts');
+const { criarLinkPrevia, resolverPrevia } = require('../src/lib/perfil-publico/previa.ts');
+const { buscarFotoPreviaPerfil } = require('../src/lib/perfil-publico/fotos.ts');
+const { definirPublicacao } = require('../src/lib/perfil-publico/edicao.ts');
+const { criarVerificacao } = require('../src/lib/verification.ts');
 
 const CPF = '52998224725';
 let calls;
@@ -63,12 +67,29 @@ beforeEach(async () => {
   calls = [];
   global.fetch = async (url, init) => {
     const u = new URL(url);
-    calls.push({ path: u.pathname, host: u.hostname, method: init?.method });
+    let body = null;
+    try { body = init?.body && typeof init.body === 'string' ? JSON.parse(init.body) : null; } catch { body = null; }
+    calls.push({ path: u.pathname, host: u.hostname, method: init?.method, body });
     if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) return json({ messages: [{ id: 'out-' + calls.length }] });
     throw new Error('Rede não permitida no teste: ' + (init?.method || 'GET') + ' ' + u.href);
   };
 });
-after(async () => { await prisma.$disconnect(); });
+after(async () => {
+  // Deixa o banco limpo para a próxima suíte (o banco descartável é compartilhado entre as suítes no CI):
+  // apaga na ordem das FKs para não deixar LeadDelivery órfão travando o delete de Professional.
+  await prisma.outboundMessage.deleteMany();
+  await prisma.leadDelivery.deleteMany();
+  await prisma.lead.deleteMany();
+  await prisma.billingPayment.deleteMany();
+  await prisma.billingSubscription.deleteMany();
+  await prisma.photoModerationLog.deleteMany();
+  await prisma.profilePhoto.deleteMany();
+  await prisma.evento.deleteMany();
+  await prisma.verificationRequest.deleteMany();
+  await prisma.professional.deleteMany();
+  await prisma.territory.deleteMany();
+  await prisma.$disconnect();
+});
 
 function json(data) { return new Response(JSON.stringify(data), { status: 200 }); }
 function sig(raw) { return 'sha256=' + createHmac('sha256', 'test-app-secret').update(raw).digest('hex'); }
@@ -83,6 +104,8 @@ function webhook(message, { from = '5511999990001', id = 'wamid-' + Math.random(
 }
 const texto = (body, opts) => webhook({ type: 'text', text: { body } }, opts);
 const audio = (opts) => webhook({ type: 'audio', text: { body: '' }, audio: { id: 'media-audio-1', mime_type: 'audio/ogg' } }, opts);
+const imagem = (caption, opts) => webhook({ type: 'image', text: { body: caption || '' }, image: { id: 'media-img-1', mime_type: 'image/jpeg', caption } }, opts);
+const textosEnviados = () => calls.filter(c => c.path.endsWith('/messages') && c.body?.type === 'text').map(c => c.body.text.body);
 
 async function criarProfissional(extra = {}) {
   return prisma.professional.create({ data: {
@@ -297,8 +320,15 @@ test('nominal: nomeado NÃO apto → pergunta ao cliente; sem SIM nunca vai a ou
   await distribuirLeadModeloNovo(lead.id);
   assert.equal(await prisma.leadDelivery.count({ where: { leadId: lead.id } }), 0);
 
-  // Cliente responde SIM pelo WhatsApp → libera e vai ao próximo apto (p2), de graça.
+  // SIM ANTES de a pergunta ter sido enviada NÃO é honrado (o cliente não poderia tê-la respondido).
   await registrarEntrada(prisma, '5511955551234', new Date());
+  await texto('SIM', { from: '5511955551234' });
+  l = await prisma.lead.findUnique({ where: { id: lead.id } });
+  assert.equal(l.nominalFallback, 'PERGUNTADO', 'SIM ignorado enquanto a pergunta não saiu');
+  assert.equal(await prisma.leadDelivery.count({ where: { leadId: lead.id } }), 0);
+
+  // A pergunta é enviada (outbox) e o cliente responde SIM → libera e vai ao próximo apto (p2), de graça.
+  await processarOutbox();
   await texto('SIM', { from: '5511955551234' });
   l = await prisma.lead.findUnique({ where: { id: lead.id } });
   assert.equal(l.nominalFallback, 'LIBERADO');
@@ -312,6 +342,7 @@ test('nominal: cliente responde NÃO → encerra (REVOKED), ninguém recebe', as
   await criarProfissional({ id: 'p2', whatsapp: '11999990002', cpf: CPF });
   const lead = await criarLead({ whatsapp: '11955551299', preferredProfessionalId: 'p1' });
   await distribuirLeadModeloNovo(lead.id);
+  await processarOutbox(); // envia a pergunta ao cliente (pré-condição para aceitar a resposta)
   await registrarEntrada(prisma, '5511955551299', new Date());
   await texto('NÃO', { from: '5511955551299' });
   const l = await prisma.lead.findUnique({ where: { id: lead.id } });
@@ -357,4 +388,112 @@ test('prévia privada mostra o rascunho e indica que ainda não está público',
   assert.ok(r);
   assert.equal(r.publicado, false);
   assert.ok(r.perfil.bio.includes('Rascunho'));
+});
+
+// ---------------------------------------------------------------------------
+// 9) Correções da revisão
+// ---------------------------------------------------------------------------
+test('rascunho SEM slug: PREVIA cria endereço e o link privado resolve; foto aprovada do rascunho é servida', async () => {
+  await criarProfissional({ slug: null, perfilBio: 'Rascunho novo, nunca publicado, sem endereço ainda.', perfilPublicoOptIn: false });
+  await prisma.profilePhoto.create({ data: { professionalId: 'p1', codigo: 'drafimg', status: 'APROVADA', bytes: Buffer.from([9, 9, 9]), largura: 10, altura: 10, tamanhoBytes: 3, origem: 'whatsapp' } });
+
+  // Buscar a prévia de um rascunho sem slug funciona (não retorna 404).
+  const previa = await buscarPerfilPrevia('p1');
+  assert.ok(previa, 'prévia do rascunho sem slug deve existir');
+  assert.equal(previa.publicado, false);
+  assert.equal(previa.perfil.fotos.length, 1);
+
+  // Comando PREVIA pelo WhatsApp: cria o link e reserva o endereço.
+  await texto('PREVIA');
+  const comSlug = await prisma.professional.findUnique({ where: { id: 'p1' } });
+  assert.ok(comSlug.slug, 'PREVIA reserva o endereço (slug)');
+
+  // O link privado resolve para o profissional e a foto aprovada do rascunho é servida pela rota do token.
+  const url = await criarLinkPrevia('p1', '11999990001');
+  const token = url.split('/').pop();
+  assert.equal(await resolverPrevia(token), 'p1');
+  const foto = await buscarFotoPreviaPerfil('p1', 'drafimg');
+  assert.ok(foto && foto.bytes.length === 3, 'foto aprovada do rascunho servida na prévia');
+});
+
+test('onboarding aceita FOTO no rascunho (antes de publicar)', async () => {
+  await criarProfissional({ whatsapp: '11999990001', perfilPublicoOptIn: false });
+  const img = await require('sharp')({ create: { width: 400, height: 300, channels: 3, background: { r: 80, g: 80, b: 80 } } }).jpeg().toBuffer();
+  global.fetch = async (url) => {
+    const u = new URL(url);
+    if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/media-img-1')) return json({ url: 'https://x.fbcdn.net/i', mime_type: 'image/jpeg', file_size: img.length });
+    if (u.hostname === 'x.fbcdn.net') return new Response(new Uint8Array(img), { status: 200 });
+    if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) return json({ messages: [{ id: 'out' }] });
+    throw new Error('Rede não permitida: ' + u.href);
+  };
+  await imagem('FOTO');
+  const fotos = await prisma.profilePhoto.findMany({ where: { professionalId: 'p1' } });
+  assert.equal(fotos.length, 1, 'foto entrou no rascunho mesmo sem publicar');
+  assert.ok(['PENDENTE', 'AGUARDANDO_ACEITE'].includes(fotos[0].status));
+});
+
+test('página de edição NÃO republica: publicar é só pelo WhatsApp', async () => {
+  await criarProfissional({ slug: 'joao-web11', perfilPublicoOptIn: false });
+  const r = await definirPublicacao('p1', true);
+  assert.equal(r.ok, false, 'web não publica');
+  const p = await prisma.professional.findUnique({ where: { id: 'p1' } });
+  assert.equal(p.perfilPublicoOptIn, false);
+  // Despublicar pela web continua valendo.
+  await prisma.professional.update({ where: { id: 'p1' }, data: { perfilPublicoOptIn: true } });
+  const r2 = await definirPublicacao('p1', false);
+  assert.equal(r2.ok, true);
+  assert.equal((await prisma.professional.findUnique({ where: { id: 'p1' } })).perfilPublicoOptIn, false);
+});
+
+test('pedido nominal pela API exige consentimento v2 (recusa versão legada)', async () => {
+  const nominal = require('../src/app/api/lead/nominal/route.ts');
+  await criarProfissional({ perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date(), slug: 'joao-api11', perfilBio: 'Perfil publicado para pedir orçamento.' });
+  await prisma.profilePhoto.create({ data: { professionalId: 'p1', codigo: 'apifoto', status: 'APROVADA', bytes: Buffer.from([1]), largura: 10, altura: 10, tamanhoBytes: 1, origem: 'upload' } });
+  const post = (consentVersion) => nominal.POST(new NextRequest('http://localhost/api/lead/nominal', {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://pedreirosbr.com.br' },
+    body: JSON.stringify({ slug: 'joao-api11', whatsapp: '11955559999', quoteConsent: true, consentVersion }),
+  }));
+  const legado = await (await post('2026-09-08')).json();
+  assert.equal(legado.ok, false, 'versão legada recusada no nominal');
+  const v2 = await (await post('2026-12-09')).json();
+  assert.equal(v2.ok, true);
+  // A oferta/retenção não guarda PII do texto livre: o resumo é estruturado.
+  const lead = await prisma.lead.findFirst({ where: { preferredProfessionalId: 'p1' } });
+  assert.match(lead.resultado.summary, /Pedido de orçamento para João/);
+});
+
+test('oferta nominal paga não vaza o texto livre do cliente (sem PII no resumo encaminhado)', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  const nominal = require('../src/app/api/lead/nominal/route.ts');
+  await criarProfissional({ cpf: CPF, perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date(), slug: 'joao-pii11', perfilBio: 'Publicado.' });
+  await prisma.profilePhoto.create({ data: { professionalId: 'p1', codigo: 'piifoto', status: 'APROVADA', bytes: Buffer.from([1]), largura: 10, altura: 10, tamanhoBytes: 1, origem: 'upload' } });
+  await esgotarGratis('p1');
+  const res = await nominal.POST(new NextRequest('http://localhost/api/lead/nominal', {
+    method: 'POST', headers: { 'content-type': 'application/json', origin: 'https://pedreirosbr.com.br' },
+    body: JSON.stringify({ slug: 'joao-pii11', whatsapp: '11955558888', quoteConsent: true, consentVersion: '2026-12-09', descricao: 'meu zap é 11 98888-7777 e email a@b.com' }),
+  }));
+  const resp = await res.json();
+  assert.equal(resp.ok, true);
+  const lead = await prisma.lead.findFirst({ where: { preferredProfessionalId: 'p1' } });
+  // O texto livre não entra no resultado (que a oferta usa e a retenção preserva).
+  assert.doesNotMatch(JSON.stringify(lead.resultado), /8888|a@b\.com/);
+  // Marca o pedido verificado e aguardando, e distribui: vira oferta paga a p1.
+  await prisma.lead.update({ where: { id: lead.id }, data: { verifiedAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL' } });
+  const r = await distribuirLeadModeloNovo(lead.id);
+  assert.equal(r.tipo, 'PAGO');
+  const msg = await prisma.outboundMessage.findFirst({ where: { key: `oferta:${(await prisma.leadDelivery.findFirst({ where: { leadId: lead.id } })).id}` } });
+  assert.doesNotMatch(JSON.stringify(msg.payload), /8888|a@b\.com/, 'oferta sem PII do texto livre');
+});
+
+test('confirmação do pedido nominal nomeia o profissional e repete a regra do SIM', async () => {
+  await criarProfissional({ nome: 'Carlos Pereira', cpf: CPF }); // p1, apto
+  const lead = await criarLead({ whatsapp: '11955557777', verifiedAt: null, preferredProfessionalId: 'p1' });
+  const url = await criarVerificacao('LEAD', '11955557777',
+    { leadId: lead.id, summary: 'Pedido de orçamento para Carlos em São Paulo/SP', materials: '', city: 'São Paulo', uf: 'SP' }, { autorizaContato: true });
+  const token = decodeURIComponent(url.split('text=')[1]).match(/CONFIRMAR ([a-f0-9]{48})/)[1];
+  await texto(`CONFIRMAR ${token} AUTORIZO CONTATO`, { from: '5511955557777' });
+  const confirmacao = textosEnviados().find(t => /Carlos/.test(t));
+  assert.ok(confirmacao, 'a confirmação nomeia o profissional escolhido');
+  assert.match(confirmacao, /primeiro para Carlos/);
+  assert.match(confirmacao, /responder SIM/);
 });

@@ -16,15 +16,21 @@ const PREVIA_VALIDADE_H = 72;
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const tokenValido = (t: string | undefined | null) => typeof t === "string" && /^[a-f0-9]{48}$/.test(t);
 
-/** Gera (ou renova) o link privado de prévia e devolve a URL. Não publica nada. */
+/**
+ * Gera (ou renova) o link privado de prévia e devolve a URL. Não publica nada. Invalida links de prévia
+ * anteriores do mesmo número, para não acumular tokens vigentes (fica sempre um por profissional).
+ */
 export async function criarLinkPrevia(professionalId: string, whatsapp: string): Promise<string> {
   const token = randomBytes(24).toString("hex");
-  await prisma.verificationRequest.create({
-    data: {
-      tokenHash: sha(token), kind: "PERFIL_PREVIEW", whatsapp, data: { professionalId },
-      expiresAt: new Date(Date.now() + PREVIA_VALIDADE_H * 3600000),
-    },
-  });
+  await prisma.$transaction([
+    prisma.verificationRequest.deleteMany({ where: { kind: "PERFIL_PREVIEW", whatsapp } }),
+    prisma.verificationRequest.create({
+      data: {
+        tokenHash: sha(token), kind: "PERFIL_PREVIEW", whatsapp, data: { professionalId },
+        expiresAt: new Date(Date.now() + PREVIA_VALIDADE_H * 3600000),
+      },
+    }),
+  ]);
   return `${SITE_URL}/pedreiro/previa/${token}`;
 }
 

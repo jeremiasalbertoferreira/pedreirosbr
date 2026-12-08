@@ -295,13 +295,15 @@ export async function removerFoto(codigo: string, opts: { professionalId?: strin
 }
 
 /**
- * Apaga TODAS as fotos de um profissional de uma vez (fase 8 — APAGAR PERFIL). Marca REMOVIDA e descarta os
- * bytes de cada foto que ainda não estava removida, preservando o registro de moderação. Devolve quantas
- * foram apagadas. Mesma garantia do removerFoto: a imagem some do banco na hora. (Cópias de segurança
- * diárias ainda podem conter a imagem por até 7 dias; ver docs.)
+ * APAGAR PERFIL (fase 8): despublica e apaga TUDO do perfil numa ÚNICA transação, sob a mesma trava por
+ * profissional dos uploads (travarProfissional) — assim um upload concorrente não escapa da limpeza. Marca
+ * cada foto REMOVIDA e descarta os bytes (mantendo a auditoria), zera apresentação/serviços/ofícios/
+ * disponibilidade/opt-ins e invalida os links de prévia já emitidos. Devolve quantas fotos foram apagadas.
+ * (Cópias de segurança diárias ainda podem conter a imagem por até 7 dias; ver docs.)
  */
-export async function apagarTodasAsFotos(professionalId: string, ator = "pedreiro"): Promise<number> {
+export async function apagarPerfilCompleto(professionalId: string, whatsapp: string, ator = "pedreiro"): Promise<number> {
   return prisma.$transaction(async (tx) => {
+    await travarProfissional(tx, professionalId);
     const fotos = await tx.profilePhoto.findMany({
       where: { professionalId, status: { not: "REMOVIDA" } },
       select: { id: true, codigo: true },
@@ -317,6 +319,16 @@ export async function apagarTodasAsFotos(professionalId: string, ator = "pedreir
       });
       await tx.photoModerationLog.create({ data: { photoCodigo: f.codigo, professionalId, acao: "REMOVIDA", ator } });
     }
+    await tx.professional.update({
+      where: { id: professionalId },
+      data: {
+        perfilPublicoOptIn: false, perfilPublicoOptInEm: null,
+        perfilBio: null, perfilServicos: [], perfilOficios: [], perfilWhatsappPublico: false,
+        disponivelAPartirDe: null, diasAtendimento: [], disponibilidadeAtualizadaEm: null,
+      },
+    });
+    // Invalida os links de prévia já emitidos (o rascunho deixou de existir).
+    await tx.verificationRequest.deleteMany({ where: { kind: "PERFIL_PREVIEW", whatsapp } });
     return fotos.length;
   });
 }
@@ -367,6 +379,21 @@ export async function buscarFotoParaServir(slug: string, codigo: string): Promis
   if (posicao >= MAX_FOTOS_PUBLICADAS) return null;
   const etag = `"${sha(`${codigo}:${foto.updatedAt.getTime()}:${foto.bytes.length}`).slice(0, 32)}"`;
   return { bytes: Buffer.from(foto.bytes), contentType: foto.contentType, etag };
+}
+
+/**
+ * Bytes de uma foto APROVADA de um profissional para a PRÉVIA PRIVADA do próprio pedreiro (fase 8).
+ * Diferente de `buscarFotoParaServir`, NÃO exige o perfil publicado: o rascunho mostra as fotos que já
+ * foram aprovadas. A autorização vem da rota, que valida o token da prévia e passa o professionalId.
+ */
+export async function buscarFotoPreviaPerfil(professionalId: string, codigo: string): Promise<{ bytes: Buffer; contentType: string } | null> {
+  if (!portfolioAtivo()) return null;
+  const foto = await prisma.profilePhoto.findUnique({
+    where: { codigo },
+    select: { status: true, bytes: true, contentType: true, professionalId: true },
+  });
+  if (!foto || foto.status !== "APROVADA" || foto.professionalId !== professionalId) return null;
+  return { bytes: Buffer.from(foto.bytes), contentType: foto.contentType };
 }
 
 /**

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "../../../../lib/db";
 import { getCidade } from "../../../../lib/data/cidades";
-import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, consentVersionsClienteAceitas } from "../../../../lib/public-request";
+import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, CONSENT_VERSION_CLIENTE } from "../../../../lib/public-request";
 import { perfilPublicoHabilitado } from "../../../../lib/perfil-publico/config";
 import { FILTRO_PERFIL_PUBLICO } from "../../../../lib/perfil-publico/dados";
 import { criarVerificacao } from "../../../../lib/verification";
@@ -30,7 +30,8 @@ export async function POST(req: NextRequest) {
     const whatsapp = normalizarWhatsApp(body.whatsapp);
     const slug = typeof body.slug === "string" ? body.slug : "";
     const autoriza = body.quoteConsent === true;
-    const versaoAceita = typeof body.consentVersion === "string" && consentVersionsClienteAceitas().includes(body.consentVersion);
+    // Pedido nominal é fluxo NOVO: exige a v2 do consentimento (não aceita a versão legada de transição).
+    const versaoAceita = body.consentVersion === CONSENT_VERSION_CLIENTE;
     // O pedido nominal só existe para mandar o contato ao profissional: exige o aceite afirmativo e a versão v2.
     if (!whatsapp || !slug || !autoriza || !versaoAceita) {
       return NextResponse.json({ ok: false, error: "Confira o telefone e marque a autorização para pedir o orçamento." }, { status: 400 });
@@ -47,15 +48,20 @@ export async function POST(req: NextRequest) {
     }
     const primeiroNome = prof.nome.trim().split(/\s+/)[0];
     const descricaoCliente = limparDescricao(body.descricao);
-    const summary = `Pedido de orçamento para ${primeiroNome} em ${cidade.nome}/${cidade.uf}` + (descricaoCliente ? `: ${descricaoCliente}` : "");
+    // Resumo ESTRUTURADO (serviço + região) — é o que vai na oferta paga ANTES do pagamento e no que a
+    // retenção preserva (Lead.resultado). O texto livre do cliente (pode ter telefone/e-mail) NÃO entra aqui:
+    // fica só em Lead.descricao, que a retenção LGPD apaga e que nunca é encaminhado antes do pagamento.
+    const summary = `Pedido de orçamento para ${primeiroNome} em ${cidade.nome}/${cidade.uf}`;
     const lead = await prisma.lead.create({ data: {
       servico: "orcamento", territorySlug: prof.territorySlug, whatsapp, origem: "perfil_nominal",
-      descricao: summary,
+      descricao: descricaoCliente ? `${summary} — nota do cliente: ${descricaoCliente}` : summary,
       consentAt: new Date(), consentVersion: body.consentVersion,
       preferredProfessionalId: prof.id,
       resultado: { summary, materials: "" },
     } });
-    await registrarEventoNegocio({ tipo: "pedido_nominal", territorySlug: lead.territorySlug, leadId: lead.id, professionalId: prof.id, dados: { origem: "perfil_nominal" } });
+    // Funil (fase 7): conta como pedido_criado (origem perfil_nominal) para o painel/alertas não omitirem o
+    // nominal. Sem PII; nunca bloqueia o fluxo.
+    await registrarEventoNegocio({ tipo: "pedido_criado", territorySlug: lead.territorySlug, leadId: lead.id, dados: { servico: "orcamento", origem: "perfil_nominal", comCidade: true } });
     const verificationUrl = await criarVerificacao("LEAD", whatsapp,
       { leadId: lead.id, summary, materials: "", city: cidade.nome, uf: cidade.uf }, { autorizaContato: true });
     return NextResponse.json({ ok: true, verificationUrl });

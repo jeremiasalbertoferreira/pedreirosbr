@@ -291,12 +291,14 @@ test('aceite expira em 24 h', async () => {
   assert.equal(r.motivo, 'nenhuma');
 });
 
-test('imagem de quem não publicou perfil não vira foto', async () => {
+test('imagem no RASCUNHO (antes de publicar) é aceita (fase 8: onboarding por WhatsApp)', async () => {
+  // Fase 8: o profissional monta o perfil pelo WhatsApp (texto/áudio/fotos) ANTES de publicar. A foto entra
+  // no rascunho e passa por conferência; só aparece no perfil público depois de aprovada E publicado.
   await criarPro({ perfilPublicoOptIn: false });
   const resp = [];
   await tratarFotoRecebida('5511988887777', { id: 'media-123' }, async (_p, t) => resp.push(t), 'FOTO', 'wamid.np');
-  assert.equal(await prisma.profilePhoto.count(), 0);
-  assert.match(resp.at(-1), /PUBLICAR PERFIL/);
+  assert.equal(await prisma.profilePhoto.count(), 1, 'foto entra no rascunho mesmo sem publicar');
+  assert.match(resp.at(-1), /confer/i);
 });
 
 // ---------- Aviso ao operador: dentro/fora da janela ----------

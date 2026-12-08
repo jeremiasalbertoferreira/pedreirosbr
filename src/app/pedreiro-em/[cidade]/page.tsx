@@ -12,7 +12,7 @@ import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
 import { propostaFormulario, fraseCobrancaCurta } from "../../../lib/proposta";
 import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
-import { listarPerfisPublicadosDaCidade } from "../../../lib/perfil-publico/dados";
+import { listarPerfisPublicadosDaCidade, contarPerfisPublicadosDaCidade } from "../../../lib/perfil-publico/dados";
 
 const oficio = getOficioAtivo();
 
@@ -65,7 +65,10 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
   const { uf, reboco, muro, pintura, diariaMin, diariaMax } = referencias(c);
   const cidadesDaUF = cidadesPorUF(c.uf);
   // Bloco "Pedreiros em [cidade]" (fase 8): só perfis PUBLICADOS. Vazio → a página mostra só o CTA normal.
-  const perfisCidade = await listarPerfisPublicadosDaCidade(c.slug);
+  const [perfisCidade, totalPerfisCidade] = await Promise.all([
+    listarPerfisPublicadosDaCidade(c.slug),
+    contarPerfisPublicadosDaCidade(c.slug),
+  ]);
   const { afiliados } = lerConfigMonetizacao();
   const vizinhas = cidadesDaUF.filter((x) => x.slug !== c.slug).slice(0, 8);
   // Dado próprio da cidade (população IBGE da base): posição no estado e as cidades de porte mais próximo.
@@ -156,10 +159,10 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
         <section aria-labelledby="perfis-cidade-titulo" className="scroll-mt-24">
           <h2 id="perfis-cidade-titulo" className="text-2xl font-extrabold text-neutral-900">Pedreiros em {c.nome}</h2>
           <p className="mt-1 text-neutral-600">
-            {perfisCidade.length === 1
-              ? "1 pedreiro com perfil publicado nesta cidade. Avisamos quando houver mais."
-              : `${perfisCidade.length} pedreiros com perfil publicado nesta cidade.`}
-            {" "}Mostramos primeiro quem indicou disponibilidade; depois, quem atualizou o perfil mais recentemente.
+            {totalPerfisCidade === 1
+              ? "1 pedreiro com perfil publicado nesta cidade."
+              : `${totalPerfisCidade} pedreiros com perfil publicado nesta cidade${totalPerfisCidade > perfisCidade.length ? ` (mostrando ${perfisCidade.length})` : ""}.`}
+            {" "}Mostramos primeiro quem indicou disponibilidade; depois, por atividade mais recente.
           </p>
           <ul className="mt-4 grid gap-3 sm:grid-cols-2">
             {perfisCidade.map((perfil) => (

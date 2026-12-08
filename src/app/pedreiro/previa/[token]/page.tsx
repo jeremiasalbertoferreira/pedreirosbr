@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import { resolverPrevia } from "../../../../lib/perfil-publico/previa";
-import { buscarPerfilPrevia, urlPerfil } from "../../../../lib/perfil-publico/dados";
+import { buscarPerfilPrevia } from "../../../../lib/perfil-publico/dados";
 
 // Prévia privada: lida em runtime, nunca indexada, nunca em sitemap.
 export const dynamic = "force-dynamic";
@@ -27,6 +27,7 @@ export default async function PreviaPerfilPage({ params }: { params: Promise<{ t
   const { perfil: p, publicado } = resultado;
   const primeiroNome = p.nome.split(/\s+/)[0];
   const cidadeLabel = p.cidade ? `${p.cidade.nome} (${p.cidade.uf})` : null;
+  const fotoSrc = (codigo: string) => `/pedreiro/previa/${token}/foto/${codigo}`;
 
   return (
     <div className="mx-auto max-w-3xl space-y-6 py-6 sm:py-10">
@@ -49,8 +50,11 @@ export default async function PreviaPerfilPage({ params }: { params: Promise<{ t
             {p.oficios.length > 0 && <p className="mt-1 text-sm text-ink-soft">{p.oficios.join(" · ")}</p>}
           </div>
         </div>
-        <div className="mt-5">
+        <div className="mt-5 flex flex-col gap-2 sm:flex-row">
           <span className="inline-flex min-h-12 items-center justify-center rounded-xl bg-accent px-5 py-3 font-display text-lg font-bold text-white opacity-80">Pedir orçamento</span>
+          {p.whatsappUrl && (
+            <span className="inline-flex min-h-12 items-center justify-center rounded-xl bg-green-700 px-5 py-3 font-display text-lg font-bold text-white opacity-80">Chamar {primeiroNome} no WhatsApp</span>
+          )}
         </div>
       </header>
 
@@ -67,11 +71,19 @@ export default async function PreviaPerfilPage({ params }: { params: Promise<{ t
           <ul className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
             {p.fotos.map((f) => (
               <li key={f.codigo} className="overflow-hidden rounded-xl border border-ink/10 bg-paper-deep">
-                {/* eslint-disable-next-line @next/next/no-img-element -- imagem servida por rota própria */}
-                <img src={`${urlPerfil(p.slug)}/foto/${f.codigo}`} alt={`Foto de obra de ${primeiroNome}`} width={f.largura} height={f.altura} className="h-44 w-full object-cover sm:h-48" />
+                {/* eslint-disable-next-line @next/next/no-img-element -- imagem servida por rota privada do token */}
+                <img src={fotoSrc(f.codigo)} alt={`Foto de obra de ${primeiroNome}`} width={f.largura} height={f.altura} className="h-44 w-full object-cover sm:h-48" />
               </li>
             ))}
           </ul>
+        </section>
+      )}
+
+      {p.disponibilidade && (
+        <section className="rounded-2xl border border-ink/10 bg-white p-5 sm:p-8">
+          <h2 className="font-display text-xl font-black text-ink">Disponibilidade</h2>
+          {p.disponibilidade.aPartirDe && <p className="mt-2 text-ink-soft">Disponível a partir de <strong className="text-ink">{p.disponibilidade.aPartirDe}</strong>.</p>}
+          {p.disponibilidade.dias.length > 0 && <p className="mt-1 text-ink-soft">Dias de atendimento: <strong className="text-ink">{p.disponibilidade.dias.join(", ")}</strong>.</p>}
         </section>
       )}
 
