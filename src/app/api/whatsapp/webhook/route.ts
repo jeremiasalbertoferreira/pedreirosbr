@@ -79,8 +79,9 @@ export async function POST(req: NextRequest) {
   try {
     await registrarEntregas(JSON.parse(raw.toString("utf8")));
     for (const m of mensagens) {
-      // Janela de 24h: guardamos só o número e o instante, nunca o conteúdo da mensagem.
-      await registrarEntrada(prisma, m.from);
+      // Janela de 24h: guardamos só o número e o instante da própria mensagem (não o de processamento),
+      // nunca o conteúdo. Reenvio/lote fora de ordem não reabre a janela (só avança).
+      await registrarEntrada(prisma, m.from, m.timestamp ? new Date(m.timestamp * 1000) : new Date());
       await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body));
     }
     await processarOutbox();
@@ -107,20 +108,30 @@ async function orientarUmaVezPorHora(de: string, assunto: string, texto: string)
  * dos pedidos que ainda aguardam; qualquer outro texto recebe o canal de atendimento.
  * O conteúdo recebido não é registrado.
  */
+/**
+ * Revoga os pedidos de cliente que este número autorizou e ainda aguardam repasse. Vale para
+ * qualquer remetente — inclusive quem também é profissional cadastrado — para que o papel de
+ * cliente nunca fique preso ao cadastro profissional. Devolve quantos pedidos foram revogados.
+ */
+async function revogarPedidosDoCliente(zap: string): Promise<number> {
+  const where = {
+    whatsapp: zap, consentAt: { not: null }, distribuido: false,
+    deliveryState: { in: ["WAITING_PROFESSIONAL", "QUEUED"] },
+  };
+  const cidades = await prisma.lead.findMany({ where, distinct: ["territorySlug"], select: { territorySlug: true } });
+  const retirados = await prisma.lead.updateMany({
+    where,
+    data: { consentAt: null, descricao: null, deliveryState: "REVOKED" },
+  });
+  // Pedido revogado deixa de contar: o contador da cidade é refeito a partir da tabela.
+  for (const c of cidades) await recontarLeadsTerritorio(prisma, c.territorySlug);
+  return retirados.count;
+}
+
 async function responderCliente(de: string, zap: string, normalizado: string) {
   if (/^(sair|parar)[\s!.]*$/.test(normalizado)) {
-    const where = {
-      whatsapp: zap, consentAt: { not: null }, distribuido: false,
-      deliveryState: { in: ["WAITING_PROFESSIONAL", "QUEUED"] },
-    };
-    const cidades = await prisma.lead.findMany({ where, distinct: ["territorySlug"], select: { territorySlug: true } });
-    const retirados = await prisma.lead.updateMany({
-      where,
-      data: { consentAt: null, descricao: null, deliveryState: "REVOKED" },
-    });
-    // Pedido revogado deixa de contar: o contador da cidade é refeito a partir da tabela.
-    for (const c of cidades) await recontarLeadsTerritorio(prisma, c.territorySlug);
-    await orientarUmaVezPorHora(de, "client-optout", retirados.count
+    const retirados = await revogarPedidosDoCliente(zap);
+    await orientarUmaVezPorHora(de, "client-optout", retirados
       ? "Pronto: retiramos a autorização. Vamos bloquear os envios que ainda não começaram. Para excluir seus dados, escreva para contato@jeafex.com.br."
       : "Não há pedido seu aguardando repasse a profissionais, e este número não envia mensagens promocionais. Para excluir seus dados, escreva para contato@jeafex.com.br.");
     return;
@@ -158,8 +169,8 @@ async function ligarRecebePedidos(de: string, profissional: ProfissionalBasico, 
   }
   const novo = await ativarRecebePedidos(profissional.id);
   await enviarMensagemTexto(de, novo
-    ? `Pronto, ${primeiroNome}! A partir de agora você recebe no WhatsApp os contatos de clientes de ${cidadeLabel}. ${descricaoPropostaPedreiro()} Para parar quando quiser, envie PARAR PEDIDOS. 🧱`
-    : `${primeiroNome}, você já está recebendo os contatos de clientes de ${cidadeLabel}. Nada mudou. Para parar quando quiser, envie PARAR PEDIDOS.`);
+    ? `Pronto, ${primeiroNome}! Você ativou o recebimento de contatos de clientes de ${cidadeLabel}. ${descricaoPropostaPedreiro()} Para parar quando quiser, envie PARAR PEDIDOS. 🧱`
+    : `${primeiroNome}, o recebimento de contatos de clientes de ${cidadeLabel} já estava ativado. Nada mudou. Para parar quando quiser, envie PARAR PEDIDOS.`);
 }
 
 /** Comando PARAR PEDIDOS: desliga o recebimento. Não cancela assinatura. Idempotente. */
@@ -197,7 +208,7 @@ async function responderModeloNovo(
     }
     const novo = await ativarRecebePedidos(profissional.id);
     await enviarMensagemTexto(de,
-      `${novo ? `Tudo certo, ${primeiroNome}! A partir de agora você` : `${primeiroNome}, você já`} recebe no WhatsApp os contatos de clientes de ${cidadeLabel}. ` +
+      `${novo ? `Tudo certo, ${primeiroNome}! Você ativou` : `${primeiroNome}, você já tinha ativado`} o recebimento de contatos de clientes de ${cidadeLabel}. ` +
       `${descricaoPropostaPedreiro()} Para parar quando quiser, envie PARAR PEDIDOS. 🧱`);
     return;
   }
@@ -219,6 +230,9 @@ async function processarResposta(de: string, texto: string) {
   if (profissionais.length > 1) throw new Error("remetente_ambiguo");
   const profissional = profissionais[0];
   if (!profissional) { await responderCliente(de, zap, normalizado); return; }
+  // O remetente também é profissional. Ainda assim, SAIR/NÃO/PARAR revoga os pedidos de cliente que
+  // este mesmo número tenha autorizado — o papel de cliente não fica preso ao cadastro profissional.
+  if (/^(sair|parar)[\s!.]*$/.test(normalizado)) { await revogarPedidosDoCliente(zap); }
   const cidade = getCidade(profissional.territorySlug);
   const cidadeLabel = cidade ? `${cidade.nome}/${cidade.uf}` : profissional.territorySlug;
   const primeiroNome = profissional.nome.split(" ")[0];

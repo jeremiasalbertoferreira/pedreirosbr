@@ -51,6 +51,16 @@ export function assinaturaValorCentavos(env: Env = process.env): number {
 }
 
 /**
+ * O modelo comercial por cliente/assinatura (cobrança por contato, contador de grátis e assinatura
+ * nova) entra na fase 3. Nesta fase está DESLIGADO (`MODELO_POR_CLIENTE_ATIVO`, padrão `false`): o
+ * perfil grátis e a preferência de receber contatos já valem, mas a cobrança é apresentada como
+ * "em implantação". A fase 3 só precisa virar esta chave; os textos consultam este helper.
+ */
+export function modeloPorClienteAtivo(env: Env = process.env): boolean {
+  return (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase() === "true";
+}
+
+/**
  * Oferta antiga de "vaga exclusiva por cidade" (R$ 97/mês, um por cidade). Padrão FECHADO.
  * Com a flag false, nenhum fluxo convida para a vaga nem cria cobrança de território (ver a
  * trava em fila.ts, no webhook do WhatsApp e em asaas.ts). Assinaturas já existentes continuam
@@ -90,20 +100,35 @@ export function propostaFormulario(env: Env = process.env) {
     gratisLimite: pedidosGratisLimite(env),
     precoCliente: textoPrecoPorCliente(env),
     assinatura: textoAssinaturaMensal(env),
+    modeloAtivo: modeloPorClienteAtivo(env),
     consentVersion: CONSENT_VERSION_PROFISSIONAL,
   };
 }
 
 /**
- * Descrição do modelo em uma frase, para mensagens ao pedreiro e como base dos textos das
- * páginas. Sem promessa de quantidade, sem exclusividade, sempre com aceite antes de cobrar.
+ * Descrição do modelo para mensagens ao pedreiro e como base dos textos das páginas.
+ * Enquanto `MODELO_POR_CLIENTE_ATIVO` estiver desligado (fase 1), a cobrança é apresentada como
+ * "em implantação" — o que já vale é o perfil grátis e a preferência de receber contatos. Em todos
+ * os casos: antes de qualquer cobrança o profissional recebe o preço e só paga se aceitar. Sem
+ * promessa de quantidade, sem exclusividade, sem datas.
  */
 export function descricaoPropostaPedreiro(env: Env = process.env): string {
+  const comoVaiFuncionar =
+    `Como a cobrança vai funcionar: os primeiros ${textoClientesGratis(env)}; depois, ` +
+    `${textoPrecoPorCliente(env)} por cliente ou uma assinatura mensal de ${textoAssinaturaMensal(env)}. ` +
+    `Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem ` +
+    `garantia de quantidade. Cada pedido vai a um único profissional.`;
+  if (!modeloPorClienteAtivo(env)) {
+    return (
+      `Hoje seu perfil é grátis e você já pode ativar a preferência de receber os contatos de ` +
+      `clientes da sua cidade; o recebimento está sendo liberado por aqui. ${comoVaiFuncionar}`
+    );
+  }
   return (
-    `Você entra de graça e recebe os primeiros ${textoClientesGratis(env)}. ` +
-    `Depois disso, você decide antes de pagar: ${textoPrecoPorCliente(env)} por cliente ` +
-    `(você vê o serviço e a região e só recebe o telefone depois de aceitar) ou a assinatura ` +
-    `mensal de ${textoAssinaturaMensal(env)} para receber todos, sem pagar por contato. ` +
-    `Sem fidelidade e sem garantia de quantidade. Cada pedido vai a um único profissional.`
+    `Você entra de graça e recebe os primeiros ${textoClientesGratis(env)}. Depois, ` +
+    `${textoPrecoPorCliente(env)} por cliente (você vê o serviço e a região e só recebe o telefone ` +
+    `depois de aceitar) ou a assinatura mensal de ${textoAssinaturaMensal(env)}, sem pagar por contato. ` +
+    `Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem ` +
+    `garantia de quantidade. Cada pedido vai a um único profissional.`
   );
 }

@@ -8,6 +8,7 @@ import {
   pedidosGratisLimite,
   textoPrecoPorCliente,
   textoAssinaturaMensal,
+  modeloPorClienteAtivo,
   propostaFormulario,
 } from "../../lib/proposta";
 
@@ -18,17 +19,21 @@ const assinatura = textoAssinaturaMensal();
 export const metadata: Metadata = {
   title: "Para pedreiros: perfil grátis e clientes de obra no WhatsApp",
   description:
-    `Crie seu perfil grátis e receba contatos de clientes da sua cidade. Os primeiros ${gratis} clientes são grátis; ` +
-    `depois, ${precoCliente} por cliente (você decide antes de pagar) ou assinatura mensal. Sem fidelidade, sem exclusividade e sem garantia de quantidade.`,
+    `Crie seu perfil de pedreiro grátis e escolha receber contatos de clientes da sua cidade. A cobrança está em ` +
+    `implantação: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal — ` +
+    `você recebe o preço antes e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.`,
   alternates: { canonical: `${SITE_URL}/para-pedreiros` },
 };
 
 /**
- * Página de oferta ao pedreiro (modelo novo). Perfil grátis, primeiros N clientes grátis,
- * depois por cliente ou assinatura — sempre com aceite antes de cobrar. Sem exclusividade.
+ * Página de oferta ao pedreiro (modelo novo). Perfil grátis e preferência de receber contatos já
+ * valem; a cobrança (clientes grátis, por cliente ou assinatura) é apresentada como "em implantação"
+ * enquanto MODELO_POR_CLIENTE_ATIVO estiver desligado. Sem datas, sempre com aceite antes de cobrar.
  */
 export default function ParaPedreirosPage() {
   const proposta = propostaFormulario();
+  const emImplantacao = !modeloPorClienteAtivo();
+  const prefixo = emImplantacao ? "Em implantação: " : "";
   return (
     <div className="space-y-12">
 
@@ -39,9 +44,12 @@ export default function ParaPedreirosPage() {
           Clientes de obra da sua cidade, direto no seu WhatsApp.
         </h1>
         <p className="mt-4 max-w-2xl text-lg text-ink-soft">
-          Donos de obra usam nossas calculadoras e pedem contato de um profissional. Você cria seu perfil de graça e
-          recebe esses contatos: os primeiros {gratis} clientes são grátis. Depois disso, você decide antes de pagar —
-          {" "}{precoCliente} por cliente ou a assinatura de {assinatura}/mês. Sem fidelidade, sem exclusividade e sem garantia de quantidade.
+          Donos de obra usam nossas calculadoras e pedem contato de um profissional. Crie seu perfil de graça e já
+          escolha receber esses contatos — {emImplantacao ? "o recebimento está sendo liberado por aqui" : "você passa a recebê-los no WhatsApp"}.
+          {" "}{emImplantacao
+            ? `Como a cobrança vai funcionar: os primeiros ${gratis} clientes grátis; depois, ${precoCliente} por cliente ou a assinatura de ${assinatura}/mês.`
+            : `Os primeiros ${gratis} clientes são grátis; depois, ${precoCliente} por cliente ou a assinatura de ${assinatura}/mês.`}
+          {" "}Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.
         </p>
       </section>
 
@@ -58,17 +66,17 @@ export default function ParaPedreirosPage() {
             {
               n: "01",
               t: "Perfil grátis",
-              d: "Nome, WhatsApp e cidade. Grátis, sem compromisso e sem cobrança. Seu perfil público fica no ar para você divulgar a quem quiser.",
+              d: "Nome, WhatsApp e cidade. Grátis, sem compromisso e sem cobrança. Para publicar seu perfil público, envie PUBLICAR PERFIL pelo WhatsApp e divulgue o link a quem quiser.",
             },
             {
               n: "02",
               t: `Primeiros ${gratis} clientes grátis`,
-              d: `Quando um cliente da sua cidade pede contato, você recebe no WhatsApp. Os primeiros ${gratis} são de graça, para você ver se o site funciona. Nunca garantimos quantidade de pedidos.`,
+              d: `${prefixo}Quando um cliente da sua cidade pede contato, você recebe no WhatsApp. Os primeiros ${gratis} são de graça, para você ver se o site funciona. Nunca garantimos quantidade de pedidos.`,
             },
             {
               n: "03",
               t: "Você decide antes de pagar",
-              d: `Depois dos ${gratis} grátis, cada cliente custa ${precoCliente}: você vê o serviço e a região e só recebe o telefone depois de aceitar e pagar. Ou assine ${assinatura}/mês e receba todos, sem pagar por contato. Cancela quando quiser.`,
+              d: `${prefixo}Depois dos ${gratis} grátis, cada cliente custa ${precoCliente}: você vê o serviço e a região e só recebe o telefone depois de aceitar e pagar. Ou assine ${assinatura}/mês e receba todos, sem pagar por contato. Cancela quando quiser.`,
             },
           ].map((p) => (
             <div key={p.n} className="rounded-2xl bg-white p-6">
@@ -87,7 +95,7 @@ export default function ParaPedreirosPage() {
           <div>
             <p className="font-display text-3xl font-black text-accent-dark">Começa grátis</p>
             <p className="mt-1 text-sm text-ink-soft">
-              Os primeiros {gratis} clientes não custam nada. Você avalia o valor de cada contato para o seu negócio antes de pagar qualquer coisa.
+              {emImplantacao ? "Quando a cobrança entrar, os" : "Os"} primeiros {gratis} clientes não custam nada. Você avalia o valor de cada contato para o seu negócio antes de pagar qualquer coisa.
             </p>
           </div>
           <div>

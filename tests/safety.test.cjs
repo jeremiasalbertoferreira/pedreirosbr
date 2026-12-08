@@ -258,7 +258,7 @@ test('outbox usa relógio do banco e preserva mensagens agendadas para o futuro'
 test('lead só é distribuído após callback; cancelamento antes do envio bloqueia entrega', async () => {
   const {distribuirLead}=require('../src/lib/distribuicao.ts');
   const {processarOutbox,registrarEntregas}=require('../src/lib/outbox.ts');
-  await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'assinante'}});
+  await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'assinante',recebePedidos:true,recebePedidosEm:new Date()}});
   await prisma.territorySeat.create({data:{territorySlug:'sao-paulo-sp',professionalId:billingOptions.professionalId}});
   const lead=await prisma.lead.create({data:{whatsapp:'11900000002',territorySlug:'sao-paulo-sp',servico:'reboco',origem:'calculadora',verifiedAt:new Date(),consentAt:new Date(),deliveryState:'WAITING_PROFESSIONAL'}});
   await distribuirLead({leadId:lead.id});await processarOutbox();
@@ -703,7 +703,7 @@ test('kind desconhecido da outbox não é tratado como convite', async () => {
 });
 test('cancelamento em um passo pelo titular autenticado; número estranho não cancela', async () => {
   await gerarCobrancaTerritorio(billingOptions);
-  await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'assinante'}});
+  await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'assinante',recebePedidos:true,recebePedidosEm:new Date()}});
   await meta.POST(request(payload('cancel-foreign', 'CANCELAR ASSINATURA', 'test-phone', '5511900000002')));
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 0);
   assert.equal((await prisma.billingSubscription.findFirst()).cancellationState, null);
@@ -774,7 +774,7 @@ test('titular não verificado e ambiente divergente não iniciam cancelamento', 
 });
 test('não quero, quero cancelar e cancelar pedido não encerram contrato; cancelamento pendente não reenvia fatura', async () => {
   await gerarCobrancaTerritorio(billingOptions);
-  await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'assinante'}});
+  await prisma.professional.update({where:{id:billingOptions.professionalId},data:{status:'assinante',recebePedidos:true,recebePedidosEm:new Date()}});
   await meta.POST(request(payload('not-cancel', 'não quero')));
   await meta.POST(request(payload('want-cancel', 'quero cancelar')));
   await meta.POST(request(payload('cancel-order', 'cancelar pedido')));
@@ -1055,8 +1055,8 @@ test('mensagem ao cliente é montada no servidor e não repete texto do formulá
 
 test('cliente recebe a situação real da cidade: sem profissional ativo ou com assinante', async () => {
   await pedirEConfirmar('sem-assinante');
-  assert.ok(textos().some(t => t.includes('Ainda não há profissional cadastrado') && t.includes('7 dias') && t.includes('responda SAIR')));
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
+  assert.ok(textos().some(t => t.includes('Ainda não há profissional disponível') && t.includes('7 dias') && t.includes('responda SAIR')));
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
   await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
   await pedirEConfirmar('com-assinante', { whatsapp: '11955550005' });
   assert.ok(textos().some(t => t.includes('profissional do PedreirosBR em São Paulo')));
@@ -1193,7 +1193,7 @@ test('cliente que escreve recebe orientação limitada; SAIR retira a autorizaç
 
 test('entrega: telefone repetido não vira segundo pedido, teto diário segura o excedente e pedido antigo leva a data', async () => {
   const { distribuirLead } = require('../src/lib/distribuicao.ts');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
   await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
   const primeiro = await pedidoAguardando('sao-paulo-sp', '11955550010', { createdAt: new Date(Date.now() - 3 * 86400000) });
   const repetido = await pedidoAguardando('sao-paulo-sp', '11955550010');
@@ -1309,7 +1309,7 @@ test('aviso ao operador: cidade sem profissional cadastrado usa o texto de sem c
 test('aviso ao operador: cidade com assinante ativo informa que o pedido também pode ser encaminhado', async () => {
   process.env.OWNER_ALERT_WHATSAPP = '11977770001';
   try {
-    await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
+    await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
     await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
     await pedirEConfirmar('aviso-com-ativo', { whatsapp: '11955550018' });
     const enviado = calls.find(c => c.body?.type === 'template' && c.body.to === '5511977770001' && c.body.template.name === 'aviso_operador');
@@ -1367,7 +1367,7 @@ test('ponta a ponta: pedido autorizado → convite → QUERO → documento → p
   await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado', cpf: null } });
   // 1. Cliente pede e confirma com autorização; é informado de que ainda não há profissional ativo.
   await pedirEConfirmar('e2e-cliente');
-  assert.ok(textos().some(t => t.includes('Ainda não há profissional cadastrado')));
+  assert.ok(textos().some(t => t.includes('Ainda não há profissional disponível')));
   // 2. O worker convida o primeiro da fila.
   await jobs.POST(jobRequest());
   assert.equal((await pro()).status, 'contatado');
@@ -1409,7 +1409,7 @@ test('ponta a ponta: pedido autorizado → convite → QUERO → documento → p
 test('SAIR bloqueia repasse já enfileirado e ainda não enviado', async () => {
   const { distribuirLead } = require('../src/lib/distribuicao.ts');
   const { processarOutbox } = require('../src/lib/outbox.ts');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
   await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
   const pedido = await pedidoAguardando('sao-paulo-sp', '11955550024');
   assert.equal((await distribuirLead({ leadId: pedido.id })).motivo, 'enfileirado');
@@ -1426,7 +1426,7 @@ test('SAIR bloqueia repasse já enfileirado e ainda não enviado', async () => {
 test('pedido que venceu depois de enfileirado não é repassado', async () => {
   const { distribuirLead } = require('../src/lib/distribuicao.ts');
   const { processarOutbox } = require('../src/lib/outbox.ts');
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
   await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
   const pedido = await pedidoAguardando('sao-paulo-sp', '11955550025');
   assert.equal((await distribuirLead({ leadId: pedido.id })).motivo, 'enfileirado');
@@ -1735,7 +1735,7 @@ test('comando de cancelamento: frase inteira, sem depender de caixa, acento ou e
 for (const variacao of ['CANCELAR ASSINATURA', 'cancelar', 'Cancelar Assinatura!', '  CANCELAR   ASSINATURA  ', 'cancelar assinatúra', 'CONFIRMAR CANCELAMENTO']) {
   test(`cancelamento em um passo: assinante envia ${JSON.stringify(variacao)}`, async () => {
     await gerarCobrancaTerritorio(billingOptions);
-    await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
+    await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
     await meta.POST(request(payload('um-passo', variacao)));
     assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
     assert.equal((await prisma.billingSubscription.findFirst()).cancellationState, 'SUBMITTED');
@@ -1745,7 +1745,7 @@ for (const variacao of ['CANCELAR ASSINATURA', 'cancelar', 'Cancelar Assinatura!
 
 test('cancelamento em um passo: dois CANCELAR seguidos fazem um único DELETE', async () => {
   await gerarCobrancaTerritorio(billingOptions);
-  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante', recebePedidos: true, recebePedidosEm: new Date() } });
   await meta.POST(request(payload('cancelar-1', 'CANCELAR')));
   await meta.POST(request(payload('cancelar-2', 'CANCELAR')));
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
@@ -1757,7 +1757,7 @@ test('cancelamento em um passo: reserva sem pagamento é cancelada e a resposta 
   await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'interessado' } });
   await meta.POST(request(payload('cancelar-reserva', 'cancelar assinatura')));
   assert.equal(calls.filter(c => c.method === 'DELETE').length, 1);
-  assert.match(textos().at(-1), /reserva da vaga/);
+  assert.match(textos().at(-1), /cancelamos sua reserva/);
 });
 
 test('cancelamento: com a emissão em conferência, o pedido do titular fica registrado e aparece no diagnóstico', async () => {

@@ -106,6 +106,8 @@ export async function POST(req: NextRequest) {
       } });
       await tx.professional.update({ where: { id: billing.professionalId }, data: {
         status: cancelled ? "cancelado" : paid ? "assinante" : overdue ? "inadimplente" : "interessado",
+        // Primeira ativação como assinante liga o recebimento; uma pausa posterior (PARAR PEDIDOS) é preservada.
+        ...(paid && professional.status !== "assinante" ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
       } });
       if (cancelled) await tx.territorySeat.deleteMany({ where: { professionalId: billing.professionalId, territorySlug: billing.territorySlug } });
       await tx.territoryEvent.create({ data: {

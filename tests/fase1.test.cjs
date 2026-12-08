@@ -24,7 +24,9 @@ const proposta = require('../src/lib/proposta.ts');
 const { ESTADOS_PEDIDO_VALIDO, expirarPedidosAntigos, JANELA_ENTREGA_DIAS } = require('../src/lib/pedidos.ts');
 const { registrarEntrada, janelaAberta } = require('../src/lib/contato-whatsapp.ts');
 const { notificarFilaCidade } = require('../src/lib/fila.ts');
-const { gerarCobrancaTerritorio } = require('../src/lib/asaas.ts');
+const { gerarCobrancaTerritorio, valorAssinatura } = require('../src/lib/asaas.ts');
+const { distribuirLead } = require('../src/lib/distribuicao.ts');
+const { processarOutbox } = require('../src/lib/outbox.ts');
 
 let calls;
 beforeEach(async () => {
@@ -80,6 +82,12 @@ const criarProfissional = (extra = {}) => prisma.professional.create({ data: {
 const criarCidade = () => prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP', assinaturaAtiva: true } });
 const pedidoAguardando = (extra = {}) => prisma.lead.create({ data: { whatsapp: '11955550001', territorySlug: 'sao-paulo-sp',
   servico: 'reboco', origem: 'calculadora', verifiedAt: new Date(), consentAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL', ...extra } });
+async function criarAssinanteComAssento(recebePedidos = true) {
+  await criarCidade();
+  await prisma.professional.create({ data: { id: 'p1', nome: 'João Silva', whatsapp: '11900000001',
+    territorySlug: 'sao-paulo-sp', status: 'assinante', verifiedAt: new Date(), recebePedidos, recebePedidosEm: recebePedidos ? new Date() : null } });
+  await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: 'p1' } });
+}
 
 // ---- proposta.ts: fonte única, parse fail-closed e helpers de texto ----
 test('proposta: padrões seguros e parse fail-closed', () => {
@@ -225,6 +233,8 @@ test('cadastro só liga recebePedidos quando o opt-in é marcado; nenhum caminho
   await confirmarWhatsApp('5511900000001', comando);
   let p = await prisma.professional.findUnique({ where: { whatsapp: '11900000001' } });
   assert.equal(p.recebePedidos, false);
+  // A versão aceita no cadastro é gravada (não divergir da que foi aceita).
+  assert.equal(p.consentVersion, '2026-12-08');
   // Opt-in marcado para outro número: liga recebePedidos.
   const url2 = await criarVerificacao('PROFESSIONAL', '11900000002', { nome: 'Maria Souza', territorySlug: 'sao-paulo-sp', recebePedidos: true });
   const comando2 = new URL(url2).searchParams.get('text');
@@ -233,4 +243,99 @@ test('cadastro só liga recebePedidos quando o opt-in é marcado; nenhum caminho
   assert.equal(p2.recebePedidos, true);
   assert.ok(p2.recebePedidosEm);
   assert.doesNotMatch(textos().join('\n'), /vaga|exclusiv/i);
+});
+
+// ---- Trava no ponto de ENVIO: convite pendente não sai com a oferta desligada ----
+test('trava: convite_territorio pendente na outbox não é enviado com a flag ausente', async () => {
+  await prisma.outboundMessage.create({ data: { key: 'invite:x', recipient: '5511900000001', kind: 'INVITE', payload: { name: 'João', city: 'São Paulo/SP' } } });
+  await processarOutbox();
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: 'invite:x' } })).state, 'REVIEW');
+  // Nenhuma mensagem enviada à Meta.
+  assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 0);
+});
+
+// ---- PARAR PEDIDOS pausa a entrega de verdade (novos e enfileirados), sem mexer na assinatura ----
+test('PARAR PEDIDOS: distribuição e outbox respeitam recebePedidos; assinatura preservada', async () => {
+  await criarAssinanteComAssento(true);
+  const lead1 = await pedidoAguardando({ whatsapp: '11955550001' });
+  const d1 = await distribuirLead({ leadId: lead1.id });
+  assert.equal(d1.motivo, 'enfileirado');
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'QUEUED');
+  // Pausa: PARAR PEDIDOS → recebePedidos=false (assinatura/assento intactos).
+  await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: false, recebePedidosEm: null } });
+  // O LEAD já enfileirado não é enviado: vai para REVIEW.
+  await processarOutbox();
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `lead:${lead1.id}` } })).state, 'REVIEW');
+  assert.equal(calls.filter(c => c.body?.template?.name === 'novo_lead').length, 0);
+  // Novo pedido não é distribuído enquanto pausado; continua aguardando.
+  const lead2 = await pedidoAguardando({ whatsapp: '11955550002' });
+  const d2 = await distribuirLead({ leadId: lead2.id });
+  assert.equal(d2.motivo, 'recebimento_pausado');
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead2.id } })).deliveryState, 'WAITING_PROFESSIONAL');
+  // Assinatura e assento continuam de pé.
+  assert.equal((await prisma.professional.findUnique({ where: { id: 'p1' } })).status, 'assinante');
+  assert.equal(await prisma.territorySeat.count(), 1);
+});
+
+// ---- SAIR do cliente vale mesmo quando o número também é profissional ----
+test('SAIR revoga o pedido de cliente mesmo com cadastro profissional no mesmo número', async () => {
+  await criarCidade();
+  await criarProfissional({ status: 'capturado' }); // whatsapp 11900000001
+  const lead = await prisma.lead.create({ data: { whatsapp: '11900000001', territorySlug: 'sao-paulo-sp',
+    servico: 'reboco', origem: 'calculadora', verifiedAt: new Date(), consentAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL' } });
+  await meta.POST(request(payload('sair-duplo', 'SAIR')));
+  const depois = await prisma.lead.findUnique({ where: { id: lead.id } });
+  assert.equal(depois.deliveryState, 'REVOKED');
+  assert.equal(depois.consentAt, null);
+});
+
+// ---- Aviso ao operador não sai para pedido vencido/expirado ----
+test('aviso ao operador não é enviado para pedido fora do prazo ou EXPIRED', async () => {
+  process.env.OWNER_ALERT_WHATSAPP = '11988887777';
+  await criarCidade();
+  const velho = await prisma.lead.create({ data: { whatsapp: '11955550003', territorySlug: 'sao-paulo-sp',
+    servico: 'reboco', origem: 'calculadora', verifiedAt: new Date(), consentAt: new Date(),
+    deliveryState: 'EXPIRED', createdAt: new Date(Date.now() - (JANELA_ENTREGA_DIAS + 2) * 86400000) } });
+  await prisma.outboundMessage.create({ data: { key: `alert:lead:${velho.id}`, recipient: '11988887777', kind: 'ALERT',
+    payload: { leadId: velho.id, city: 'São Paulo/SP', summary: 'Reboco' } } });
+  await processarOutbox();
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `alert:lead:${velho.id}` } })).state, 'REVIEW');
+  assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 0);
+  delete process.env.OWNER_ALERT_WHATSAPP;
+});
+
+// ---- Janela 24h: só avança, reenvio/lote fora de ordem e mensagem sem texto ----
+test('registrarEntrada só avança o instante (reenvio/lote fora de ordem não regride)', async () => {
+  const t1 = new Date('2026-12-08T12:00:00Z');
+  const t0 = new Date('2026-12-08T10:00:00Z');
+  await registrarEntrada(prisma, '5511900000001', t1);
+  await registrarEntrada(prisma, '5511900000001', t0); // mais antigo: não regride
+  assert.deepEqual((await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } })).ultimaEntradaEm, t1);
+});
+test('webhook: reenvio não reabre a janela e mensagem sem texto não registra entrada', async () => {
+  const ts = Math.floor(Date.now() / 1000) - 3600; // 1h atrás
+  const comTs = (id) => ({ object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'test-phone' }, messages: [{ id, from: '5511900000001', type: 'text', text: { body: 'oi' }, timestamp: String(ts) }],
+  } }] }] });
+  await meta.POST(request(comTs('m1')));
+  const primeiro = (await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } })).ultimaEntradaEm;
+  // Reenvio com id novo mas timestamp igual/antigo não avança.
+  await meta.POST(request(comTs('m2')));
+  assert.deepEqual((await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } })).ultimaEntradaEm, primeiro);
+  // Mensagem sem texto (imagem) não registra entrada para outro número.
+  const semTexto = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'test-phone' }, messages: [{ id: 'img1', from: '5511922223333', type: 'image', image: {} }],
+  } }] }] };
+  await meta.POST(request(semTexto));
+  assert.equal(await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511922223333' } }), null);
+});
+
+// ---- Preço centralizado: valorAssinatura (cobrança legada) = assinaturaValorCentavos ----
+test('valorAssinatura deriva de proposta.ts e concorda com valores personalizados', () => {
+  assert.equal(valorAssinatura(), proposta.assinaturaValorCentavos({}) / 100);
+  process.env.ASSINATURA_VALOR_CENTAVOS = '8000';
+  try {
+    assert.equal(valorAssinatura(), 80);
+    assert.equal(valorAssinatura() * 100, proposta.assinaturaValorCentavos(process.env));
+  } finally { delete process.env.ASSINATURA_VALOR_CENTAVOS; }
 });

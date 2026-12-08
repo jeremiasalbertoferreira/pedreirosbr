@@ -1,4 +1,4 @@
-export interface MensagemMeta { id: string; from: string; text: { body: string }; }
+export interface MensagemMeta { id: string; from: string; text: { body: string }; timestamp?: number; }
 function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("payload_invalido");
   return value as Record<string, unknown>;
@@ -30,7 +30,9 @@ export function mensagensDoNumero(payload: unknown, phoneId: string): MensagemMe
         // atendemos. Rejeitar o lote inteiro com 400 fazia a Meta reenviar tudo, inclusive
         // as mensagens válidas que vieram junto.
         if (!/^55\d{10,11}$/.test(m.from)) continue;
-        messages.push({ id: m.id, from: m.from, text: { body: text.body } });
+        // timestamp da Meta em segundos (string). Inválido/ausente → undefined (o chamador usa o relógio).
+        const ts = typeof m.timestamp === "string" && /^\d{1,13}$/.test(m.timestamp) ? Number(m.timestamp) : undefined;
+        messages.push({ id: m.id, from: m.from, text: { body: text.body }, timestamp: ts });
       }
     }
   }

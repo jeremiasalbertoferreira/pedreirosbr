@@ -11,13 +11,21 @@ type Db = PrismaClient | Prisma.TransactionClient;
 /** Margem de segurança, em minutos, descontada das 24h: tratamos a janela como fechada um pouco antes. */
 export const MARGEM_JANELA_MIN = 15;
 
-/** Registra (ou atualiza) a última entrada de um número. Idempotente por número. */
-export async function registrarEntrada(db: Db, whatsapp: string, agora: Date = new Date()): Promise<void> {
+/**
+ * Registra a última entrada de um número. Só AVANÇA o instante: um reenvio do webhook ou um lote
+ * fora de ordem (timestamp mais antigo) não regride nem reabre a janela. Idempotente por número.
+ */
+export async function registrarEntrada(db: Db, whatsapp: string, quando: Date = new Date()): Promise<void> {
   if (!whatsapp) return;
   await db.contatoWhatsapp.upsert({
     where: { whatsapp },
-    create: { whatsapp, ultimaEntradaEm: agora },
-    update: { ultimaEntradaEm: agora },
+    create: { whatsapp, ultimaEntradaEm: quando },
+    update: {},
+  });
+  // Avança só quando o novo instante é mais recente que o guardado.
+  await db.contatoWhatsapp.updateMany({
+    where: { whatsapp, ultimaEntradaEm: { lt: quando } },
+    data: { ultimaEntradaEm: quando },
   });
 }
 

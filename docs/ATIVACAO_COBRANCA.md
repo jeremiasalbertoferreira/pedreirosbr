@@ -96,20 +96,24 @@ Valores com `$` precisam de `is_literal: true` no Coolify.
 
 ## Variáveis da proposta nova (modelo desde 08/12/2026)
 
-Lidas em runtime por `src/lib/proposta.ts`, com padrão seguro (parse fail-closed: valor ausente,
-vazio ou inválido cai no padrão). Toda página e mensagem ao pedreiro deriva os números daqui —
-nunca número fixo no texto.
+Lidas por `src/lib/proposta.ts`, com padrão seguro (parse fail-closed: valor ausente, vazio ou
+inválido cai no padrão). Toda página e mensagem ao pedreiro deriva os números daqui — nunca número
+fixo no texto. **Atenção:** as páginas estáticas (`/para-pedreiros`, home, `/pedreiro-em/*`, `/termos`)
+leem esses valores no **build**; só as mensagens do webhook/confirmação leem em **runtime**. Trocar
+uma dessas envs no Coolify exige **redeploy** para refletir nas páginas.
 
 | Variável | Padrão | Efeito |
 |---|---|---|
 | `OFERTA_VAGA_CIDADE_ENABLED` | `false` | Liga a oferta antiga de vaga por cidade (convite da fila + cobrança de território). Com `false`, nada disso roda; é a trava da fase 1. |
+| `MODELO_POR_CLIENTE_ATIVO` | `false` | Fase 3. Com `false`, a cobrança (por cliente/assinatura) é apresentada como "em implantação" nos textos; a fase 3 vira esta chave. |
 | `PEDIDOS_GRATIS_LIMITE` | `10` | Clientes grátis por profissional (contados por pedreiro, não por cidade). Faixa 1 a 100000. |
 | `PRECO_POR_CLIENTE_CENTAVOS` | `2000` | Preço de um cliente avulso, em centavos (padrão R$ 20). |
-| `ASSINATURA_VALOR_CENTAVOS` | `9700` | Assinatura mensal, em centavos (padrão R$ 97, hipótese a validar). Ausente, cai no legado `ASAAS_VALOR_ASSINATURA` (reais) × 100. |
+| `ASSINATURA_VALOR_CENTAVOS` | `9700` | Assinatura mensal, em centavos (padrão R$ 97, hipótese a validar). Ausente, cai no legado `ASAAS_VALOR_ASSINATURA` (reais) × 100. `valorAssinatura()` da cobrança legada também deriva daqui. |
 
 A cobrança por cliente, o contador de grátis e a assinatura nova (sem vaga) ainda **não** existem:
-entram na fase 3. Nesta fase o pedreiro só liga/desliga o recebimento de contatos
-(`RECEBER PEDIDOS` / `PARAR PEDIDOS`, ou a caixa opcional no cadastro → `Professional.recebePedidos`).
+entram na fase 3 (`MODELO_POR_CLIENTE_ATIVO`). Nesta fase o pedreiro só liga/desliga o recebimento de
+contatos (`RECEBER PEDIDOS` / `PARAR PEDIDOS`, ou a caixa opcional no cadastro → `Professional.recebePedidos`).
+`recebePedidos=false` pausa a entrega (novos e enfileirados) sem mexer na assinatura.
 
 A janela de 24h do WhatsApp é registrada em `ContatoWhatsapp` (só número e instante da última
 mensagem recebida, sem conteúdo); o helper `janelaAberta` será usado nas fases 3 e 4.

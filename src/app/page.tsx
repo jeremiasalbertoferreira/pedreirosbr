@@ -7,7 +7,7 @@ import { Calculadora } from "../components/Calculadora";
 import { JsonLd } from "../components/JsonLd";
 import { QUANTIDADES } from "../lib/quantidades";
 import { lerConfigMonetizacao } from "../lib/monetizacao/config";
-import { pedidosGratisLimite } from "../lib/proposta";
+import { pedidosGratisLimite, modeloPorClienteAtivo } from "../lib/proposta";
 
 const oficio = getOficioAtivo();
 export const metadata: Metadata = { alternates: { canonical: SITE_URL } };
@@ -184,7 +184,7 @@ export default function Home() {
         <h2 className="mt-3 max-w-2xl font-display text-3xl font-black leading-tight sm:text-4xl">
           Crie seu perfil de pedreiro, de graça.
         </h2>
-        <p className="mt-4 max-w-2xl text-paper/80">Perfil grátis e os primeiros {pedidosGratisLimite()} clientes da sua cidade também. Depois, você decide antes de pagar: por cliente ou assinatura mensal. Sem fidelidade, sem exclusividade e sem garantia de quantidade.</p>
+        <p className="mt-4 max-w-2xl text-paper/80">Perfil grátis e a opção de receber contatos de clientes da sua cidade. {modeloPorClienteAtivo() ? `Os primeiros ${pedidosGratisLimite()} clientes são grátis; depois, por cliente ou assinatura mensal.` : `A cobrança está em implantação (primeiros ${pedidosGratisLimite()} clientes grátis, depois por cliente ou assinatura).`} Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.</p>
         <div className="mt-8 flex flex-wrap gap-4">
           <Link
             href="/para-pedreiros"

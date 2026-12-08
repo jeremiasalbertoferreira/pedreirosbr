@@ -58,24 +58,26 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
       // Opt-in opcional do cadastro: "Quero receber contatos de clientes". Só liga quando marcado;
       // nunca desliga por aqui (desligar é só pelo comando PARAR PEDIDOS).
       const querReceber = (request.data as Record<string, unknown>).recebePedidos === true;
+      // Versão aceita no cadastro (gravada no pedido). Link legado sem o campo cai no fallback atual.
+      const versaoAceita = typeof data.consentVersion === "string" ? data.consentVersion : CONSENT_VERSION_PROFISSIONAL;
       const primeiroNome = data.nome.split(" ")[0];
       if (billing && existing!.territorySlug !== data.territorySlug) {
         response = "Seu telefone foi confirmado, mas sua cidade tem uma assinatura ou reserva vinculada. A mudança de cidade precisa de atendimento; seu cadastro atual foi preservado.";
       } else {
         await tx.professional.upsert({ where: { whatsapp }, create: {
           nome: data.nome, whatsapp, territorySlug: data.territorySlug, origem: "para-pedreiros",
-          verifiedAt: new Date(), consentAt: new Date(), consentVersion: CONSENT_VERSION_PROFISSIONAL,
+          verifiedAt: new Date(), consentAt: new Date(), consentVersion: versaoAceita,
           ...(querReceber ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
         }, update: {
-          nome: data.nome, territorySlug: data.territorySlug, verifiedAt: new Date(), consentAt: new Date(), consentVersion: CONSENT_VERSION_PROFISSIONAL,
+          nome: data.nome, territorySlug: data.territorySlug, verifiedAt: new Date(), consentAt: new Date(), consentVersion: versaoAceita,
           ...(querReceber ? { recebePedidos: true, recebePedidosEm: new Date() } : {}),
           ...(existing && ["recusado", "expirado"].includes(existing.status) ? { status: "capturado", createdAt: new Date() } : {}),
           ...(existing && existing.territorySlug !== data.territorySlug ? { createdAt: new Date(), status: "capturado" } : {}),
         } });
         const proposta = descricaoPropostaPedreiro();
         response = querReceber
-          ? `Cadastro confirmado no PedreirosBR, ${primeiroNome}! Seu perfil é grátis. Você vai receber no WhatsApp os contatos de clientes da sua cidade. ${proposta} Para parar quando quiser, envie PARAR PEDIDOS.`
-          : `Cadastro confirmado no PedreirosBR, ${primeiroNome}! Seu perfil é grátis. Você ainda não vai receber contatos de clientes: quando quiser, envie RECEBER PEDIDOS. Aí vale esta proposta — ${proposta}`;
+          ? `Cadastro confirmado no PedreirosBR, ${primeiroNome}! Seu perfil é grátis — para publicá-lo, envie PUBLICAR PERFIL. Você marcou que quer receber os contatos de clientes da sua cidade. ${proposta} Para parar quando quiser, envie PARAR PEDIDOS.`
+          : `Cadastro confirmado no PedreirosBR, ${primeiroNome}! Seu perfil é grátis — para publicá-lo, envie PUBLICAR PERFIL. Quando quiser receber os contatos de clientes, envie RECEBER PEDIDOS. ${proposta}`;
       }
     } else {
       const lead = await tx.lead.findUniqueOrThrow({ where: { id: data.leadId } });
@@ -90,7 +92,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         ? "Seu telefone não será compartilhado com profissionais."
         : await cidadeTemAssinanteAtivo(tx, lead.territorySlug)
           ? `Você autorizou compartilhar este pedido e seu WhatsApp com o profissional do PedreirosBR em ${data.city}. Ele recebe seu contato e pode chamar você por aqui. Não há garantia de atendimento ou contratação. Para cancelar a autorização, responda SAIR.`
-          : `Você autorizou compartilhar este pedido e seu WhatsApp com um profissional de ${data.city}. Ainda não há profissional cadastrado no PedreirosBR nessa cidade. Seu pedido fica disponível por ${JANELA_ENTREGA_DIAS} dias: se um profissional entrar nesse prazo, seu contato vai a um único profissional; depois disso o pedido expira e seus dados não são repassados a ninguém. Para cancelar a autorização, responda SAIR.`;
+          : `Você autorizou compartilhar este pedido e seu WhatsApp com um profissional de ${data.city}. Ainda não há profissional disponível no PedreirosBR nessa cidade para receber seu pedido agora. Seu pedido fica disponível por ${JANELA_ENTREGA_DIAS} dias: se um profissional ficar disponível nesse prazo, seu contato vai a um único profissional; depois disso o pedido expira e seus dados não são repassados a ninguém. Para cancelar a autorização, responda SAIR.`;
       // Só pediu cópia: não é pedido válido; o contador da cidade é refeito a partir da tabela.
       if (!autorizado) await recontarLeadsTerritorio(tx, lead.territorySlug);
       response = `${data.summary}\n\n${data.materials || ""}\n\nEstimativa orientativa do PedreirosBR, não orçamento técnico. Confirme quantidades e preços com um profissional. ${situacao}`;

@@ -9,6 +9,8 @@ export interface PropostaProps {
   gratisLimite: number;
   precoCliente: string;
   assinatura: string;
+  /** false na fase 1: a cobrança é apresentada como "em implantação". */
+  modeloAtivo: boolean;
   consentVersion: string;
 }
 
@@ -97,11 +99,13 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, p
     <div className="rounded-2xl bg-ink p-6 text-paper sm:p-8">
       <p className="font-display text-xl font-bold">Receba clientes da sua cidade — perfil grátis</p>
       <p className="mt-2 text-sm text-paper/80">
-        Cadastre seus dados e confirme seu número no WhatsApp. O perfil é grátis e os primeiros {proposta.gratisLimite} clientes
-        também. Depois disso, você decide antes de pagar: {proposta.precoCliente} por cliente ou a assinatura de {proposta.assinatura}/mês.
-        Sem fidelidade, sem exclusividade e sem garantia de quantidade. Cadastrar-se não inicia cobrança.
+        Cadastre seus dados e confirme seu número no WhatsApp. O perfil é grátis e você pode publicá-lo depois
+        enviando PUBLICAR PERFIL. {proposta.modeloAtivo
+          ? `Os primeiros ${proposta.gratisLimite} clientes são grátis; depois, ${proposta.precoCliente} por cliente ou a assinatura de ${proposta.assinatura}/mês.`
+          : `A cobrança está em implantação: os primeiros ${proposta.gratisLimite} clientes grátis, depois ${proposta.precoCliente} por cliente ou a assinatura de ${proposta.assinatura}/mês.`}
+        {" "}Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade. Cadastrar-se não inicia cobrança.
       </p>
-      <p className="mt-3 text-sm text-paper/80">1. Cadastro grátis · 2. Confirmação do número · 3. Você recebe os contatos dos clientes</p>
+      <p className="mt-3 text-sm text-paper/80">1. Cadastro grátis · 2. Confirmação do número · 3. Você escolhe receber os contatos dos clientes</p>
       <div className="mt-5 grid gap-3 sm:grid-cols-2">
         <label className="block text-sm font-semibold">Seu nome
         <input

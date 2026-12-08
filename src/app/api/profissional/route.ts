@@ -15,7 +15,8 @@ export async function POST(req: NextRequest) {
     if (!await limitarPorIp(req, "professional", 20) || !await limitar(`professional:${whatsapp}`)) return NextResponse.json({ ok: false, error: "Muitas tentativas. Aguarde uma hora." }, { status: 429 });
     // Opt-in opcional de receber contatos de clientes: só é verdadeiro quando a caixa (desmarcada por padrão) foi marcada.
     const recebePedidos = body.recebePedidos === true;
-    const verificationUrl = await criarVerificacao("PROFESSIONAL", whatsapp, { nome, territorySlug: city.slug, recebePedidos });
+    // Grava a versão aceita no próprio pedido: um link legado ainda válido não vira aceite da versão nova.
+    const verificationUrl = await criarVerificacao("PROFESSIONAL", whatsapp, { nome, territorySlug: city.slug, recebePedidos, consentVersion: CONSENT_VERSION_PROFISSIONAL });
     // Nenhum cadastro é alterado antes de receber confirmação assinada da Meta do próprio telefone.
     return NextResponse.json({ ok: true, verificationUrl });
   } catch {
