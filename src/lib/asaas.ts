@@ -1,8 +1,9 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { avaliarDemandaCidade, reservaDispensaPortao } from "./demanda";
-import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada } from "./proposta";
+import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada, precoPorClienteCentavos } from "./proposta";
 import { getCidade } from "./data/cidades";
+import { inicioDaJanelaDeEntrega } from "./pedidos";
 
 export function asaasConfigurado(): boolean {
   return !!process.env.ASAAS_API_KEY && ["sandbox", "production"].includes(process.env.ASAAS_ENV ?? "");
@@ -292,5 +293,183 @@ export async function cancelarAssinatura(professionalId: string): Promise<string
     await prisma.billingSubscription.updateMany({ where: { professionalId, cancellationState: "PROCESSING", state: "READY" }, data: { cancellationState: "REVIEW" } });
     console.warn("[asaas] cancelamento requer reconciliacao; repeticao bloqueada");
     return pending;
+  }
+}
+
+// ===========================================================================
+// Modelo novo (fase 3): assinatura sem vaga/exclusividade e cobrança avulsa Pix
+// por cliente. Reaproveitam asaasFetch, a conta/chaves existentes e o padrão
+// durável (registro ANTES do POST; nunca repetir POST financeiro às cegas).
+// ===========================================================================
+
+/** GET cliente por externalReference=professionalId; cria se não existir. Guarda contra duplicidade. */
+async function obterOuCriarCustomerAsaas(opts: { professionalId: string; nome: string; whatsapp: string; cpf: string }): Promise<string> {
+  const existing = await asaasFetch<{ data?: { id: string }[]; hasMore?: boolean }>(
+    `/customers?externalReference=${encodeURIComponent(opts.professionalId)}`, { method: "GET" },
+  );
+  if (!Array.isArray(existing.data) || existing.data.length > 1 || existing.hasMore) throw new Error("cliente_ambiguo");
+  const found = existing.data[0]?.id;
+  if (found) return found;
+  const customer = await asaasFetch<{ id?: string }>("/customers", { method: "POST", body: JSON.stringify({
+    name: opts.nome, mobilePhone: opts.whatsapp, cpfCnpj: opts.cpf,
+    externalReference: opts.professionalId, notificationDisabled: !notificacoesAsaasHabilitadas(),
+  }) });
+  if (!customer.id) throw new Error("cliente_sem_id");
+  return customer.id;
+}
+
+export interface ResultadoCobrancaCliente {
+  ok: boolean;
+  link?: string;
+  motivo?: string;
+  leadDeliveryId?: string;
+}
+
+/** Link (invoiceUrl / Pix) de uma cobrança avulsa já emitida. */
+async function linkDaCobrancaAvulsa(paymentId: string, leadDeliveryId: string): Promise<ResultadoCobrancaCliente> {
+  try {
+    const pay = await asaasFetch<{ invoiceUrl?: string }>(`/payments/${encodeURIComponent(paymentId)}`, { method: "GET" });
+    return pay.invoiceUrl ? { ok: true, link: pay.invoiceUrl, leadDeliveryId } : { ok: false, motivo: "sem_link", leadDeliveryId };
+  } catch {
+    return { ok: false, motivo: "consulta_pagamento_falhou", leadDeliveryId };
+  }
+}
+
+/**
+ * Cobrança avulsa Pix de UM contato de cliente (modelo novo). Só depois de o profissional
+ * responder QUERO ESTE a uma oferta paga. O registro durável (LeadDelivery.cobrancaEstado=CRIANDO)
+ * é gravado ANTES do POST; um timeout/ambiguidade vira REVIEW e bloqueia novo POST. Idempotente:
+ * repetir QUERO ESTE não cria uma segunda cobrança — devolve o link da existente.
+ */
+export async function gerarCobrancaCliente(leadDeliveryId: string): Promise<ResultadoCobrancaCliente> {
+  if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada", leadDeliveryId };
+  const d = await prisma.leadDelivery.findUnique({ where: { id: leadDeliveryId }, include: { professional: true, lead: true } });
+  if (!d || d.tipo !== "PAGO") return { ok: false, motivo: "oferta_invalida", leadDeliveryId };
+  if (d.cobrancaEstado === "EMITIDA" && d.paymentId) return linkDaCobrancaAvulsa(d.paymentId, leadDeliveryId);
+  if (d.cobrancaEstado === "REVIEW") return { ok: false, motivo: "cobranca_requer_revisao", leadDeliveryId };
+  const prof = d.professional;
+  if (!prof.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado", leadDeliveryId };
+  if (!prof.cpf) return { ok: false, motivo: "cpf_ausente", leadDeliveryId };
+  // O pedido pode ter vencido (7 dias) ou perdido o consentimento enquanto esperava.
+  if (!d.lead || !d.lead.verifiedAt || !d.lead.consentAt || d.lead.createdAt < inicioDaJanelaDeEntrega()) {
+    return { ok: false, motivo: "pedido_expirado", leadDeliveryId };
+  }
+  const valorCentavos = precoPorClienteCentavos();
+  // Reserva durável ANTES do POST: só sai de OFERECIDO/AGUARDANDO_PAGAMENTO sem cobrança emitida.
+  const claimed = await prisma.leadDelivery.updateMany({
+    where: { id: leadDeliveryId, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] },
+      OR: [{ cobrancaEstado: null }, { cobrancaEstado: "AGUARDANDO_CPF" }], paymentId: null },
+    data: { estado: "AGUARDANDO_PAGAMENTO", cobrancaEstado: "CRIANDO", valorCentavos },
+  });
+  if (!claimed.count) {
+    const again = await prisma.leadDelivery.findUnique({ where: { id: leadDeliveryId } });
+    if (again?.cobrancaEstado === "EMITIDA" && again.paymentId) return linkDaCobrancaAvulsa(again.paymentId, leadDeliveryId);
+    return { ok: false, motivo: "cobranca_requer_revisao", leadDeliveryId };
+  }
+  try {
+    const customerId = d.customerId ?? await obterOuCriarCustomerAsaas({ professionalId: prof.id, nome: prof.nome, whatsapp: prof.whatsapp, cpf: prof.cpf });
+    if (!d.customerId) await prisma.leadDelivery.update({ where: { id: leadDeliveryId }, data: { customerId } });
+    const payment = await asaasFetch<{ id?: string; invoiceUrl?: string }>("/payments", { method: "POST", body: JSON.stringify({
+      customer: customerId, billingType: "PIX", value: valorCentavos / 100,
+      dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+      description: "PedreirosBR — contato de cliente", externalReference: leadDeliveryId,
+    }) });
+    if (!payment.id) throw new Error("cobranca_sem_id");
+    // ofertaEnviadaEm reinicia o relógio de 24 h para o pagamento (separado do prazo da oferta).
+    await prisma.leadDelivery.update({ where: { id: leadDeliveryId }, data: { paymentId: payment.id, cobrancaEstado: "EMITIDA", ofertaEnviadaEm: new Date() } });
+    return payment.invoiceUrl ? { ok: true, link: payment.invoiceUrl, leadDeliveryId } : linkDaCobrancaAvulsa(payment.id, leadDeliveryId);
+  } catch {
+    // Mesmo um timeout pode ter criado a cobrança no Asaas. Jamais repetir o POST.
+    await prisma.leadDelivery.update({ where: { id: leadDeliveryId }, data: { cobrancaEstado: "REVIEW" } });
+    console.warn("[asaas] cobrança avulsa requer reconciliacao; nova emissao bloqueada");
+    return { ok: false, motivo: "cobranca_requer_revisao", leadDeliveryId };
+  }
+}
+
+/**
+ * Cancela (DELETE) a cobrança avulsa Pix de uma oferta que não foi paga no prazo, foi recusada,
+ * ou cujo pedido venceu. Idempotente: só chama o Asaas quando há paymentId emitido. Devolve true
+ * quando é seguro liberar a oferta ao próximo apto; false quando exige revisão humana.
+ */
+export async function cancelarCobrancaCliente(leadDeliveryId: string): Promise<boolean> {
+  const d = await prisma.leadDelivery.findUnique({ where: { id: leadDeliveryId } });
+  if (!d) return false;
+  if (!d.paymentId || !asaasConfigurado()) return true; // nada emitido: liberar sem chamar o provedor
+  try {
+    const result = await asaasFetch<{ deleted?: boolean; id?: string }>(
+      `/payments/${encodeURIComponent(d.paymentId)}`, { method: "DELETE" });
+    if (result.deleted !== true || (result.id && result.id !== d.paymentId)) throw new Error("cancelamento_ambiguo");
+    return true;
+  } catch {
+    await prisma.leadDelivery.update({ where: { id: leadDeliveryId }, data: { cobrancaEstado: "REVIEW" } }).catch(() => {});
+    console.warn("[asaas] cancelamento de cobrança avulsa requer reconciliacao");
+    return false;
+  }
+}
+
+/**
+ * Assinatura mensal do modelo novo: recebe todos os contatos sem pagar por cliente. SEM assento/
+ * exclusividade por cidade e sem a demanda mínima. Reaproveita o registro durável BillingSubscription
+ * e a emissão da recorrência (mesma máquina de webhook/cancelamento/inadimplência), apenas sem seat.
+ * Idempotente e durável no mesmo padrão de gerarCobrancaTerritorio.
+ */
+export async function gerarAssinaturaPedreiro(opts: { professionalId: string; cpf?: string }): Promise<ResultadoCobranca> {
+  if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada" };
+  const professional = await prisma.professional.findUniqueOrThrow({ where: { id: opts.professionalId } });
+  if (!professional.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado" };
+  const cpf = opts.cpf ?? professional.cpf ?? undefined;
+  if (!cpf) return { ok: false, motivo: "cpf_ausente" };
+  const environment = process.env.ASAAS_ENV!;
+  try {
+    await prisma.billingSubscription.create({ data: {
+      professionalId: opts.professionalId, territorySlug: professional.territorySlug, environment,
+    } });
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+    const existing = await prisma.billingSubscription.findUnique({ where: { professionalId: opts.professionalId } });
+    if (!existing) return { ok: false, motivo: "assinatura_requer_revisao" };
+    if (existing.environment !== environment) return { ok: false, motivo: "assinatura_requer_revisao" };
+    if (existing.state === "CANCELLED") {
+      // Quem cancelou e quer voltar precisa de uma nova recorrência: reconciliação humana (raro).
+      return { ok: false, motivo: "assinatura_requer_revisao" };
+    }
+    if (existing.state === "READY" && !existing.cancellationState && existing.subscriptionId) return linkDaAssinatura(existing.subscriptionId);
+    if (existing.state === "CREATING") {
+      // Retomar emissão pendente (ex.: ASSINAR pediu CPF antes de emitir). Segue para o POST abaixo.
+    } else {
+      return { ok: false, motivo: "assinatura_requer_revisao" };
+    }
+  }
+
+  const where = { professionalId: opts.professionalId };
+  try {
+    const customerId = await obterOuCriarCustomerAsaas({ professionalId: opts.professionalId, nome: professional.nome, whatsapp: professional.whatsapp, cpf });
+    await prisma.billingSubscription.update({ where, data: { customerId } });
+    const previous = await asaasFetch<{ data?: { id: string }[]; hasMore?: boolean }>(
+      `/subscriptions?customer=${encodeURIComponent(customerId)}`, { method: "GET" },
+    );
+    if (!Array.isArray(previous.data) || previous.hasMore || previous.data.length) throw new Error("assinatura_legada_requer_reconciliacao");
+    const subscription = await asaasFetch<{ id?: string }>("/subscriptions", { method: "POST", body: JSON.stringify({
+      customer: customerId, billingType: "UNDEFINED", value: valorAssinatura(),
+      nextDueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10), cycle: "MONTHLY",
+      description: "PedreirosBR — assinatura mensal", externalReference: opts.professionalId,
+    }) });
+    const subscriptionId = subscription.id;
+    if (!subscriptionId) throw new Error("assinatura_sem_id");
+    await prisma.billingSubscription.update({ where, data: { subscriptionId, state: "READY" } });
+    return linkDaAssinatura(subscriptionId);
+  } catch (error) {
+    if (error instanceof Error && error.message === "asaas_http_400") {
+      // Recusa determinística dos dados (CPF/CNPJ). Nada foi emitido: desfazer a reserva CREATING
+      // e limpar o CPF para a pessoa corrigir, em vez de travar em REVIEW.
+      const removed = await prisma.billingSubscription.deleteMany({ where: { ...where, state: "CREATING", customerId: null, subscriptionId: null } });
+      if (removed.count) {
+        await prisma.professional.update({ where: { id: opts.professionalId }, data: { cpf: null } }).catch(() => {});
+        return { ok: false, motivo: "dados_recusados" };
+      }
+    }
+    await prisma.billingSubscription.update({ where, data: { state: "REVIEW" } }).catch(() => {});
+    console.warn("[asaas] assinatura requer reconciliacao; nova emissao bloqueada");
+    return { ok: false, motivo: "assinatura_requer_revisao" };
   }
 }

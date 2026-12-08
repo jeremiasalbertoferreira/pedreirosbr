@@ -1,9 +1,32 @@
 # Renovação, atraso e conciliação
 
-> **Transitório (até a fase 3).** Este documento descreve a assinatura de **vaga por cidade** (modelo
-> antigo), que só roda com `OFERTA_VAGA_CIDADE_ENABLED=true` (padrão `false` desde 08/12/2026). Vale
-> para honrar assinaturas já existentes. O modelo novo (perfil grátis, por cliente ou assinatura sem
-> vaga) está em `src/lib/proposta.ts` e `docs/ATIVACAO_COBRANCA.md`.
+## Modelo novo (fase 3): cobrança avulsa por cliente e assinatura sem vaga
+
+Desde 08/12/2026 o produto cobra por **contato de cliente** (cobrança avulsa Pix, só depois de
+`QUERO ESTE`) ou por **assinatura mensal sem vaga** (`ASSINAR`). Conciliação específica:
+
+- **Cobrança avulsa (contato de cliente).** Registro durável em `LeadDelivery` ANTES do POST ao Asaas
+  (`cobrancaEstado`: `CRIANDO` → `EMITIDA`; `REVIEW` em timeout/ambiguidade, bloqueando novo POST).
+  `externalReference` da cobrança é o id da `LeadDelivery`. Idempotente: repetir `QUERO ESTE` não gera
+  segunda cobrança. Pagamento confirmado (`PAYMENT_RECEIVED`/`CONFIRMED`) entrega o telefone **uma vez**.
+  Pagamento de oferta já vencida (pedido > 7 dias) ou de pedido já atendido por outro: **não entrega**,
+  marca `cobrancaEstado=REVIEW` e avisa o operador (`alert:pagamento-revisao:*`) — **estorno é manual**
+  (o sistema não faz reembolso automático). Oferta sem resposta, ou cobrança não paga, em 24 h: o worker
+  cancela a cobrança (DELETE) e o pedido segue ao próximo apto.
+- **Assinatura nova (sem vaga).** Reaproveita a máquina de `BillingSubscription` (registro durável,
+  webhook, inadimplência, `CANCELAR ASSINATURA`), mas **sem `TerritorySeat`** e sem demanda mínima.
+  Em dia = pagamento confirmado do ciclo atual e não cancelado (`status=assinante`). Inadimplente volta
+  à regra por cliente. O cancelamento não libera cidade (não há vaga); só encerra a recorrência.
+- As cobranças avulsas e a assinatura usam a **mesma conta Asaas compartilhada**: cobranças de outros
+  sistemas (sem `LeadDelivery`/`BillingSubscription` correspondente) continuam ignoradas pelo webhook.
+
+As regras de renovação/atraso abaixo valem para qualquer assinatura (nova ou a legada de vaga).
+
+## Oferta antiga (vaga por cidade) — desligada por padrão
+
+O restante deste documento descreve a assinatura de **vaga por cidade** (modelo antigo), que só roda
+com `OFERTA_VAGA_CIDADE_ENABLED=true` (padrão `false` desde 08/12/2026). Mantida para honrar assinaturas
+já existentes.
 
 Regra confirmada pelo responsável em 09/09/2026: pausar pedidos quando o Asaas informar atraso, manter a vaga por sete dias completos a partir do primeiro aviso processado e solicitar cancelamento se ainda estiver inadimplente. Não liberar a cidade antes de SUBSCRIPTION_DELETED autenticado. Duplicatas não prorrogam o prazo.
 

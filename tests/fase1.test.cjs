@@ -35,6 +35,7 @@ beforeEach(async () => {
   await prisma.contatoWhatsapp.deleteMany();
   await prisma.verificationRequest.deleteMany();
   await prisma.territorySeat.deleteMany();
+  await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
   await prisma.billingPayment.deleteMany();
   await prisma.billingSubscription.deleteMany();
@@ -268,7 +269,9 @@ test('elegibilidade: titular pausado não é anunciado como apto ao cliente nem 
   assert.equal(await cidadeTemAssinanteAtivo(prisma, 'sao-paulo-sp'), false);
   const lead = await pedidoAguardando({ whatsapp: '11955550009' });
   const d = await distribuirLead({ leadId: lead.id });
-  assert.equal(d.motivo, 'recebimento_pausado');
+  // Modelo novo: pausado (recebePedidos=false) não é profissional apto; o pedido não é entregue.
+  assert.equal(d.motivo, 'sem_profissional_apto');
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead.id } })).deliveryState, 'WAITING_PROFESSIONAL');
   // Com o recebimento ligado, passa a ser apto e a entrega acontece.
   await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: true, recebePedidosEm: new Date() } });
   assert.equal(await cidadeTemAssinanteAtivo(prisma, 'sao-paulo-sp'), true);
@@ -283,28 +286,28 @@ test('trava: convite_territorio pendente na outbox não é enviado com a flag au
   assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 0);
 });
 
-// ---- PARAR PEDIDOS pausa a entrega de verdade (novos e enfileirados), sem mexer na assinatura ----
-test('PARAR PEDIDOS: distribuição e outbox respeitam recebePedidos; assinatura preservada', async () => {
+// ---- Modelo novo: assinante recebe entrega; PARAR PEDIDOS bloqueia NOVOS pedidos (assinatura intacta) ----
+test('PARAR PEDIDOS: novo pedido não é distribuído a quem pausou; assinatura preservada', async () => {
   await criarAssinanteComAssento(true);
   const lead1 = await pedidoAguardando({ whatsapp: '11955550001' });
   const d1 = await distribuirLead({ leadId: lead1.id });
-  assert.equal(d1.motivo, 'enfileirado');
+  assert.equal(d1.motivo, 'entregue');
+  assert.equal(d1.tipo, 'ASSINATURA');
   assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'QUEUED');
-  // Pausa: PARAR PEDIDOS → recebePedidos=false (assinatura/assento intactos).
+  const entrega = await prisma.leadDelivery.findFirst({ where: { leadId: lead1.id } });
+  assert.equal(entrega.estado, 'ENTREGUE');
+  assert.equal(entrega.tipo, 'ASSINATURA');
+  // Pausa: PARAR PEDIDOS → recebePedidos=false (assinatura/assento intactos). Uma entrega já
+  // comprometida ao assinante segue (o telefone sai), mas NOVOS pedidos não são distribuídos.
   await prisma.professional.update({ where: { id: 'p1' }, data: { recebePedidos: false, recebePedidosEm: null } });
-  // O LEAD enfileirado cujo envio não começou volta à fila (retomável/expirável) e o job é removido.
   await processarOutbox();
-  assert.equal(await prisma.outboundMessage.findUnique({ where: { key: `lead:${lead1.id}` } }), null);
-  assert.equal((await prisma.lead.findUnique({ where: { id: lead1.id } })).deliveryState, 'WAITING_PROFESSIONAL');
-  assert.equal(calls.filter(c => c.body?.template?.name === 'novo_lead').length, 0);
-  // Novo pedido não é distribuído enquanto pausado; continua aguardando.
+  assert.equal(calls.filter(c => c.path.endsWith('/messages')).length, 1);
   const lead2 = await pedidoAguardando({ whatsapp: '11955550002' });
   const d2 = await distribuirLead({ leadId: lead2.id });
-  assert.equal(d2.motivo, 'recebimento_pausado');
+  assert.equal(d2.motivo, 'sem_profissional_apto');
   assert.equal((await prisma.lead.findUnique({ where: { id: lead2.id } })).deliveryState, 'WAITING_PROFESSIONAL');
-  // Assinatura e assento continuam de pé.
+  // Assinatura continua de pé.
   assert.equal((await prisma.professional.findUnique({ where: { id: 'p1' } })).status, 'assinante');
-  assert.equal(await prisma.territorySeat.count(), 1);
 });
 
 // ---- SAIR do cliente vale mesmo quando o número também é profissional ----

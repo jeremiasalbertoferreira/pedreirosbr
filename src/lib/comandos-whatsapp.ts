@@ -27,3 +27,36 @@ export function ehComandoReceberPedidos(texto: string): boolean {
 export function ehComandoPararPedidos(texto: string): boolean {
   return PARAR_PEDIDOS.has(normalizarComando(texto));
 }
+
+const QUERO_ESTE = new Set([
+  "quero este", "quero esse", "quero este pedido", "quero esse pedido",
+  "quero este cliente", "quero esse cliente", "quero o contato", "quero o cliente", "aceito", "aceitar",
+]);
+const NAO_QUERO = new Set([
+  "nao quero", "nao quero este", "nao quero esse", "nao quero este pedido", "nao quero esse pedido",
+  "nao quero este cliente", "recusar", "dispensar", "passar",
+]);
+const ASSINAR = new Set(["assinar", "quero assinar", "assinatura", "quero a assinatura"]);
+const MEUS_PEDIDOS = new Set([
+  "meus pedidos", "meus clientes", "minha situacao", "situacao", "status", "meu status", "meus creditos",
+]);
+
+/** QUERO ESTE: aceita a oferta paga de um cliente (modelo novo). Frase inteira; só isto inicia cobrança avulsa. */
+export function ehComandoQueroEste(texto: string): boolean {
+  return QUERO_ESTE.has(normalizarComando(texto));
+}
+
+/** NAO QUERO: recusa a oferta paga atual. NÃO desliga o recebimento (para isso, PARAR PEDIDOS). */
+export function ehComandoNaoQuero(texto: string): boolean {
+  return NAO_QUERO.has(normalizarComando(texto));
+}
+
+/** ASSINAR: inicia a assinatura mensal (recebe todos os clientes sem pagar por contato). */
+export function ehComandoAssinar(texto: string): boolean {
+  return ASSINAR.has(normalizarComando(texto));
+}
+
+/** MEUS PEDIDOS: resumo da situação (grátis restantes, assinatura, oferta pendente). */
+export function ehComandoMeusPedidos(texto: string): boolean {
+  return MEUS_PEDIDOS.has(normalizarComando(texto));
+}

@@ -36,6 +36,7 @@ beforeEach(async () => {
   await prisma.verificationRequest.deleteMany();
   await prisma.requestLimit.deleteMany();
   await prisma.territorySeat.deleteMany();
+  await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
   await prisma.territory.deleteMany();
   await prisma.billingPayment.deleteMany();
@@ -1845,21 +1846,25 @@ test('cancelamento: profissional só na fila, sem cobrança, recebe orientação
   assert.equal(naoMeta().length, 0);
 });
 
-test('noindex de cidades: regra sem-conteudo contra o banco conta bairro para a cidade e ignora não confirmados', async () => {
+test('noindex de cidades: regra sem-conteudo conta profissional ativo e paginaAtiva; um pedido isolado ou vaga antiga não bastam', async () => {
   const { consultaConteudoPrisma, cidadesComNoindex } = require('../src/lib/seo/noindex-cidades.ts');
-  // beforeEach: profissional confirmado em sao-paulo-sp e território sao-paulo-sp sem paginaAtiva.
-  await prisma.territory.create({ data: { slug: 'osasco-sp/jardim-rosa', nome: 'Jardim Rosa', tipo: 'bairro', uf: 'SP', paginaAtiva: true } });
+  // beforeEach: profissional confirmado em sao-paulo-sp. Ativar recebePedidos o torna profissional ativo (conteúdo).
+  await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { recebePedidos: true } });
+  await prisma.territory.create({ data: { slug: 'osasco-sp/jardim-rosa', nome: 'Jardim Rosa', tipo: 'bairro', uf: 'SP', paginaAtiva: true } }); // bairro paginaAtiva conta para a cidade
   await prisma.territory.create({ data: { slug: 'barueri-sp', nome: 'Barueri', tipo: 'cidade', uf: 'SP', paginaAtiva: false } });
-  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'curitiba-pr/centro', whatsapp: '11900000009', origem: 'calculadora', verifiedAt: new Date() } });
-  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'campinas-sp', whatsapp: '11900000008', origem: 'calculadora' } });
-  await prisma.professional.create({ data: { nome: 'Sem confirmar', whatsapp: '11900000007', territorySlug: 'santos-sp' } });
+  // Um único pedido de cliente NÃO faz a cidade aparecer no sitemap (fase 3).
+  await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'curitiba-pr', whatsapp: '11900000009', origem: 'calculadora', verifiedAt: new Date() } });
+  // Vaga do modelo antigo (TerritorySeat) também não conta mais.
   await prisma.territorySeat.create({ data: { territorySlug: 'guarulhos-sp', professionalId: 'vaga-pendente' } });
+  // Profissional sem verifiedAt, ou verificado porém sem recebePedidos: não é "ativo", não conta.
+  await prisma.professional.create({ data: { nome: 'Sem confirmar', whatsapp: '11900000007', territorySlug: 'santos-sp', recebePedidos: true } });
+  await prisma.professional.create({ data: { nome: 'Sem receber', whatsapp: '11900000006', territorySlug: 'campinas-sp', verifiedAt: new Date() } });
 
   const slugs = ['sao-paulo-sp', 'osasco-sp', 'curitiba-pr', 'guarulhos-sp', 'barueri-sp', 'campinas-sp', 'santos-sp'];
   const comConteudo = await consultaConteudoPrisma(slugs);
-  assert.deepEqual([...comConteudo].sort(), ['curitiba-pr', 'guarulhos-sp', 'osasco-sp', 'sao-paulo-sp']);
+  assert.deepEqual([...comConteudo].sort(), ['osasco-sp', 'sao-paulo-sp']);
   const noindex = await cidadesComNoindex(slugs, { env: { SEO_NOINDEX_CIDADES: 'sem-conteudo' } });
-  assert.deepEqual([...noindex].sort(), ['barueri-sp', 'campinas-sp', 'santos-sp']);
+  assert.deepEqual([...noindex].sort(), ['barueri-sp', 'campinas-sp', 'curitiba-pr', 'guarulhos-sp', 'santos-sp']);
 });
 
 test('medição de tráfego: desligada = 204 e nada gravado; ligada grava só campos limpos, sem IP, e recusa origem estranha', async () => {

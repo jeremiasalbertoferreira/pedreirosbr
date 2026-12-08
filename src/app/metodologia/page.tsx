@@ -47,7 +47,7 @@ export default function Metodologia() {
     <section>
       <h2 className="text-xl font-bold text-ink">Antes de comprar, contratar ou executar</h2>
       <p className="mt-2">Valide medidas, espessuras, perdas, embalagens, preparação, transporte, ferramentas, ajudantes e serviços não incluídos. Os coeficientes são preliminares e não foram apresentados como uma composição técnica homologada. Fundação, estrutura, muro e telhado exigem avaliação específica; a calculadora não dimensiona a segurança da obra.</p>
-      <p className="mt-2">O orçamento em PDF usa os dados e preços preenchidos pelo próprio usuário. A contratação da obra ocorre diretamente com o profissional independente. A plataforma prevê um profissional ativo por cidade, quando disponível, e não garante atendimento, quantidade de pedidos ou contratação.</p>
+      <p className="mt-2">O orçamento em PDF usa os dados e preços preenchidos pelo próprio usuário. A contratação da obra ocorre diretamente com o profissional independente. Não há exclusividade por cidade: cada pedido de cliente vai a um único profissional, mas outros profissionais podem atuar na mesma cidade. A plataforma não garante atendimento, quantidade de pedidos ou contratação.</p>
     </section>
     <section>
       <h2 className="text-xl font-bold text-ink">Dúvidas e correções</h2>

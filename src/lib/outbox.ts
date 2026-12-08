@@ -1,15 +1,38 @@
 import { prisma } from "./db";
 import type { OutboundMessage } from "@prisma/client";
-import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
+import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, enviarPedidoDisponivel, nomeModeloPedidoDisponivel, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
 import { situacaoAvisoOperador, textoAvisoFotoLivre, type SituacaoCidadeOperador } from "./aviso-operador";
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
 import { janelaAberta } from "./contato-whatsapp";
 import { cidadeTemAssinanteAtivo, inicioDaJanelaDeEntrega } from "./pedidos";
-import { ofertaVagaCidadeHabilitada } from "./proposta";
+import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
+
+/** Texto livre da oferta paga (dentro da janela de 24 h do profissional). Sem telefone do cliente. */
+function textoOfertaLivre(city: string, servico: string, preco: string): string {
+  return `Novo pedido em ${city}: ${servico}. Para receber o telefone deste cliente, responda QUERO ESTE — ${preco} por este cliente (Pix; você só paga depois de aceitar). ` +
+    `Ou responda ASSINAR para receber todos por ${textoAssinaturaMensal()}/mês. Para dispensar, responda NAO QUERO.`;
+}
+
+/**
+ * Entrega do telefone do cliente ao profissional. Modelo novo (payload.leadDeliveryId): texto livre
+ * dentro da janela de 24 h, com a nota do contador de grátis/assinatura; fora da janela, modelo novo_lead.
+ * Legado (sem leadDeliveryId): sempre o modelo novo_lead, como antes.
+ */
+async function enviarLeadOutbox(recipient: string, payload: Record<string, string>): Promise<ResultadoEnvio> {
+  if (typeof payload.leadDeliveryId !== "string") {
+    return enviarNovoLead(recipient, payload.city, payload.summary, payload.phone);
+  }
+  const nota = payload.nota ? payload.nota : "";
+  const aberta = await janelaAberta(prisma, paraFormatoInternacional(recipient));
+  if (aberta) {
+    return enviarMensagemTexto(recipient, `Novo cliente em ${payload.city}!\n\n${payload.summary}\nWhatsApp do cliente: ${payload.phone}${nota ? `\n\n${nota}` : ""}`);
+  }
+  return enviarNovoLead(recipient, payload.city, `${payload.summary}${nota ? ` — ${nota}` : ""}`, payload.phone);
+}
 
 /**
  * Sem repetição cega após timeout: SENT tem ID, REVIEW exige conciliação.
@@ -52,7 +75,57 @@ export async function processarOutbox() {
       const city = getCidade(billing.territorySlug);
       billingCity = city ? `${city.nome}/${city.uf}` : billing.territorySlug;
     }
-    if (job.kind === "LEAD") {
+    // Modelo novo: entrega de telefone validada pela LeadDelivery (sem assento). O pedido precisa
+    // seguir válido (consentido, verificado, dentro do prazo) e a entrega marcada ENTREGUE.
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId === "string") {
+      const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
+      const ok = !!entrega && entrega.estado === "ENTREGUE" && !!entrega.professional.verifiedAt &&
+        entrega.professional.whatsapp === job.recipient && !!entrega.lead.verifiedAt && !!entrega.lead.consentAt &&
+        entrega.lead.createdAt >= inicioDaJanelaDeEntrega();
+      if (!ok) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+    } else if (job.kind === "OFERTA") {
+      // Oferta paga sem telefone. Só vale enquanto o pedido está OFERECIDO e dentro do prazo.
+      const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
+      const viva = !!entrega && entrega.estado === "OFERECIDO" && !!entrega.professional.verifiedAt &&
+        entrega.professional.whatsapp === job.recipient && !!entrega.lead.verifiedAt && !!entrega.lead.consentAt &&
+        entrega.lead.createdAt >= inicioDaJanelaDeEntrega();
+      if (!viva) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+      const aberta = await janelaAberta(prisma, paraFormatoInternacional(job.recipient));
+      // Fora da janela e sem o modelo pedido_disponivel configurado: NÃO envia. Deixa a oferta
+      // pendente (tenta de novo em 1 h) e avisa o operador uma vez por dia. Nunca entrega telefone aqui.
+      if (!aberta && !nomeModeloPedidoDisponivel()) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 3600000) } });
+        const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+        if (operador) {
+          const dia = new Date().toISOString().slice(0, 10);
+          await prisma.outboundMessage.createMany({ skipDuplicates: true, data: [{
+            key: `alert:oferta-sem-modelo:${dia}`, recipient: operador, kind: "TEXT",
+            payload: { text: "PedreirosBR — operador: há oferta(s) de pedido paga aguardando envio fora da janela de 24 h, mas o modelo WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL não está configurado. Configure o modelo pedido_disponivel para enviar. Nada foi entregue." },
+          }] });
+        }
+        processed++;
+        continue;
+      }
+      const resultadoOferta = aberta
+        ? await enviarMensagemTexto(job.recipient, textoOfertaLivre(payload.city, payload.servico, payload.preco))
+        : await enviarPedidoDisponivel(job.recipient, payload.city, payload.servico, payload.preco);
+      if (resultadoOferta.ok && resultadoOferta.messageId) {
+        await prisma.leadDelivery.update({ where: { id: payload.leadDeliveryId }, data: { ofertaEnviadaEm: new Date() } }).catch(() => {});
+      }
+      await prisma.outboundMessage.update({ where: { key: job.key }, data: {
+        state: resultadoOferta.ok && resultadoOferta.messageId ? "SENT" : "REVIEW", messageId: resultadoOferta.messageId,
+      } });
+      if (resultadoOferta.messageId) await reconciliarEntrega(resultadoOferta.messageId);
+      processed++;
+      continue;
+    }
+    if (job.kind === "LEAD" && typeof payload.leadDeliveryId !== "string") {
       const pro = await prisma.professional.findUnique({ where: { id: payload.professionalId } });
       const seat = pro ? await prisma.territorySeat.findUnique({ where: { territorySlug: pro.territorySlug } }) : null;
       // O pedido pode vencer ou ter o consentimento revogado enquanto espera na fila.
@@ -83,6 +156,7 @@ export async function processarOutbox() {
     }
     let telefoneDoPedido = "";
     let situacaoOperador: SituacaoCidadeOperador | undefined;
+    let resumoOperador = payload.summary;
     let resultadoFoto: ResultadoEnvio | undefined;
     if (job.kind === "ALERT_FOTO") {
       // Aviso ao operador sobre uma foto nova para moderar. Só sai para o número configurado.
@@ -117,12 +191,21 @@ export async function processarOutbox() {
       const temAssinanteAtivo = await cidadeTemAssinanteAtivo(prisma, lead.territorySlug);
       const profissionaisCadastrados = await prisma.professional.count({ where: { territorySlug: lead.territorySlug } });
       situacaoOperador = situacaoAvisoOperador({ profissionaisCadastrados, temAssinanteAtivo });
+      // Modelo novo: diz ao operador se o pedido já foi encaminhado a um profissional e como (grátis/pago/assinatura).
+      if (!ofertaVagaCidadeHabilitada()) {
+        const entrega = await prisma.leadDelivery.findFirst({
+          where: { leadId: lead.id, estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] } },
+          orderBy: { createdAt: "desc" }, select: { tipo: true },
+        });
+        const comoFoi = !entrega ? null : entrega.tipo === "ASSINATURA" ? "assinante" : entrega.tipo === "GRATIS" ? "grátis" : "pago";
+        resumoOperador = `${payload.summary}${comoFoi ? ` — Encaminhado a um profissional (${comoFoi}).` : " — Sem profissional apto no momento; o pedido aguarda."}`;
+      }
     }
     const result = job.kind === "BILLING" ? await enviarAvisoFinanceiro(job.recipient, payload.action, billingCity)
       : job.kind === "ALERT_FOTO" ? resultadoFoto!
-      : job.kind === "ALERT" ? await enviarAvisoOperador(job.recipient, payload.city, payload.summary, telefoneDoPedido, situacaoOperador!)
+      : job.kind === "ALERT" ? await enviarAvisoOperador(job.recipient, payload.city, resumoOperador, telefoneDoPedido, situacaoOperador!)
       : job.kind === "TEXT" ? await enviarMensagemTexto(job.recipient, payload.text)
-      : job.kind === "LEAD" ? await enviarNovoLead(job.recipient, payload.city, payload.summary, payload.phone)
+      : job.kind === "LEAD" ? await enviarLeadOutbox(job.recipient, payload)
       : job.kind === "INVITE" ? await enviarConviteTerritorio(job.recipient, payload.name, payload.city, 1)
       : { ok: false, messageId: undefined } as ResultadoEnvio;
     const espera = !result.ok && result.retentavel ? ESPERAS_MIN[job.attempts] : undefined;

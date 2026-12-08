@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "../../../../lib/db";
 import { lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { getCidade } from "../../../../lib/data/cidades";
+import { processarUmaVez } from "../../../../lib/webhook-receipt";
+import { entregarPagamentoConfirmado } from "../../../../lib/modelo-novo";
 
 export const runtime = "nodejs";
 const supported = new Set(["PAYMENT_RECEIVED", "PAYMENT_CONFIRMED", "PAYMENT_OVERDUE", "PAYMENT_DELETED", "PAYMENT_REFUNDED", "SUBSCRIPTION_DELETED"]);
@@ -35,8 +37,11 @@ export async function POST(req: NextRequest) {
   const cancelled = body.event === "SUBSCRIPTION_DELETED";
   const object = cancelled ? body.subscription : body.payment;
   const subscriptionId = cancelled ? body.subscription?.id : body.payment?.subscription;
-  // A conta Asaas pode emitir cobranças avulsas de outros sistemas. Não bloquear a fila delas.
-  if (!cancelled && object && !subscriptionId) return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  // Cobrança avulsa (sem assinatura): pode ser o contato de cliente do modelo novo (fase 3) se o
+  // externalReference bater com uma LeadDelivery. Caso contrário, é de outro sistema e é ignorada.
+  if (!cancelled && object && !subscriptionId) {
+    return processarCobrancaAvulsa(body);
+  }
   if (typeof subscriptionId !== "string" || !subscriptionId || !object ||
       typeof object.id !== "string" || typeof object.customer !== "string") {
     return NextResponse.json({ ok: false }, { status: 400 });
@@ -137,6 +142,33 @@ export async function POST(req: NextRequest) {
       create: { provider: "asaas", eventId: body.id, state: "FAILED" }, update: {},
     }).catch(() => {});
     console.error("[webhook/asaas] processamento pendente; revisar vinculo ou banco");
+    return NextResponse.json({ ok: false }, { status: 503 });
+  }
+  return NextResponse.json({ ok: true });
+}
+
+/**
+ * Cobrança avulsa Pix: contato de cliente (fase 3). Entrega o telefone ao profissional só quando o
+ * pagamento é confirmado e o pedido ainda vale; caso contrário o próprio entregarPagamentoConfirmado
+ * marca em revisão e avisa o operador (estorno manual). Idempotente via WebhookReceipt. Cobranças de
+ * outros sistemas (sem LeadDelivery correspondente) seguem ignoradas.
+ */
+async function processarCobrancaAvulsa(body: Event) {
+  const pay = body.payment;
+  if (!pay || typeof pay.id !== "string" || typeof pay.customer !== "string") {
+    return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  }
+  const ref = typeof pay.externalReference === "string" ? pay.externalReference : null;
+  const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });
+  if (!entrega || entrega.tipo !== "PAGO") return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  if (entrega.customerId && entrega.customerId !== pay.customer) return NextResponse.json({ ok: true, ignorado: "cobranca_avulsa" });
+  const paid = body.event === "PAYMENT_RECEIVED" || body.event === "PAYMENT_CONFIRMED";
+  // Atraso/estorno/exclusão de cobrança avulsa: o worker (24 h) e o diagnóstico cuidam; nada a entregar aqui.
+  if (!paid) return NextResponse.json({ ok: true, ignorado: "evento_nao_utilizado" });
+  try {
+    await processarUmaVez("asaas", body.id, () => entregarPagamentoConfirmado(entrega.id));
+  } catch {
+    console.error("[webhook/asaas] cobrança avulsa pendente; retry permitido");
     return NextResponse.json({ ok: false }, { status: 503 });
   }
   return NextResponse.json({ ok: true });

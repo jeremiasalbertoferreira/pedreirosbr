@@ -86,8 +86,39 @@ model Lead {
   consentAt DateTime?
   consentVersion String?
   deliveryState String @default("PENDING_VERIFICATION")
+  entregas LeadDelivery[]
 
   @@index([territorySlug, createdAt])
+}
+
+/// Modelo novo (fase 3): registro de uma entrega/oferta de UM pedido a UM profissional.
+/// O consentimento do cliente é singular, então no máximo um registro "ativo"
+/// (OFERECIDO | AGUARDANDO_PAGAMENTO | ENTREGUE) por lead — garantido por índice parcial
+/// único criado na migração (um pedido nunca vai a dois profissionais ao mesmo tempo).
+/// O contador de grátis do profissional é DERIVADO: count(tipo=GRATIS, estado=ENTREGUE).
+model LeadDelivery {
+  id             String       @id @default(cuid())
+  leadId         String
+  lead           Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
+  professionalId String
+  professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Cascade)
+  tipo           String // GRATIS | PAGO | ASSINATURA
+  estado         String // OFERECIDO | AGUARDANDO_PAGAMENTO | ENTREGUE | RECUSADO | EXPIRADO | CANCELADO
+  // Cobrança avulsa Pix (só tipo PAGO). Registro durável ANTES do POST ao Asaas:
+  // CRIANDO | AGUARDANDO_CPF | EMITIDA | REVIEW. Nunca repetir POST financeiro às cegas.
+  cobrancaEstado String?
+  customerId     String?
+  paymentId      String?      @unique
+  valorCentavos  Int?
+  // Quando a oferta (sem telefone) foi efetivamente enviada / a cobrança emitida: base do prazo de 24 h.
+  ofertaEnviadaEm DateTime?
+  entregueEm     DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@unique([leadId, professionalId])
+  @@index([professionalId, tipo, estado])
+  @@index([estado, updatedAt])
 }
 
 /// Profissional — base de oferta (fase 2). Nasce vazia, preenche pelos loops 5.1/5.2/5.3.
@@ -127,6 +158,7 @@ model Professional {
   diasAtendimento             String[]  @default([]) // ["seg","ter","qua","qui","sex","sab","dom"]
   disponibilidadeAtualizadaEm DateTime?
   fotos                       ProfilePhoto[]
+  entregas                    LeadDelivery[]
 }
 
 /// Foto de obra do portfólio do perfil (fase 2). Bytes JÁ PROCESSADOS (WebP, sem EXIF/GPS).

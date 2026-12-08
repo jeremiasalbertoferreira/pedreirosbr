@@ -54,13 +54,17 @@ export function assinaturaValorCentavos(env: Env = process.env): number {
 }
 
 /**
- * O modelo comercial por cliente/assinatura (cobrança por contato, contador de grátis e assinatura
- * nova) entra na fase 3. Nesta fase está DESLIGADO (`MODELO_POR_CLIENTE_ATIVO`, padrão `false`): o
- * perfil grátis e a preferência de receber contatos já valem, mas a cobrança é apresentada como
- * "em implantação". A fase 3 só precisa virar esta chave; os textos consultam este helper.
+ * O modelo por cliente/assinatura está ATIVO quando a cobrança está ligada (`ASAAS_BILLING_ENABLED=true`):
+ * aí os textos deixam de dizer "em implantação" e passam a descrever a cobrança real (depois dos grátis,
+ * R$ por cliente ou assinatura). Sem a cobrança ligada, os contatos seguem grátis "por enquanto" e o texto
+ * é honesto quanto a isso. `MODELO_POR_CLIENTE_ATIVO` continua aceito como override explícito
+ * ("true"/"false") para cenários de homologação; na ausência dele, vale o estado real da cobrança.
  */
 export function modeloPorClienteAtivo(env: Env = process.env): boolean {
-  return (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase() === "true";
+  const override = (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase();
+  if (override === "true") return true;
+  if (override === "false") return false;
+  return (env.ASAAS_BILLING_ENABLED ?? "").trim().toLowerCase() === "true";
 }
 
 /**

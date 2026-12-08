@@ -197,6 +197,46 @@ Amostras:
 
 Env var opcional: `WHATSAPP_TEMPLATE_LEAD` (default `novo_lead`).
 
+> No modelo novo (fase 3), dentro da janela de 24 h do profissional a entrega do
+> telefone é feita em **texto livre** (com a nota de quantos clientes grátis restam ou
+> "você é assinante"); `novo_lead` é usado só fora da janela. O template não muda.
+
+### Template 3b: `pedido_disponivel` (oferta paga — SEM telefone do cliente)
+
+Modelo novo (fase 3). Disparado quando o profissional **já usou seus clientes grátis** e
+**não tem assinatura ativa**: ele recebe a OFERTA de um pedido (serviço, cidade e preço),
+**sem o telefone**, e decide se paga por aquele cliente. Usado só **fora da janela de 24 h**
+do profissional (dentro da janela a oferta vai em texto livre). Enquanto este modelo **não**
+estiver aprovado/configurado em `WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL`, a oferta fora da janela
+**não é enviada**: fica pendente e o operador é avisado uma vez por dia (ver
+`src/lib/outbox.ts`). O modelo nunca contém telefone de cliente.
+
+- **Nome:** `pedido_disponivel`
+- **Categoria:** Utilidade (Utility)
+- **Idioma:** Português (BR)
+- **Cabeçalho:** nenhum
+- **Corpo:**
+
+```
+Novo pedido em {{1}}: {{2}}.
+
+Para receber o telefone deste cliente, responda QUERO ESTE — {{3}} por este cliente
+(Pix; você só paga depois de aceitar). Ou responda ASSINAR para receber todos os
+clientes sem pagar por contato. Para dispensar, responda NAO QUERO.
+```
+
+- **Rodapé:** `PedreirosBR • você só paga se aceitar`
+- **Botões:** nenhum
+
+Variáveis (NUNCA telefone do cliente):
+
+- `{{1}}` → cidade, ex.: `Osasco/SP`
+- `{{2}}` → serviço, ex.: `Reboco de parede`
+- `{{3}}` → preço por cliente, ex.: `R$ 20`
+
+Env var: `WHATSAPP_TEMPLATE_PEDIDO_DISPONIVEL` (sem default). Sem ela, a oferta só sai
+em texto livre (janela aberta); fora da janela fica pendente até o modelo ser configurado.
+
 ### Template 4: `aviso_operador` (aviso interno ao operador)
 
 Disparado quando um pedido é confirmado e autorizado, para o número em

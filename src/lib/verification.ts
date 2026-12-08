@@ -2,9 +2,10 @@ import { randomBytes, createHash } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { CONSENT_VERSION, canonicoWhatsApp, normalizarWhatsApp } from "./public-request";
-import { descricaoPropostaPedreiro } from "./proposta";
+import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "./proposta";
 import { getOficioAtivo } from "../oficios";
 import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, recontarLeadsTerritorio } from "./pedidos";
+import { distribuirLeadModeloNovo } from "./modelo-novo";
 
 /**
  * A autorização de repasse viaja na própria mensagem que a pessoa envia.
@@ -31,6 +32,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
   const tokenHash = match ? createHash("sha256").update(match[1]).digest("hex") : null;
   // A Meta pode entregar o remetente sem o nono dígito; o cadastro guarda a forma canônica.
   const whatsapp = canonicoWhatsApp(sender.slice(2));
+  let distribuirDepois: string | null = null;
   await prisma.$transaction(async tx => {
     const request = tokenHash ? await tx.verificationRequest.findUnique({ where: { tokenHash } }) : null;
     // A repeated, already completed confirmation must not produce another reply.
@@ -105,6 +107,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         await tx.territory.upsert({ where: { slug: lead.territorySlug }, create: {
           slug: lead.territorySlug, nome: data.city, uf: data.uf, tipo: "cidade", leads: pessoas, assinaturaAtiva: aberta,
         }, update: { leads: pessoas, ...(aberta ? { assinaturaAtiva: true } : {}) } });
+        // Modelo novo: distribui logo após o commit (fora da transação), para a oferta/entrega
+        // existir e o aviso ao operador já refletir se foi a um profissional ou ficou sem.
+        if (!ofertaVagaCidadeHabilitada()) distribuirDepois = lead.id;
         // Aviso ao operador: nenhum pedido autorizado fica sem que alguém saiba dele.
         const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
         if (operador) {
@@ -117,5 +122,8 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
     }
     await tx.outboundMessage.create({ data: { key: `verification:${tokenHash}`, recipient: sender, kind: "TEXT", payload: { text: response.slice(0, 3900) } } });
   });
+  // Distribui o pedido recém-autorizado (modelo novo). Idempotente: os índices de LeadDelivery
+  // impedem entrega dupla; o worker reprocessa caso esta chamada falhe.
+  if (distribuirDepois) await distribuirLeadModeloNovo(distribuirDepois).catch(() => {});
   return true;
 }

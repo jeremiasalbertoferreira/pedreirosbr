@@ -5,8 +5,9 @@ import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada,
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
-import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos } from "../../../../lib/comandos-whatsapp";
+import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoMeusPedidos } from "../../../../lib/comandos-whatsapp";
 import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "../../../../lib/proposta";
+import { aceitarOfertaPaga, recusarOfertaPaga, assinarModeloNovo, resumoMeusPedidos, tratarCpfModeloNovo } from "../../../../lib/modelo-novo";
 import { registrarEntrada } from "../../../../lib/contato-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
@@ -272,10 +273,33 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   }
   const recusa = RECUSA.test(normalizado);
 
-  // Modelo novo (padrão): sem a oferta de vaga por cidade não há fluxo de assinatura de território.
-  // QUERO liga o recebimento de contatos e explica a proposta; SAIR/NÃO interrompe o recebimento;
-  // dúvida recebe orientação. Nenhum caminho aqui cobra nem fala em "vaga" ou "exclusivo".
-  if (!ofertaVagaCidadeHabilitada()) { await responderModeloNovo(de, profissional, cidadeLabel, primeiroNome, normalizado, recusa); return; }
+  // Modelo novo (padrão): sem a oferta de vaga por cidade. Comandos da fase 3 (QUERO ESTE / NAO QUERO /
+  // ASSINAR / MEUS PEDIDOS) e, para oferta/assinatura aguardando documento, o CPF numérico. Depois,
+  // QUERO liga o recebimento; SAIR/NÃO interrompe; dúvida recebe orientação. Nenhum caminho cobra sem
+  // QUERO ESTE/ASSINAR explícito, nem fala em "vaga" ou "exclusivo".
+  if (!ofertaVagaCidadeHabilitada()) {
+    if (ehComandoMeusPedidos(texto)) { await enviarMensagemTexto(de, await resumoMeusPedidos(profissional)); return; }
+    if (ehComandoQueroEste(texto)) {
+      const resposta = await aceitarOfertaPaga(profissional);
+      if (resposta) await enviarMensagemTexto(de, resposta);
+      else await orientarUmaVezPorHora(de, "quero-este-sem-oferta", `${primeiroNome}, não há um pedido aguardando sua resposta agora. Responda MEUS PEDIDOS para ver sua situação. Nada foi cobrado.`);
+      return;
+    }
+    if (ehComandoNaoQuero(texto)) {
+      const resposta = await recusarOfertaPaga(profissional);
+      if (resposta) await enviarMensagemTexto(de, resposta);
+      else await orientarUmaVezPorHora(de, "nao-quero-sem-oferta", `${primeiroNome}, não há um pedido aguardando agora. Para parar de receber contatos, envie PARAR PEDIDOS.`);
+      return;
+    }
+    if (ehComandoAssinar(texto)) { await enviarMensagemTexto(de, await assinarModeloNovo(profissional)); return; }
+    const soNumeros = texto.replace(/\D/g, "");
+    if ((soNumeros.length === 11 || soNumeros.length === 14) && texto.replace(/[\d\s.\-/]/g, "") === "") {
+      const resposta = await tratarCpfModeloNovo(profissional, soNumeros);
+      if (resposta) { await enviarMensagemTexto(de, resposta); return; }
+    }
+    await responderModeloNovo(de, profissional, cidadeLabel, primeiroNome, normalizado, recusa);
+    return;
+  }
 
   // --- Daqui para baixo, só com OFERTA_VAGA_CIDADE_ENABLED=true (oferta antiga de vaga por cidade, honrada). ---
   // Quem está só na fila também pode sair dela a qualquer momento.
