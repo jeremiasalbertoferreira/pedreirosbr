@@ -26,6 +26,19 @@ export const TEXTO_CONSENTIMENTO_CLIENTE =
   "receber seu contato. Se ele não aceitar, podemos oferecer a outro profissional; só quem aceitar recebe " +
   "seu telefone. O pedido vale por 7 dias.";
 /**
+ * Versão NOMINAL do consentimento do cliente (v2, fase 8): quando o pedido é feito pelo botão
+ * "Pedir orçamento a [Nome]" no perfil público. Mesma versão de consentimento (CONSENT_VERSION_CLIENTE);
+ * só o texto nomeia o profissional e deixa claro que, se ele não aceitar, outro só recebe com o SIM do cliente.
+ */
+export function textoConsentimentoNominal(nome: string): string {
+  const primeiro = (nome || "").trim().split(/\s+/)[0] || "o profissional";
+  return (
+    `Seu contato vai para ${primeiro}. O profissional pode pagar uma taxa ao PedreirosBR para receber seu ` +
+    `contato. Se ${primeiro} não aceitar, só oferecemos a outro profissional se você autorizar; e só quem ` +
+    `aceitar recebe seu telefone. O pedido vale por 7 dias.`
+  );
+}
+/**
  * Versão do consentimento do cadastro de profissional. Subiu com o modelo novo (perfil grátis,
  * primeiros N clientes grátis, depois por cliente ou assinatura, sempre com aceite antes de cobrar;
  * sem exclusividade). O aceite dos termos é obrigatório; o opt-in de receber contatos é opcional.

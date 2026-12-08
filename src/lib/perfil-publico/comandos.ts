@@ -8,10 +8,14 @@ import { gerarSlugPerfil } from "./slug";
 import { STATUS_SEM_PERFIL, urlPerfil } from "./dados";
 import { interpretarData, interpretarDias, nomesDias, formatarDataDisponivel } from "./disponibilidade";
 import { criarLinkEdicao } from "./sessao";
-import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDoPerfil, removerFoto, MAX_FOTOS_PUBLICADAS, type MotivoRecusaExtra } from "./fotos";
-import { baixarMidiaWhatsApp } from "../whatsapp";
-import type { MidiaImagem } from "../whatsapp-payload";
+import { criarLinkPrevia } from "./previa";
+import { registrarFoto, aceitarLicencaFoto, contarFotosPublicadas, listarFotosDoPerfil, removerFoto, apagarPerfilCompleto, MAX_FOTOS_PUBLICADAS, type MotivoRecusaExtra } from "./fotos";
+import { baixarMidiaWhatsApp, baixarAudioWhatsApp } from "../whatsapp";
+import type { MidiaImagem, MidiaAudio } from "../whatsapp-payload";
 import { registrarEventoNegocio } from "../metricas/eventos";
+import { interpretarEspecialidades, nomesEspecialidades, ESPECIALIDADES } from "../../oficios/especialidades";
+import { transcreverEResumirAudio, iaConfigurada } from "./onboarding";
+import { SITE_URL } from "../../oficios";
 
 export const BIO_MAX = 600;
 export const BIO_MIN = 20;
@@ -20,12 +24,16 @@ export type ComandoPerfil =
   | { tipo: "ajuda" }
   | { tipo: "publicar" }
   | { tipo: "despublicar" }
+  | { tipo: "apagar" }
+  | { tipo: "previa" }
   | { tipo: "mostrar_whatsapp" }
   | { tipo: "ocultar_whatsapp" }
   | { tipo: "bio"; texto: string }
   | { tipo: "apagar_bio" }
   | { tipo: "servicos"; texto: string }
   | { tipo: "limpar_servicos" }
+  | { tipo: "oficios"; texto: string }
+  | { tipo: "limpar_oficios" }
   | { tipo: "disponivel"; texto: string }
   | { tipo: "dias"; texto: string }
   | { tipo: "editar" }
@@ -51,12 +59,15 @@ function depoisDoPrefixo(texto: string, prefixo: RegExp): string | null {
 export function lerComandoPerfil(texto: string): ComandoPerfil | null {
   const n = normalizarComando(texto);
   if (["perfil", "meu perfil", "perfil publico", "meu perfil publico"].includes(n)) return { tipo: "ajuda" };
-  if (["publicar perfil", "publicar meu perfil", "ativar perfil", "ativar meu perfil"].includes(n)) return { tipo: "publicar" };
+  if (["publicar", "publicar perfil", "publicar meu perfil", "ativar perfil", "ativar meu perfil"].includes(n)) return { tipo: "publicar" };
+  if (["apagar perfil", "apagar meu perfil", "excluir perfil", "excluir meu perfil", "deletar perfil"].includes(n)) return { tipo: "apagar" };
+  if (["previa", "previa do perfil", "ver previa", "previa perfil", "preview", "ver como fica"].includes(n)) return { tipo: "previa" };
   if (["despublicar perfil", "despublicar meu perfil", "ocultar perfil", "ocultar meu perfil", "desativar perfil"].includes(n)) return { tipo: "despublicar" };
   if (["mostrar whatsapp no perfil", "mostrar meu whatsapp no perfil", "mostrar whatsapp perfil"].includes(n)) return { tipo: "mostrar_whatsapp" };
   if (["ocultar whatsapp do perfil", "ocultar meu whatsapp do perfil", "ocultar whatsapp perfil"].includes(n)) return { tipo: "ocultar_whatsapp" };
   if (["apagar bio", "apagar minha bio", "remover bio"].includes(n)) return { tipo: "apagar_bio" };
   if (["limpar servicos", "apagar servicos", "remover servicos"].includes(n)) return { tipo: "limpar_servicos" };
+  if (["limpar oficios", "apagar oficios", "remover oficios", "limpar especialidades", "apagar especialidades"].includes(n)) return { tipo: "limpar_oficios" };
   if (["editar perfil", "editar meu perfil", "quero editar perfil", "editar"].includes(n)) return { tipo: "editar" };
   if (["foto", "enviar foto", "adicionar foto", "mandar foto", "enviar fotos"].includes(n)) return { tipo: "foto_ajuda" };
   if (["fotos", "minhas fotos", "ver fotos", "status das fotos"].includes(n)) return { tipo: "fotos_status" };
@@ -70,6 +81,8 @@ export function lerComandoPerfil(texto: string): ComandoPerfil | null {
   if (bio !== null) return { tipo: "bio", texto: bio };
   const servicos = depoisDoPrefixo(texto, /^(?:servicos|servico)\s*[:\-]\s*/i);
   if (servicos !== null) return { tipo: "servicos", texto: servicos };
+  const oficios = depoisDoPrefixo(texto, /^(?:oficios|oficio|especialidades|especialidade)\s*[:\-]\s*/i);
+  if (oficios !== null) return { tipo: "oficios", texto: oficios };
   // Comandos com argumento após a palavra: DISPONIVEL <dd/mm|HOJE>, DIAS <lista>, REMOVER FOTO <codigo>.
   const semAcento = texto.normalize("NFD").replace(/\p{M}/gu, "").trim();
   const remFoto = /^remover\s+foto\b[\s:.\-]*([a-z0-9]{4,16})\s*$/i.exec(semAcento);
@@ -105,32 +118,57 @@ export function limparBio(texto: string): { bio: string; truncada: boolean; cont
   return { bio: bio.slice(0, BIO_MAX).trim(), truncada: true, contatoRemovido };
 }
 
-function ajuda(p: { slug: string | null; publicado: boolean; whatsappPublico: boolean; bio: string | null; servicos: string[] }): string {
+function ajuda(p: { slug: string | null; publicado: boolean; whatsappPublico: boolean; bio: string | null; servicos: string[]; oficios?: string[] }): string {
   const link = p.slug ? urlPerfil(p.slug) : null;
   const estado = p.publicado && link
     ? `Seu perfil está PUBLICADO: ${link}`
     : link
-      ? `Seu perfil está DESPUBLICADO (ninguém consegue abrir ${link}).`
+      ? `Seu perfil está em RASCUNHO (ninguém o vê ainda).`
       : "Você ainda não tem perfil público.";
-  const servicos = nomesServicosPerfil(p.servicos);
+  const servicos = nomesServicosPerfil(p.servicos ?? []);
+  const oficios = nomesEspecialidades(p.oficios ?? []);
   return [
     "🧱 Seu perfil público no PedreirosBR",
     estado,
     `Apresentação: ${p.bio ? "preenchida" : "vazia"}`,
     `Serviços: ${servicos.length ? servicos.join("; ") : "nenhum"}`,
+    `Ofícios: ${oficios.length ? oficios.join("; ") : "nenhum"}`,
     `Botão de WhatsApp no perfil: ${p.whatsappPublico ? "visível" : "oculto"}`,
     "",
-    "Para mudar, envie:",
-    p.publicado ? "• DESPUBLICAR PERFIL" : "• PUBLICAR PERFIL",
-    "• BIO: seguido da sua apresentação (20 a 600 caracteres, sem telefone, e-mail ou links)",
+    "Monte seu rascunho e veja como fica antes de publicar. Envie:",
+    "• BIO: seguido da sua apresentação (20 a 600 caracteres, sem telefone, e-mail ou links) — ou mande um ÁUDIO contando o que faz",
     "• SERVICOS: seguido dos serviços, separados por vírgula",
+    "• OFICIOS: seus ofícios/especialidades, separados por vírgula",
     "• FOTO + imagem: mande uma foto de obra sua (passa por conferência antes de aparecer)",
     "• DISPONIVEL 15/03 (ou DISPONIVEL HOJE) e DIAS seg,ter,qua para mostrar sua disponibilidade",
-    "• EDITAR PERFIL: link para editar tudo pelo site (bio, serviços, disponibilidade e fotos)",
+    "• PREVIA: link privado para ver como o perfil vai ficar",
+    p.publicado ? "• DESPUBLICAR PERFIL (esconde) · APAGAR PERFIL (apaga textos e fotos)" : "• PUBLICAR PERFIL (coloca no ar)",
+    "• EDITAR PERFIL: link para editar tudo pelo site",
     p.whatsappPublico ? "• OCULTAR WHATSAPP DO PERFIL" : "• MOSTRAR WHATSAPP NO PERFIL",
     "",
-    "Publicar é escolha sua: só aparece o que você mandar aqui, e você pode despublicar quando quiser.",
+    `Veja um exemplo de como fica: ${SITE_URL}/pedreiro/exemplo`,
+    "Publicar é escolha sua: nada vai ao ar sem o seu PUBLICAR, e só aparece o que você mandar aqui.",
   ].join("\n");
+}
+
+/**
+ * Garante que o profissional tem um endereço (slug) sorteado, criando um se faltar. Usado por PUBLICAR e
+ * por PREVIA — assim a prévia já mostra o endereço definitivo e publicar depois não troca o link.
+ * Devolve o slug, ou null se não conseguiu criar (colisões seguidas do código aleatório).
+ */
+async function garantirSlug(id: string, nome: string, slugAtual: string | null): Promise<string | null> {
+  let slug = slugAtual;
+  for (let tentativa = 0; !slug && tentativa < 5; tentativa++) {
+    const candidato = gerarSlugPerfil(nome);
+    try {
+      const r = await prisma.professional.updateMany({ where: { id, slug: null }, data: { slug: candidato } });
+      if (r.count) slug = candidato;
+      else slug = (await prisma.professional.findUnique({ where: { id }, select: { slug: true } }))?.slug ?? null;
+    } catch (e) {
+      if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== "P2002") throw e;
+    }
+  }
+  return slug;
 }
 
 /**
@@ -188,18 +226,7 @@ export async function tratarComandoPerfil(
     }
     switch (comando.tipo) {
       case "publicar": {
-        let slug = p.slug;
-        for (let tentativa = 0; !slug && tentativa < 5; tentativa++) {
-          const candidato = gerarSlugPerfil(p.nome);
-          try {
-            const r = await prisma.professional.updateMany({ where: { id: p.id, slug: null }, data: { slug: candidato } });
-            if (r.count) slug = candidato;
-            else slug = (await prisma.professional.findUnique({ where: { id: p.id }, select: { slug: true } }))?.slug ?? null;
-          } catch (e) {
-            // Colisão do código aleatório (unique): tenta outro.
-            if (!(e instanceof Prisma.PrismaClientKnownRequestError) || e.code !== "P2002") throw e;
-          }
-        }
+        const slug = await garantirSlug(p.id, p.nome, p.slug);
         if (!slug) return "Não conseguimos criar o endereço do seu perfil agora. Tente de novo em alguns minutos.";
         const publicou = await prisma.professional.updateMany({
           where: { id: p.id, perfilPublicoOptIn: false },
@@ -224,6 +251,26 @@ export async function tratarComandoPerfil(
       case "despublicar": {
         await prisma.professional.update({ where: { id: p.id }, data: { perfilPublicoOptIn: false, perfilPublicoOptInEm: null } });
         return "Pronto: seu perfil público saiu do ar e não aparece mais no site nem no Google. Suas informações continuam guardadas; para publicar de novo no mesmo endereço, envie PUBLICAR PERFIL.";
+      }
+      case "apagar": {
+        // APAGAR PERFIL: despublica E apaga textos/fotos na hora, numa única transação (não só esconde).
+        // O endereço (slug) fica guardado, mas sem conteúdo. Pedidos/cobrança não são tocados.
+        const fotosApagadas = await apagarPerfilCompleto(p.id, p.whatsapp, "pedreiro");
+        return `Pronto: seu perfil saiu do ar e apagamos agora a apresentação, os serviços${fotosApagadas ? ` e ${fotosApagadas} ${fotosApagadas === 1 ? "foto" : "fotos"}` : ""}. Nada mais aparece no site nem no Google. Se quiser recomeçar, é só mandar sua apresentação com BIO: e publicar de novo.`;
+      }
+      case "previa": {
+        await garantirSlug(p.id, p.nome, p.slug); // reserva o endereço, sem publicar
+        const link = await criarLinkPrevia(p.id, p.whatsapp);
+        const estado = p.perfilPublicoOptIn ? "Seu perfil já está publicado; esta prévia mostra como ele aparece." : "Seu perfil ainda NÃO está público — esta é uma prévia só sua.";
+        return [
+          "Veja como seu perfil vai ficar (link privado, só seu, não aparece no Google):",
+          "",
+          link,
+          "",
+          estado,
+          "Gostou? Envie PUBLICAR PERFIL para colocar no ar. Quer mudar algo antes? Use BIO:, SERVICOS:, OFICIOS: ou mande uma FOTO.",
+          "O link vale por 3 dias.",
+        ].join("\n");
       }
       case "mostrar_whatsapp": {
         await prisma.professional.update({ where: { id: p.id }, data: { perfilWhatsappPublico: true } });
@@ -261,6 +308,19 @@ export async function tratarComandoPerfil(
       case "limpar_servicos": {
         await prisma.professional.update({ where: { id: p.id }, data: { perfilServicos: [] } });
         return "Pronto: tiramos a lista de serviços do seu perfil.";
+      }
+      case "oficios": {
+        const { ids, desconhecidos } = interpretarEspecialidades(comando.texto);
+        if (!ids.length) {
+          return `Não reconheci esses ofícios. Envie OFICIOS: com itens desta lista, separados por vírgula:\n${ESPECIALIDADES.map((e) => e.nome).join("; ")}`;
+        }
+        await prisma.professional.update({ where: { id: p.id }, data: { perfilOficios: ids } });
+        const aviso = desconhecidos.length ? `\n\nNão reconheci: ${desconhecidos.join(", ")}.` : "";
+        return `Ofícios salvos: ${nomesEspecialidades(ids).join("; ")}.${aviso}\n\nIsso aparece no seu perfil. Por enquanto é só informação; não muda quem recebe seus pedidos.`;
+      }
+      case "limpar_oficios": {
+        await prisma.professional.update({ where: { id: p.id }, data: { perfilOficios: [] } });
+        return "Pronto: tiramos a lista de ofícios do seu perfil.";
       }
       case "disponivel": {
         const data = interpretarData(comando.texto);
@@ -329,7 +389,7 @@ export async function tratarComandoPerfil(
       }
       case "ajuda":
       default:
-        return ajuda({ slug: p.slug, publicado: p.perfilPublicoOptIn, whatsappPublico: p.perfilWhatsappPublico, bio: p.perfilBio, servicos: p.perfilServicos });
+        return ajuda({ slug: p.slug, publicado: p.perfilPublicoOptIn, whatsappPublico: p.perfilWhatsappPublico, bio: p.perfilBio, servicos: p.perfilServicos, oficios: p.perfilOficios });
     }
   })();
 
@@ -399,9 +459,8 @@ export async function tratarFotoRecebida(
     if (STATUS_SEM_PERFIL.includes(p.status)) {
       return "Seu cadastro não está ativo, então o perfil público fica indisponível. Para voltar, cadastre-se de novo em pedreirosbr.com.br/para-pedreiros.";
     }
-    if (!p.perfilPublicoOptIn) {
-      return "Antes de adicionar fotos, publique seu perfil: envie PUBLICAR PERFIL. Depois é só mandar a imagem aqui.";
-    }
+    // Fotos entram no RASCUNHO, antes de publicar (fase 8). Só aparecem no perfil público depois de
+    // aprovadas E com o perfil publicado; enquanto isso ficam guardadas no rascunho.
     if ((await contarFotosPublicadas(p.id)) >= MAX_FOTOS_PUBLICADAS) {
       return mensagemRecusaFoto("limite");
     }
@@ -438,6 +497,78 @@ export async function tratarFotoRecebida(
     await responder(de, resposta);
   } catch {
     console.error("[perfil-publico] resposta de foto não enviada");
+  }
+  return true;
+}
+
+const BIO_AUDIO_MIN = 8; // resumo de áudio pode ser mais curto que a BIO digitada, mas não vazio
+
+/**
+ * Onboarding por VOZ (fase 8): o profissional manda um áudio contando o que faz. Com IA configurada
+ * (IA_API_KEY + IA_API_URL), transcreve e redige um resumo honesto para a BIO (rascunho, não público).
+ * SEM IA (padrão), responde pedindo para mandar por texto e NÃO baixa nem chama nada. Idempotente não é
+ * exigido aqui (o áudio não gera cobrança); só mexe no rascunho da BIO.
+ *
+ * Devolve true se tratou o áudio (o webhook não segue adiante). Áudio de quem não é profissional
+ * confirmado/ativo é respondido com orientação curta e encerra aqui (true), para não cair noutro fluxo.
+ * `transcrever` é injetável só para teste (os testes NUNCA chamam a IA de verdade).
+ */
+export async function tratarAudioRecebido(
+  de: string,
+  media: MidiaAudio,
+  responder: (para: string, texto: string) => Promise<void>,
+  deps: { transcrever?: typeof transcreverEResumirAudio } = {},
+): Promise<boolean> {
+  if (!perfilPublicoHabilitado()) return false;
+  const nacional = de.slice(2);
+  const zap = canonicoWhatsApp(nacional);
+  const profissionais = await prisma.professional.findMany({
+    where: { whatsapp: { in: [...new Set([zap, nacional, de])] } }, take: 2,
+  });
+  if (profissionais.length !== 1) return false; // remetente desconhecido/ambíguo: áudio ignorado
+  const p = profissionais[0];
+
+  const resposta = await (async (): Promise<string> => {
+    if (!p.verifiedAt) {
+      return "Para montar seu perfil, confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros.";
+    }
+    if (STATUS_SEM_PERFIL.includes(p.status)) {
+      return "Seu cadastro não está ativo, então o perfil público fica indisponível. Para voltar, cadastre-se de novo em pedreirosbr.com.br/para-pedreiros.";
+    }
+    // Sem IA configurada: nada de rede. Pede o texto.
+    if (!iaConfigurada()) {
+      return "Recebi seu áudio, mas por aqui ainda não transcrevo voz. Me conte por texto: envie BIO: seguido do que você faz, as regiões que atende e há quanto tempo trabalha. Ex.: BIO: Sou pedreiro há 12 anos, faço alvenaria e reboco na zona leste.";
+    }
+    const audio = await baixarAudioWhatsApp(media.id);
+    if (!audio.ok) {
+      return "Não consegui abrir esse áudio. Pode mandar de novo, ou me contar por texto com BIO: seguido do que você faz.";
+    }
+    const transcrever = deps.transcrever ?? transcreverEResumirAudio;
+    const r = await transcrever(audio.bytes, audio.contentType);
+    if (!r.ok) {
+      return r.motivo === "sem_ia"
+        ? "Recebi seu áudio, mas por aqui ainda não transcrevo voz. Me conte por texto: envie BIO: seguido do que você faz."
+        : "Não consegui entender o áudio. Pode tentar de novo falando um pouco mais devagar, ou me mandar por texto com BIO: seguido do que você faz.";
+    }
+    const { bio, truncada } = limparBio(r.bio);
+    if (bio.length < BIO_AUDIO_MIN) {
+      return "Ouvi seu áudio, mas não consegui montar uma apresentação a partir dele. Me conte por texto: envie BIO: seguido do que você faz, onde atende e há quanto tempo trabalha.";
+    }
+    await prisma.professional.update({ where: { id: p.id }, data: { perfilBio: bio } });
+    return [
+      "A partir do seu áudio, montei esta apresentação (rascunho, ainda NÃO está público):",
+      "",
+      bio + (truncada ? " …" : ""),
+      "",
+      "Ficou bom? Se quiser ajustar, é só mandar outro áudio ou BIO: com o texto certo.",
+      "Para ver como o perfil fica, envie PREVIA. Para colocar no ar, envie PUBLICAR PERFIL.",
+    ].join("\n");
+  })();
+
+  try {
+    await responder(de, resposta);
+  } catch {
+    console.error("[perfil-publico] resposta de áudio não enviada");
   }
   return true;
 }

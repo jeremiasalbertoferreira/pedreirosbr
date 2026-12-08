@@ -1348,7 +1348,7 @@ test('medição de tráfego: desligada = 204 e nada gravado; ligada grava só ca
 test('perfil público: migration aditiva, flag desligada não muda o webhook, ligada publica só com PUBLICAR PERFIL', async () => {
   const { buscarPerfilPublico } = require('../src/lib/perfil-publico/dados.ts');
   const colunas = await prisma.$queryRaw`SELECT column_name, column_default, is_nullable FROM information_schema.columns WHERE table_name = 'Professional' AND column_name LIKE 'perfil%' ORDER BY column_name`;
-  assert.deepEqual(colunas.map(c => c.column_name), ['perfilBio', 'perfilPublicoOptIn', 'perfilPublicoOptInEm', 'perfilServicos', 'perfilWhatsappPublico']);
+  assert.deepEqual(colunas.map(c => c.column_name), ['perfilBio', 'perfilOficios', 'perfilPublicoOptIn', 'perfilPublicoOptInEm', 'perfilServicos', 'perfilWhatsappPublico']);
   assert.match(colunas.find(c => c.column_name === 'perfilPublicoOptIn').column_default, /false/);
   assert.match(colunas.find(c => c.column_name === 'perfilWhatsappPublico').column_default, /false/);
 

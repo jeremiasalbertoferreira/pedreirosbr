@@ -19,9 +19,10 @@ import { mensagensDoNumero, entradasDoNumero, type MensagemMeta, type EntradaMet
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
 import { canonicoWhatsApp, CONSENT_VERSION_PROFISSIONAL } from "../../../../lib/public-request";
-import { tratarComandoPerfil, tratarFotoRecebida } from "../../../../lib/perfil-publico/comandos";
+import { tratarComandoPerfil, tratarFotoRecebida, tratarAudioRecebido } from "../../../../lib/perfil-publico/comandos";
 import { tratarComandoModeracaoFoto } from "../../../../lib/perfil-publico/moderacao";
-import type { MidiaImagem } from "../../../../lib/whatsapp-payload";
+import { responderFallbackNominal } from "../../../../lib/modelo-novo";
+import type { MidiaImagem, MidiaAudio } from "../../../../lib/whatsapp-payload";
 import { createHash } from "node:crypto";
 
 export const runtime = "nodejs";
@@ -99,7 +100,7 @@ export async function POST(req: NextRequest) {
     // A janela de 24h já foi registrada acima (entradas, com o timestamp da Meta). Aqui só processamos
     // as respostas: comandos em texto e, na fase 2, imagem de foto (media id) tratada por processarResposta.
     for (const m of mensagens) {
-      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined, m.id, m.timestamp));
+      await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined, m.id, m.timestamp, m.type === "audio" ? m.audio : undefined));
     }
     await processarOutbox();
   } catch {
@@ -233,12 +234,14 @@ async function responderModeloNovo(
     `${primeiroNome}, ${descricaoPropostaPedreiro()} Comandos: RECEBER PEDIDOS (ativar) · PARAR PEDIDOS (pausar) · QUERO ESTE (aceitar um pedido pago) · NAO QUERO (dispensar) · ASSINAR (assinatura mensal) · CANCELAR ASSINATURA (encerrar) · MEUS PEDIDOS (sua situação). Como funciona: pedreirosbr.com.br/para-pedreiros`);
 }
 
-async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string, msgTimestamp?: number) {
+async function processarResposta(de: string, texto: string, media?: MidiaImagem, mensagemId?: string, msgTimestamp?: number, audio?: MidiaAudio) {
   // Imagem SEMPRE encerra aqui: a legenda nunca é interpretada como comando de texto (só a palavra FOTO,
   // tratada dentro de tratarFotoRecebida, vale como aceite de licença). Assim uma legenda "CANCELAR
   // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
   // profissional confirmado simplesmente não gera ação (tratarFotoRecebida devolve false).
   if (media) { await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId); return; }
+  // Áudio (onboarding por voz, fase 8): transcrito só com IA configurada; sem IA, pede texto. Encerra aqui.
+  if (audio) { await tratarAudioRecebido(de, audio, enviarMensagemTexto); return; }
   // PAINEL (fase 7): só o operador dono (OWNER_ALERT_WHATSAPP) recebe o link de acesso ao painel. Ele
   // acabou de escrever, então a janela de 24 h está aberta e o link vai em texto livre. Outro número que
   // manda PAINEL NÃO recebe link (cai no fluxo normal abaixo).
@@ -257,6 +260,11 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
   // A Meta pode identificar o mesmo celular sem o nono dígito; o cadastro guarda a forma canônica.
   const zap = canonicoWhatsApp(nacional);
+
+  // Pedido NOMINAL (fase 8): resposta do CLIENTE à pergunta de fallback (SIM/NÃO). Vem ANTES de tudo que é
+  // específico do profissional, para que um número que também é profissional cadastrado consiga responder
+  // como cliente. Só age sobre um pedido nominal perguntado a ESTE número cuja pergunta já saiu (B4/B5).
+  if (await responderFallbackNominal(de, zap, normalizado, enviarMensagemTexto)) return;
 
   const profissionais = await prisma.professional.findMany({
     where: { whatsapp: { in: [...new Set([zap, nacional, de])] } }, take: 2,

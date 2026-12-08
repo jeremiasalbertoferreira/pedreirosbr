@@ -181,11 +181,19 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
       {/* Publicação */}
       <section className={CARTAO}>
         <h2 className="font-display text-xl font-black text-ink">Publicação</h2>
-        <form action="/pedreiro/editar/acao" method="post" className="mt-3">
-          <input type="hidden" name="csrf" value={csrf} />
-          <input type="hidden" name="acao" value={dados.publicado ? "despublicar" : "publicar"} />
-          <button type="submit" className={BOTAO}>{dados.publicado ? "Despublicar (tirar do ar)" : "Publicar perfil"}</button>
-        </form>
+        {dados.publicado ? (
+          <form action="/pedreiro/editar/acao" method="post" className="mt-3">
+            <input type="hidden" name="csrf" value={csrf} />
+            <input type="hidden" name="acao" value="despublicar" />
+            <button type="submit" className={BOTAO}>Despublicar (tirar do ar)</button>
+            <p className="mt-3 text-xs text-ink-soft">Para publicar de novo, envie PUBLICAR PERFIL pelo seu WhatsApp.</p>
+          </form>
+        ) : (
+          <p className="mt-3 text-sm text-ink-soft">
+            Seu perfil está em rascunho. Para colocá-lo no ar, envie <strong>PUBLICAR PERFIL</strong> pelo seu
+            WhatsApp — a publicação é confirmada pelo seu número.
+          </p>
+        )}
       </section>
     </div>
   );

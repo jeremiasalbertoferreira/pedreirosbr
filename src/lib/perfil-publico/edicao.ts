@@ -7,7 +7,6 @@
  */
 import { prisma } from "../db";
 import { STATUS_SEM_PERFIL } from "./dados";
-import { registrarEventoNegocio } from "../metricas/eventos";
 import { limparBio, BIO_MIN } from "./comandos";
 import { nomesServicosPerfil, SERVICOS_PERFIL } from "./servicos";
 import { interpretarData, interpretarDias, nomesDias, DIAS_SEMANA } from "./disponibilidade";
@@ -105,19 +104,14 @@ export async function salvarDisponibilidade(professionalId: string, dataTexto: s
 }
 
 export async function definirPublicacao(professionalId: string, publicar: boolean): Promise<ResultadoAcao> {
+  // Fase 8: colocar o perfil NO AR é reservado ao comando PUBLICAR enviado pelo PRÓPRIO número do titular
+  // (webhook). A página de edição só ESCONDE (despublica); não republica. Isso garante que nenhum perfil
+  // vá ao ar sem o PUBLICAR do titular — inclusive depois de APAGAR PERFIL, que preserva o endereço.
   if (publicar) {
-    const r = await prisma.professional.updateMany({
-      where: { id: professionalId, perfilPublicoOptIn: false, slug: { not: null } },
-      data: { perfilPublicoOptIn: true, perfilPublicoOptInEm: new Date() },
-    });
-    const p = await prisma.professional.findUnique({ where: { id: professionalId }, select: { slug: true, perfilPublicoOptIn: true, territorySlug: true } });
-    if (!p?.slug) return ERRO("Publique o perfil primeiro pelo WhatsApp (PUBLICAR PERFIL): o endereço é criado por lá.");
-    // Funil (fase 7): só na transição de oculto → no ar (não em re-publicação).
-    if (r.count) await registrarEventoNegocio({ tipo: "perfil_publicado", territorySlug: p.territorySlug, professionalId });
-    return OK("Perfil publicado.");
+    return ERRO("Para colocar o perfil no ar, envie PUBLICAR PERFIL pelo seu WhatsApp. A publicação é confirmada pelo seu número.");
   }
   await prisma.professional.update({ where: { id: professionalId }, data: { perfilPublicoOptIn: false, perfilPublicoOptInEm: null } });
-  return OK("Perfil despublicado (saiu do ar).");
+  return OK("Perfil despublicado (saiu do ar). Para publicar de novo, envie PUBLICAR PERFIL pelo WhatsApp.");
 }
 
 function mensagemRecusa(motivo: MotivoRecusaExtra): string {

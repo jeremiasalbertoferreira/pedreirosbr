@@ -24,6 +24,7 @@ import {
 } from "./asaas";
 import { cpfCnpjValido } from "./documento";
 import { registrarEventoNegocio } from "./metricas/eventos";
+import { normalizarComando } from "./comandos-whatsapp";
 
 /** Teto de pedidos ENTREGUES a um profissional em 24 h. O excedente espera, dentro do prazo. */
 function tetoDiario(): number {
@@ -146,6 +147,14 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     return { distribuido: false, motivo: "pedido_repetido" };
   }
 
+  // Pedido NOMINAL (fase 8): "Pedir orçamento a [Nome]". Enquanto o cliente não liberou a distribuição
+  // normal (nominalFallback LIBERADO), o pedido vai SÓ ao profissional escolhido — mesmo medidor de
+  // cobrança (grátis → pago → assinatura) e mesma trava de repasse. Se ele não está apto, já recusou ou a
+  // oferta expirou (tem entrega terminal para este pedido), NUNCA vai a outro: o cliente é perguntado.
+  if (lead.preferredProfessionalId && lead.nominalFallback !== "LIBERADO") {
+    return distribuirNominal(lead);
+  }
+
   // Apto = verificado, recebePedidos, mesma cidade, que ainda não recebeu/ofereceu ESTE pedido e que
   // não tem OUTRA oferta paga em aberto (um pedido pago por vez por profissional, p/ QUERO ESTE ser sem ambiguidade).
   // Apto = verificado, recebePedidos, não bloqueado, mesma cidade, que ainda não recebeu/ofereceu ESTE
@@ -204,6 +213,119 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
     return { distribuido: false, motivo: "ja_comprometido" };
   }
   return { distribuido: false, motivo: billing ? "sem_profissional_apto" : "sem_apto_com_gratis" };
+}
+
+/**
+ * Distribuição de um pedido NOMINAL (fase 8): vai SÓ ao profissional escolhido, pelo mesmo medidor de
+ * cobrança (comprometerEntrega: grátis → pago → assinatura) e com a mesma trava de repasse. Se ele não
+ * está apto, já recusou ou a oferta expirou (tem entrega terminal para este pedido) — ou já tem outra
+ * oferta paga em aberto —, NUNCA vai a outro: pergunta ao cliente (uma vez). O "SIM" do cliente é que
+ * muda nominalFallback para LIBERADO e reabre a distribuição normal (responderFallbackNominal).
+ */
+async function distribuirNominal(lead: Lead): Promise<ResultadoDistribuicao> {
+  const pref = await prisma.professional.findUnique({
+    where: { id: lead.preferredProfessionalId! },
+    select: { id: true, nome: true, whatsapp: true, status: true, verifiedAt: true, recebePedidos: true, territorySlug: true },
+  });
+  const jaTemEntrega = pref ? await prisma.leadDelivery.count({ where: { leadId: lead.id, professionalId: pref.id } }) : 0;
+  const temOutraPaga = pref ? await prisma.leadDelivery.count({ where: { professionalId: pref.id, tipo: "PAGO", estado: { in: ["OFERECIDO", "AGUARDANDO_PAGAMENTO"] } } }) : 0;
+  const apto = !!pref && elegivelParaEntrega(pref, lead, { exigeRecebePedidos: true }) && !jaTemEntrega && !temOutraPaga;
+  if (!apto) {
+    // Nomeado indisponível/recusou/expirou: pergunta ao cliente (só uma vez, se ainda não perguntado).
+    await perguntarFallbackAoCliente(lead, pref?.nome);
+    return { distribuido: false, motivo: "nominal_sem_apto" };
+  }
+  const committed = await comprometerEntrega(lead, pref!);
+  if (committed) return { distribuido: true, motivo: "entregue", tipo: committed, professionalId: pref!.id };
+  // comprometerEntrega devolveu null. Distinga ESPERA TEMPORÁRIA (grátis em andamento, teto diário, corrida)
+  // de INDISPONIBILIDADE que exige consultar o cliente: nomeado não-assinante, com os grátis já esgotados e
+  // a cobrança desligada, nunca vai receber este pedido — então pergunta ao cliente em vez de girar à toa.
+  const bsub = await prisma.billingSubscription.findUnique({ where: { professionalId: pref!.id }, select: { state: true, activePaymentId: true, cancellationState: true } });
+  const confirmados = await prisma.leadDelivery.count({ where: { professionalId: pref!.id, tipo: "GRATIS", estado: "ENTREGUE" } });
+  const semCaminho = !assinanteEmDia(pref!.status, bsub) && confirmados >= pedidosGratisLimite() && !cobrancaAutomaticaHabilitada();
+  if (semCaminho) {
+    await perguntarFallbackAoCliente(lead, pref!.nome);
+    return { distribuido: false, motivo: "nominal_sem_apto" };
+  }
+  // Espera temporária: o worker tenta de novo. O nomeado ainda é o destino; não pergunta ao cliente.
+  return { distribuido: false, motivo: "ja_comprometido" };
+}
+
+/**
+ * Pergunta ao CLIENTE se aceita outro profissional, depois que o nomeado não pôde atender. Marca o pedido
+ * nominalFallback=PERGUNTADO e enfileira a pergunta NA MESMA TRANSAÇÃO (uma vez, idempotente pela chave do
+ * outbox). Nada vai a outro profissional sem o "SIM", e o "SIM" só é aceito depois que esta pergunta
+ * efetivamente saiu (ver responderFallbackNominal). Fora do prazo/telefone apagado: não pergunta.
+ */
+async function perguntarFallbackAoCliente(lead: Lead, prefNome?: string | null): Promise<void> {
+  if (!podeRepassar(lead)) return;
+  const cidade = labelCidade(lead.territorySlug);
+  const quem = prefNome ? `${prefNome.split(" ")[0]}, o profissional que você escolheu,` : "O profissional que você escolheu";
+  await prisma.$transaction(async tx => {
+    const set = await tx.lead.updateMany({
+      where: { id: lead.id, nominalFallback: null, deliveryState: "WAITING_PROFESSIONAL" },
+      data: { nominalFallback: "PERGUNTADO" },
+    });
+    if (!set.count) return; // já perguntado (ou não está mais aguardando): não enfileira de novo
+    await tx.outboundMessage.createMany({ skipDuplicates: true, data: [{
+      key: `nominal-ask:${lead.id}`, recipient: lead.whatsapp, kind: "TEXT",
+      payload: { text: `${quem} não pôde atender seu pedido agora. Quer que a gente ofereça a outro profissional de ${cidade}? Responda SIM para oferecer a outro, ou NÃO para encerrar. Seu telefone só vai para quem aceitar.` },
+    }] });
+  });
+}
+
+/** Afirmações/negações aceitas como resposta à pergunta de fallback. Só frases claras — "ok"/"isso" são ambíguas e ficam de fora. */
+const FALLBACK_SIM = new Set(["sim", "aceito", "aceita", "quero", "quero sim", "sim quero", "sim aceito", "pode sim", "aceito sim"]);
+const FALLBACK_NAO = new Set(["nao", "nao quero", "nao obrigado", "nao obrigada", "encerrar", "pode encerrar"]);
+
+/**
+ * Resposta do CLIENTE à pergunta do fallback nominal (SIM/NÃO). SIM libera a distribuição normal (e
+ * distribui na hora); NÃO encerra o pedido (REVOKED, telefone não vai a ninguém). Devolve true se tratou.
+ *
+ * Travas (B4/B5): só age sobre um pedido nominal deste número cuja pergunta JÁ FOI ENVIADA (OutboundMessage
+ * SENT/DELIVERED). Se não houver nenhum enviado — ou houver mais de um (ambíguo) — NÃO age, para nunca
+ * liberar o pedido errado. No SIM, revalida podeRepassar antes de reabrir.
+ */
+export async function responderFallbackNominal(
+  de: string, zap: string, normalizado: string, responder: (para: string, texto: string) => Promise<void>,
+): Promise<boolean> {
+  const n = normalizarComando(normalizado);
+  const sim = FALLBACK_SIM.has(n);
+  const nao = FALLBACK_NAO.has(n);
+  if (!sim && !nao) return false;
+  const pendentes = await prisma.lead.findMany({
+    where: { whatsapp: zap, nominalFallback: "PERGUNTADO" },
+    select: { id: true, territorySlug: true, verifiedAt: true, consentAt: true, createdAt: true, deliveryState: true, whatsapp: true },
+  });
+  if (!pendentes.length) return false;
+  // Só considera pedidos cuja pergunta efetivamente saiu (o cliente não pode responder ao que não recebeu).
+  const enviadas = new Set((await prisma.outboundMessage.findMany({
+    where: { key: { in: pendentes.map(l => `nominal-ask:${l.id}`) }, state: { in: ["SENT", "DELIVERED"] } },
+    select: { key: true },
+  })).map(m => m.key.slice("nominal-ask:".length)));
+  const alvos = pendentes.filter(l => enviadas.has(l.id));
+  if (alvos.length !== 1) return false; // nenhum enviado, ou ambíguo (2+): não age
+  const lead = alvos[0];
+  if (sim) {
+    if (!podeRepassar(lead)) {
+      await prisma.lead.updateMany({ where: { id: lead.id, nominalFallback: "PERGUNTADO" }, data: { nominalFallback: "RECUSADO" } });
+      try { await responder(de, "Este pedido já expirou e não está mais disponível. Se precisar, é só pedir de novo pelo site."); } catch { console.error("[nominal] resposta SIM (expirado) não enviada"); }
+      return true;
+    }
+    const r = await prisma.lead.updateMany({ where: { id: lead.id, nominalFallback: "PERGUNTADO" }, data: { nominalFallback: "LIBERADO" } });
+    if (r.count) {
+      try { await responder(de, "Combinado! Vamos oferecer seu pedido a outro profissional da região. Só quem aceitar recebe seu telefone e chama você por aqui. Para cancelar, responda SAIR."); } catch { console.error("[nominal] resposta SIM não enviada"); }
+      await distribuirLeadModeloNovo(lead.id).catch(() => {});
+    }
+    return true;
+  }
+  const r = await prisma.lead.updateMany({
+    where: { id: lead.id, nominalFallback: "PERGUNTADO" },
+    data: { nominalFallback: "RECUSADO", deliveryState: "REVOKED", consentAt: null, descricao: null },
+  });
+  if (r.count) await recontarLeadsTerritorio(prisma, lead.territorySlug);
+  try { await responder(de, "Tudo bem, encerramos seu pedido. Seu telefone não vai para ninguém. Se precisar de orçamento, é só pedir de novo pelo site."); } catch { console.error("[nominal] resposta NÃO não enviada"); }
+  return true;
 }
 
 /**
