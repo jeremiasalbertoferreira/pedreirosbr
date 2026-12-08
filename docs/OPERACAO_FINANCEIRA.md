@@ -1,5 +1,10 @@
 # Renovação, atraso e conciliação
 
+> **Transitório (até a fase 3).** Este documento descreve a assinatura de **vaga por cidade** (modelo
+> antigo), que só roda com `OFERTA_VAGA_CIDADE_ENABLED=true` (padrão `false` desde 08/12/2026). Vale
+> para honrar assinaturas já existentes. O modelo novo (perfil grátis, por cliente ou assinatura sem
+> vaga) está em `src/lib/proposta.ts` e `docs/ATIVACAO_COBRANCA.md`.
+
 Regra confirmada pelo responsável em 09/09/2026: pausar pedidos quando o Asaas informar atraso, manter a vaga por sete dias completos a partir do primeiro aviso processado e solicitar cancelamento se ainda estiver inadimplente. Não liberar a cidade antes de SUBSCRIPTION_DELETED autenticado. Duplicatas não prorrogam o prazo.
 
 ## Controles

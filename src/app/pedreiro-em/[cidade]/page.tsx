@@ -10,6 +10,7 @@ import { JsonLd } from "../../../components/JsonLd";
 import { CalculadoraCidade } from "../../../components/CalculadoraCidade";
 import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
+import { propostaFormulario, pedidosGratisLimite, modeloPorClienteAtivo } from "../../../lib/proposta";
 import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
 
 const oficio = getOficioAtivo();
@@ -145,11 +146,14 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
       <section id="para-profissionais" className="scroll-mt-24">
         <h2 className="text-2xl font-extrabold text-neutral-900">É {oficio.nome.toLowerCase()} em {c.nome}?</h2>
         <p className="mt-1 text-neutral-600">
-          Entre na fila da cidade aqui mesmo, de graça. Quando {c.nome} reunir pedidos confirmados suficientes e houver um aguardando, a vaga da cidade é oferecida a um profissional por vez, na ordem da fila.
-          Sem garantia de quantidade de pedidos. <Link href="/para-pedreiros" className="font-semibold text-orange-800 underline">Como funciona</Link>.
+          Crie seu perfil aqui mesmo, de graça, e escolha receber os contatos de clientes de {c.nome} pelo WhatsApp.
+          {" "}{modeloPorClienteAtivo()
+            ? `Os primeiros ${pedidosGratisLimite()} clientes são grátis; depois, você decide antes de pagar — por cliente ou assinatura mensal.`
+            : `A cobrança está em implantação (os primeiros ${pedidosGratisLimite()} clientes grátis, depois por cliente ou assinatura); antes de qualquer cobrança você recebe o preço e só paga se aceitar.`}
+          {" "}Sem garantia de quantidade de pedidos. <Link href="/para-pedreiros" className="font-semibold text-orange-800 underline">Como funciona</Link>.
         </p>
         <div className="mt-5">
-          <CadastroProfissional ufs={[uf]} cidades={cidadesDaUF} ufInicial={uf.uf} cidadeInicial={c.slug} />
+          <CadastroProfissional ufs={[uf]} cidades={cidadesDaUF} ufInicial={uf.uf} cidadeInicial={c.slug} proposta={propostaFormulario()} />
         </div>
       </section>
 

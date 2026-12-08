@@ -4,6 +4,12 @@ import { lerCorpoLimitado } from "./webhook-security";
 
 export const CONSENT_VERSION = "2026-09-08";
 /**
+ * Versão do consentimento do cadastro de profissional. Subiu com o modelo novo (perfil grátis,
+ * primeiros N clientes grátis, depois por cliente ou assinatura, sempre com aceite antes de cobrar;
+ * sem exclusividade). O aceite dos termos é obrigatório; o opt-in de receber contatos é opcional.
+ */
+export const CONSENT_VERSION_PROFISSIONAL = "2026-12-08";
+/**
  * Forma canônica de um número nacional (DDD + número, sem o 55).
  * Fora dos DDDs 11–19, 21, 22, 24, 27 e 28 a Meta costuma identificar o mesmo
  * celular SEM o nono dígito. Guardar e comparar sempre com o 9 evita que a

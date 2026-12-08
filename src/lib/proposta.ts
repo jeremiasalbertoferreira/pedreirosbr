@@ -1,0 +1,137 @@
+/**
+ * Proposta ao pedreiro — fonte única dos números e textos do modelo novo.
+ *
+ * O pedreiro entra de graça (perfil público grátis) e recebe os primeiros
+ * PEDIDOS_GRATIS_LIMITE clientes sem pagar. Depois disso ele decide ANTES de cada
+ * cobrança: PRECO_POR_CLIENTE_CENTAVOS por cliente (vê o serviço e a região e só
+ * recebe o telefone depois de pagar), ou a assinatura mensal ASSINATURA_VALOR_CENTAVOS
+ * para receber todos. Sem fidelidade, sem exclusividade, sem garantia de quantidade.
+ * Cada pedido vai a um único profissional.
+ *
+ * Todos os valores vêm do ambiente com padrão seguro — parse fail-closed no estilo de
+ * demanda.ts: valor ausente, vazio ou inválido cai no padrão. Nenhuma página ou mensagem
+ * repete número fixo: todo texto voltado ao pedreiro usa só estes helpers.
+ */
+
+import { CONSENT_VERSION_PROFISSIONAL } from "./public-request";
+
+type Env = Record<string, string | undefined>;
+
+/** Inteiro dentro da faixa, ou o padrão. Nunca parseInt: "20abc" e "0" caem no padrão (fail-closed). */
+function inteiroEntre(valor: string | undefined, min: number, max: number, padrao: number): number {
+  if (valor === undefined || valor.trim() === "") return padrao;
+  const n = Number(valor);
+  return Number.isInteger(n) && n >= min && n <= max ? n : padrao;
+}
+
+/** Clientes grátis por pedreiro (contados POR PROFISSIONAL, nunca por cidade). Padrão 10. */
+export function pedidosGratisLimite(env: Env = process.env): number {
+  return inteiroEntre(env.PEDIDOS_GRATIS_LIMITE, 1, 100000, 10);
+}
+
+/** Preço de um cliente avulso, em centavos. Padrão 2000 (R$ 20). */
+export function precoPorClienteCentavos(env: Env = process.env): number {
+  return inteiroEntre(env.PRECO_POR_CLIENTE_CENTAVOS, 1, 100000000, 2000);
+}
+
+/**
+ * Assinatura mensal, em centavos. Preferimos ASSINATURA_VALOR_CENTAVOS; na ausência dela,
+ * aceitamos o legado ASAAS_VALOR_ASSINATURA (em reais) convertido para centavos, para não
+ * divergir do valor que a cobrança de assinatura ainda usa. Padrão 9700 (R$ 97, hipótese a validar).
+ */
+export function assinaturaValorCentavos(env: Env = process.env): number {
+  const direto = env.ASSINATURA_VALOR_CENTAVOS;
+  if (direto !== undefined && direto.trim() !== "") return inteiroEntre(direto, 1, 100000000, 9700);
+  const legado = env.ASAAS_VALOR_ASSINATURA;
+  if (legado !== undefined && legado.trim() !== "") {
+    const reais = Number(legado);
+    // Valida DEPOIS de converter para centavos: um valor que arredonda para menos de 1 centavo
+    // (ex.: "0.001") cai no padrão, em vez de virar zero.
+    const centavos = Math.round(reais * 100);
+    if (Number.isFinite(reais) && reais <= 1000000 && centavos >= 1) return centavos;
+  }
+  return 9700;
+}
+
+/**
+ * O modelo comercial por cliente/assinatura (cobrança por contato, contador de grátis e assinatura
+ * nova) entra na fase 3. Nesta fase está DESLIGADO (`MODELO_POR_CLIENTE_ATIVO`, padrão `false`): o
+ * perfil grátis e a preferência de receber contatos já valem, mas a cobrança é apresentada como
+ * "em implantação". A fase 3 só precisa virar esta chave; os textos consultam este helper.
+ */
+export function modeloPorClienteAtivo(env: Env = process.env): boolean {
+  return (env.MODELO_POR_CLIENTE_ATIVO ?? "").trim().toLowerCase() === "true";
+}
+
+/**
+ * Oferta antiga de "vaga exclusiva por cidade" (R$ 97/mês, um por cidade). Padrão FECHADO.
+ * Com a flag false, nenhum fluxo convida para a vaga nem cria cobrança de território (ver a
+ * trava em fila.ts, no webhook do WhatsApp e em asaas.ts). Assinaturas já existentes continuam
+ * honradas e o cancelamento segue funcionando.
+ */
+export function ofertaVagaCidadeHabilitada(env: Env = process.env): boolean {
+  return (env.OFERTA_VAGA_CIDADE_ENABLED ?? "").trim().toLowerCase() === "true";
+}
+
+/** "R$ 20", "R$ 97", "R$ 1.234,50" — espaço comum, sem ",00" quando o valor é redondo. */
+export function reaisDeCentavos(centavos: number): string {
+  const inteiro = Math.floor(centavos / 100);
+  const resto = centavos % 100;
+  const milhar = inteiro.toLocaleString("pt-BR");
+  return resto === 0 ? `R$ ${milhar}` : `R$ ${milhar},${String(resto).padStart(2, "0")}`;
+}
+
+/** Ex.: "R$ 20". */
+export function textoPrecoPorCliente(env: Env = process.env): string {
+  return reaisDeCentavos(precoPorClienteCentavos(env));
+}
+
+/** Ex.: "R$ 97". */
+export function textoAssinaturaMensal(env: Env = process.env): string {
+  return reaisDeCentavos(assinaturaValorCentavos(env));
+}
+
+/** Ex.: "10 clientes grátis" / "1 cliente grátis". */
+export function textoClientesGratis(env: Env = process.env): string {
+  const n = pedidosGratisLimite(env);
+  return `${n} ${n === 1 ? "cliente" : "clientes"} grátis`;
+}
+
+/** Props da proposta para o formulário de cadastro (componente cliente recebe só texto/números). */
+export function propostaFormulario(env: Env = process.env) {
+  return {
+    gratisLimite: pedidosGratisLimite(env),
+    precoCliente: textoPrecoPorCliente(env),
+    assinatura: textoAssinaturaMensal(env),
+    modeloAtivo: modeloPorClienteAtivo(env),
+    consentVersion: CONSENT_VERSION_PROFISSIONAL,
+  };
+}
+
+/**
+ * Descrição do modelo para mensagens ao pedreiro e como base dos textos das páginas.
+ * Enquanto `MODELO_POR_CLIENTE_ATIVO` estiver desligado (fase 1), a cobrança é apresentada como
+ * "em implantação" — o que já vale é o perfil grátis e a preferência de receber contatos. Em todos
+ * os casos: antes de qualquer cobrança o profissional recebe o preço e só paga se aceitar. Sem
+ * promessa de quantidade, sem exclusividade, sem datas.
+ */
+export function descricaoPropostaPedreiro(env: Env = process.env): string {
+  const comoVaiFuncionar =
+    `Como a cobrança vai funcionar: os primeiros ${textoClientesGratis(env)}; depois, ` +
+    `${textoPrecoPorCliente(env)} por cliente ou uma assinatura mensal de ${textoAssinaturaMensal(env)}. ` +
+    `Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem ` +
+    `garantia de quantidade. Cada pedido vai a um único profissional.`;
+  if (!modeloPorClienteAtivo(env)) {
+    return (
+      `Hoje seu perfil é grátis e você já pode ativar a preferência de receber os contatos de ` +
+      `clientes da sua cidade; o recebimento está sendo liberado por aqui. ${comoVaiFuncionar}`
+    );
+  }
+  return (
+    `Você entra de graça e recebe os primeiros ${textoClientesGratis(env)}. Depois, ` +
+    `${textoPrecoPorCliente(env)} por cliente (você vê o serviço e a região e só recebe o telefone ` +
+    `depois de aceitar) ou a assinatura mensal de ${textoAssinaturaMensal(env)}, sem pagar por contato. ` +
+    `Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem ` +
+    `garantia de quantidade. Cada pedido vai a um único profissional.`
+  );
+}

@@ -158,7 +158,7 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
       <section className="rounded-2xl bg-ink p-5 text-paper sm:p-8">
         <h2 className="font-display text-xl font-black">É pedreiro? Tenha seu perfil público grátis</h2>
         <p className="mt-2 text-sm text-paper/80">
-          Cadastre-se na fila da sua cidade e publique um perfil para mandar aos seus clientes, com sua apresentação e seus serviços.
+          Crie seu perfil grátis e publique uma página para mandar aos seus clientes, com sua apresentação e seus serviços.
         </p>
         <Link href="/para-pedreiros" className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-accent px-5 py-2.5 font-display font-bold text-white hover:bg-accent-dark">
           Quero meu perfil

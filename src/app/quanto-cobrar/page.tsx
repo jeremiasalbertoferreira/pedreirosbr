@@ -58,6 +58,21 @@ export default function QuantoCobrarPage() {
           Gerar meu orçamento em PDF grátis
         </Link>
       </section>
+
+      <section className="rounded-xl bg-neutral-900 p-6 text-white">
+        <h2 className="text-lg font-bold">Quer que o cliente chegue até você?</h2>
+        <p className="mt-2 text-white/80">
+          Crie seu perfil de pedreiro de graça e escolha receber contatos de clientes da sua cidade no WhatsApp.
+          A cobrança está em implantação (primeiros clientes grátis, depois por cliente ou assinatura); antes de qualquer
+          cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem exclusividade.
+        </p>
+        <Link
+          href="/para-pedreiros?utm_source=site&utm_medium=cta&utm_campaign=para-pedreiros"
+          className="mt-4 inline-block rounded-lg bg-orange-600 px-5 py-2.5 font-semibold text-white hover:bg-orange-700"
+        >
+          Criar meu perfil grátis
+        </Link>
+      </section>
     </div>
   );
 }

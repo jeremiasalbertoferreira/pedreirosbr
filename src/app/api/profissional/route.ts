@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getCidade } from "../../../lib/data/cidades";
-import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, CONSENT_VERSION } from "../../../lib/public-request";
+import { corpoPublico, limitar, limitarPorIp, normalizarWhatsApp, CONSENT_VERSION_PROFISSIONAL } from "../../../lib/public-request";
 import { criarVerificacao } from "../../../lib/verification";
 
 export async function POST(req: NextRequest) {
@@ -9,11 +9,14 @@ export async function POST(req: NextRequest) {
     const nome = String(body.nome ?? "").trim().slice(0, 120);
     const whatsapp = normalizarWhatsApp(body.whatsapp);
     const city = typeof body.territorySlug === "string" ? getCidade(body.territorySlug) : undefined;
-    if (nome.length < 2 || !whatsapp || !city || body.consent !== true || body.consentVersion !== CONSENT_VERSION) {
+    if (nome.length < 2 || !whatsapp || !city || body.consent !== true || body.consentVersion !== CONSENT_VERSION_PROFISSIONAL) {
       return NextResponse.json({ ok: false, error: "Preencha nome, telefone, cidade e confirme os termos." }, { status: 400 });
     }
     if (!await limitarPorIp(req, "professional", 20) || !await limitar(`professional:${whatsapp}`)) return NextResponse.json({ ok: false, error: "Muitas tentativas. Aguarde uma hora." }, { status: 429 });
-    const verificationUrl = await criarVerificacao("PROFESSIONAL", whatsapp, { nome, territorySlug: city.slug });
+    // Opt-in opcional de receber contatos de clientes: só é verdadeiro quando a caixa (desmarcada por padrão) foi marcada.
+    const recebePedidos = body.recebePedidos === true;
+    // Grava a versão aceita no próprio pedido: um link legado ainda válido não vira aceite da versão nova.
+    const verificationUrl = await criarVerificacao("PROFESSIONAL", whatsapp, { nome, territorySlug: city.slug, recebePedidos, consentVersion: CONSENT_VERSION_PROFISSIONAL });
     // Nenhum cadastro é alterado antes de receber confirmação assinada da Meta do próprio telefone.
     return NextResponse.json({ ok: true, verificationUrl });
   } catch {

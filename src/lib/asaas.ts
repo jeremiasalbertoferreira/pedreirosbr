@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { avaliarDemandaCidade, reservaDispensaPortao } from "./demanda";
+import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada } from "./proposta";
 import { getCidade } from "./data/cidades";
 
 export function asaasConfigurado(): boolean {
@@ -21,9 +22,10 @@ export function notificacoesAsaasHabilitadas(): boolean {
   return process.env.ASAAS_NOTIFICACOES_CLIENTE === "true";
 }
 
+/** Valor da assinatura em reais. Fonte única: src/lib/proposta.ts (ASSINATURA_VALOR_CENTAVOS,
+ *  com fallback para o legado ASAAS_VALOR_ASSINATURA). Garante página e WhatsApp no mesmo número. */
 export function valorAssinatura(): number {
-  const v = Number(process.env.ASAAS_VALOR_ASSINATURA ?? "97");
-  return Number.isFinite(v) && v > 0 ? v : 97;
+  return assinaturaValorCentavos() / 100;
 }
 
 /**
@@ -139,6 +141,9 @@ async function linkDaAssinatura(subscriptionId: string): Promise<ResultadoCobran
 export async function gerarCobrancaTerritorio(opts: {
   professionalId: string; nome: string; whatsapp: string; cidadeLabel: string; cpf?: string;
 }): Promise<ResultadoCobranca> {
+  // Trava do modelo antigo: sem OFERTA_VAGA_CIDADE_ENABLED nenhuma cobrança de "vaga da cidade" é criada.
+  // Assinaturas já existentes continuam honradas (webhook/cancelamento não passam por aqui).
+  if (!ofertaVagaCidadeHabilitada()) return { ok: false, motivo: "oferta_vaga_desabilitada" };
   if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada" };
   if (!opts.cpf) return { ok: false, motivo: "cpf_ausente" };
   const professional = await prisma.professional.findUniqueOrThrow({ where: { id: opts.professionalId } });
@@ -263,7 +268,7 @@ export async function cancelarAssinatura(professionalId: string): Promise<string
     await tx.billingSubscription.update({ where: { professionalId }, data: {
       cancellationState: "PROCESSING", cancellationRequestedAt: new Date(),
     } });
-    return { billing, oQue: pagou ? "assinatura" : "reserva da vaga", cidade: cidade ? `${cidade.nome}/${cidade.uf}` : billing.territorySlug };
+    return { billing, oQue: pagou ? "assinatura" : "reserva", cidade: cidade ? `${cidade.nome}/${cidade.uf}` : billing.territorySlug };
   });
   if (claimed.message) return claimed.message;
   const billing = claimed.billing!;

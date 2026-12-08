@@ -3,6 +3,7 @@ import { getCidade } from "./data/cidades";
 import { cobrancaAutomaticaHabilitada } from "./asaas";
 import { contarPedidosAguardando } from "./pedidos";
 import { avaliarDemandaCidade } from "./demanda";
+import { ofertaVagaCidadeHabilitada } from "./proposta";
 
 /** Horas que um convite fica aguardando resposta antes de a vez passar ao próximo da fila. */
 export function prazoConviteHoras() {
@@ -30,6 +31,8 @@ export async function expirarConvites() {
  * sem pedido para entregar agora, ninguém é chamado.
  */
 export async function notificarFilaCidade(territorySlug: string) {
+  // Trava do modelo antigo: sem OFERTA_VAGA_CIDADE_ENABLED não se convida ninguém para a "vaga da cidade".
+  if (!ofertaVagaCidadeHabilitada()) return;
   if (!cobrancaAutomaticaHabilitada()) return;
   await prisma.$transaction(async tx => {
     // Serializa a seleção por cidade, inclusive quando candidatos diferentes concorrem.

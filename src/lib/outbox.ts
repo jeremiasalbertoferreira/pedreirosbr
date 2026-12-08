@@ -5,6 +5,7 @@ import { situacaoAvisoOperador, type SituacaoCidadeOperador } from "./aviso-oper
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
 import { cidadeTemAssinanteAtivo, inicioDaJanelaDeEntrega } from "./pedidos";
+import { ofertaVagaCidadeHabilitada } from "./proposta";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -29,6 +30,11 @@ export async function processarOutbox() {
     const claimed = await prisma.outboundMessage.updateMany({ where: { key: job.key, state: "PENDING" }, data: { state: "SENDING", attempts: { increment: 1 } } });
     if (!claimed.count) continue;
     const payload = job.payload as Record<string, string>;
+    // Trava da oferta antiga: convite de vaga por cidade pendente não é enviado com a flag desligada.
+    if (job.kind === "INVITE" && !ofertaVagaCidadeHabilitada()) {
+      await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+      continue;
+    }
     let billingCity = "";
     if (job.kind === "BILLING") {
       const billing = await prisma.billingSubscription.findUnique({ where: { professionalId: payload.professionalId }, include: { professional: true } });
@@ -57,7 +63,19 @@ export async function processarOutbox() {
         },
         select: { id: true },
       });
-      if (!lead || pro?.status !== "assinante" || !pro.verifiedAt || seat?.professionalId !== pro.id) {
+      // O pedido não é elegível agora (profissional pausado por PARAR PEDIDOS, sem assento, etc.) mas o
+      // envio NÃO começou: devolve o pedido à fila (WAITING_PROFESSIONAL) e remove este job, para que a
+      // distribuição reenfileire quando o profissional voltar — e para que a expiração de 7 dias o alcance.
+      // REVIEW fica reservado a envios incertos (falha/timeout depois de tentar enviar).
+      if (lead && (pro?.status !== "assinante" || !pro.verifiedAt || !pro.recebePedidos || seat?.professionalId !== pro.id)) {
+        await prisma.$transaction([
+          prisma.lead.updateMany({ where: { id: lead.id, deliveryState: "QUEUED" }, data: { deliveryState: "WAITING_PROFESSIONAL" } }),
+          prisma.outboundMessage.delete({ where: { key: job.key } }),
+        ]);
+        continue;
+      }
+      // O pedido sumiu, venceu ou teve o consentimento revogado enquanto esperava: nada a entregar.
+      if (!lead) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }
@@ -69,7 +87,11 @@ export async function processarOutbox() {
       // na hora do envio e só segue para o número configurado como operador.
       const lead = await prisma.lead.findUnique({ where: { id: payload.leadId } });
       const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
-      if (!lead?.verifiedAt || !lead.consentAt || !operador || operador !== normalizarWhatsApp(job.recipient)) {
+      // Não avisar sobre pedido expirado, revogado ou fora do prazo: o telefone não deve mais circular.
+      const vivoParaAviso = !!lead?.verifiedAt && !!lead.consentAt &&
+        lead.createdAt >= inicioDaJanelaDeEntrega() &&
+        !["EXPIRED", "REVOKED", "DUPLICATE"].includes(lead.deliveryState);
+      if (!vivoParaAviso || !operador || operador !== normalizarWhatsApp(job.recipient)) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }

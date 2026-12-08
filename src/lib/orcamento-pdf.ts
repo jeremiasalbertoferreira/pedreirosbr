@@ -56,10 +56,16 @@ export function criarOrcamentoPdf(opts: { profissional: string; whatsapp: string
   space(18); y += 6; text(`TOTAL: ${brlFmt(total)}`, 14, true);
   if (opts.obs.trim()) { text("Condições e observações", 11, true); text(opts.obs, 10); }
   const pages = doc.getNumberOfPages();
+  // CTA ao pedreiro com UTM, só na última página, sem poluir o orçamento.
+  const ctaUrl = `https://${opts.dominio}/para-pedreiros?utm_source=site&utm_medium=cta&utm_campaign=para-pedreiros`;
   for (let p = 1; p <= pages; p++) {
     doc.setPage(p); doc.setFontSize(8); doc.setFont("helvetica", "normal"); doc.setTextColor(110);
     doc.text(`Criado com ${opts.dominio} - orçamento de responsabilidade do profissional`, 15, 286);
     doc.text(`${p}/${pages}`, 195, 286, { align: "right" });
+    if (p === pages) {
+      doc.setTextColor(150);
+      doc.textWithLink(`Pedreiro: receba clientes da sua cidade no WhatsApp - ${opts.dominio}/para-pedreiros`, 15, 290, { url: ctaUrl });
+    }
   }
   return { doc, total };
 }

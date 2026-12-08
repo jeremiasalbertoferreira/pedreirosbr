@@ -61,6 +61,8 @@ jobs:
         run: npm run test:quantidades
       - name: Testes do perfil público do pedreiro
         run: npm run test:perfil
+      - name: Testes da fase 1 (proposta, trava da oferta antiga, opt-in, expiração, janela 24h)
+        run: npm run test:fase1
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

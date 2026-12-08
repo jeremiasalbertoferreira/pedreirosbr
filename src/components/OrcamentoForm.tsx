@@ -161,8 +161,8 @@ export function OrcamentoForm({ dominio, ufs, cidades }: Props) {
           <p className="font-semibold">PDF gerado! 📄</p>
           <p className="mt-1 text-sm">Agora é só mandar no WhatsApp do seu cliente. Gere quantos quiser — é grátis, pra sempre.</p>
           <p className="mt-3 text-sm">
-            Quer receber pedidos de clientes{cidadeNome ? ` de ${cidadeNome}` : " da sua cidade"}?{" "}
-            <a href={cidadeSel ? `/pedreiro-em/${cidadeSel}#para-profissionais` : "/para-pedreiros"} className="font-semibold underline">Entre na fila da cidade, grátis</a>.
+            Quer receber contatos de clientes{cidadeNome ? ` de ${cidadeNome}` : " da sua cidade"}?{" "}
+            <a href={cidadeSel ? `/pedreiro-em/${cidadeSel}?utm_source=site&utm_medium=cta&utm_campaign=para-pedreiros#para-profissionais` : "/para-pedreiros?utm_source=site&utm_medium=cta&utm_campaign=para-pedreiros"} className="font-semibold underline">Crie seu perfil grátis</a>.
             Sem garantia de quantidade de pedidos.
           </p>
         </div>

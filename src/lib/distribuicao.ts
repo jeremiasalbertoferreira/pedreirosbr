@@ -15,6 +15,8 @@ export async function distribuirLead(opts: { leadId: string }) {
   if (!seat) return { distribuido: false, motivo: "sem_assinante" };
   const professional = await prisma.professional.findUnique({ where: { id: seat.professionalId } });
   if (!professional?.verifiedAt || professional.status !== "assinante") return { distribuido: false, motivo: "sem_assinante" };
+  // PARAR PEDIDOS pausa a entrega sem mexer na assinatura: o pedido segue aguardando (não é consumido).
+  if (!professional.recebePedidos) return { distribuido: false, motivo: "recebimento_pausado" };
   // O mesmo telefone pedindo de novo na mesma cidade não vira um segundo pedido pago pelo assinante.
   const repetido = await prisma.lead.findFirst({ where: {
     id: { not: lead.id }, whatsapp: lead.whatsapp, territorySlug: lead.territorySlug,

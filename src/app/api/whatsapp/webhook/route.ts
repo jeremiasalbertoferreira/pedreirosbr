@@ -5,11 +5,13 @@ import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada,
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
-import { ehComandoCancelamento } from "../../../../lib/comandos-whatsapp";
+import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos } from "../../../../lib/comandos-whatsapp";
+import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada } from "../../../../lib/proposta";
+import { registrarEntrada } from "../../../../lib/contato-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
-import { mensagensDoNumero, type MensagemMeta } from "../../../../lib/whatsapp-payload";
+import { mensagensDoNumero, entradasDoNumero, type MensagemMeta, type EntradaMeta } from "../../../../lib/whatsapp-payload";
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
 import { canonicoWhatsApp } from "../../../../lib/public-request";
@@ -69,13 +71,21 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false }, { status: 403 });
   }
   let mensagens: MensagemMeta[];
+  let entradas: EntradaMeta[];
   try {
-    mensagens = mensagensDoNumero(JSON.parse(raw.toString("utf8")), phoneId);
+    const parsed = JSON.parse(raw.toString("utf8"));
+    mensagens = mensagensDoNumero(parsed, phoneId);
+    entradas = entradasDoNumero(parsed, phoneId);
   } catch {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
   try {
     await registrarEntregas(JSON.parse(raw.toString("utf8")));
+    // Janela de 24h: registramos a entrada de QUALQUER mensagem recebida (texto, imagem, áudio…),
+    // só número e instante, nunca o conteúdo. Usamos o timestamp da Meta; sem timestamp válido não
+    // atualizamos (não reabrimos a janela com o relógio de processamento). registrarEntrada só avança.
+    for (const e of entradas) if (e.timestamp) await registrarEntrada(prisma, e.from, new Date(e.timestamp * 1000));
+    // Comandos continuam só em texto.
     for (const m of mensagens) {
       await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body));
     }
@@ -103,20 +113,30 @@ async function orientarUmaVezPorHora(de: string, assunto: string, texto: string)
  * dos pedidos que ainda aguardam; qualquer outro texto recebe o canal de atendimento.
  * O conteúdo recebido não é registrado.
  */
+/**
+ * Revoga os pedidos de cliente que este número autorizou e ainda aguardam repasse. Vale para
+ * qualquer remetente — inclusive quem também é profissional cadastrado — para que o papel de
+ * cliente nunca fique preso ao cadastro profissional. Devolve quantos pedidos foram revogados.
+ */
+async function revogarPedidosDoCliente(zap: string): Promise<number> {
+  const where = {
+    whatsapp: zap, consentAt: { not: null }, distribuido: false,
+    deliveryState: { in: ["WAITING_PROFESSIONAL", "QUEUED"] },
+  };
+  const cidades = await prisma.lead.findMany({ where, distinct: ["territorySlug"], select: { territorySlug: true } });
+  const retirados = await prisma.lead.updateMany({
+    where,
+    data: { consentAt: null, descricao: null, deliveryState: "REVOKED" },
+  });
+  // Pedido revogado deixa de contar: o contador da cidade é refeito a partir da tabela.
+  for (const c of cidades) await recontarLeadsTerritorio(prisma, c.territorySlug);
+  return retirados.count;
+}
+
 async function responderCliente(de: string, zap: string, normalizado: string) {
   if (/^(sair|parar)[\s!.]*$/.test(normalizado)) {
-    const where = {
-      whatsapp: zap, consentAt: { not: null }, distribuido: false,
-      deliveryState: { in: ["WAITING_PROFESSIONAL", "QUEUED"] },
-    };
-    const cidades = await prisma.lead.findMany({ where, distinct: ["territorySlug"], select: { territorySlug: true } });
-    const retirados = await prisma.lead.updateMany({
-      where,
-      data: { consentAt: null, descricao: null, deliveryState: "REVOKED" },
-    });
-    // Pedido revogado deixa de contar: o contador da cidade é refeito a partir da tabela.
-    for (const c of cidades) await recontarLeadsTerritorio(prisma, c.territorySlug);
-    await orientarUmaVezPorHora(de, "client-optout", retirados.count
+    const retirados = await revogarPedidosDoCliente(zap);
+    await orientarUmaVezPorHora(de, "client-optout", retirados
       ? "Pronto: retiramos a autorização. Vamos bloquear os envios que ainda não começaram. Para excluir seus dados, escreva para contato@jeafex.com.br."
       : "Não há pedido seu aguardando repasse a profissionais, e este número não envia mensagens promocionais. Para excluir seus dados, escreva para contato@jeafex.com.br.");
     return;
@@ -124,6 +144,81 @@ async function responderCliente(de: string, zap: string, normalizado: string) {
   await orientarUmaVezPorHora(de, "client-help",
     "Este número do PedreirosBR envia confirmações automáticas e não é acompanhado por atendentes. Atendimento: contato@jeafex.com.br. " +
     "Se você autorizou o contato de um profissional e quer cancelar, responda SAIR. Calculadoras: https://pedreirosbr.com.br");
+}
+
+type ProfissionalBasico = { id: string; verifiedAt: Date | null; status: string };
+
+/** Liga recebePedidos (idempotente). true se acabou de ligar; false se já estava ligado. */
+async function ativarRecebePedidos(professionalId: string): Promise<boolean> {
+  const r = await prisma.professional.updateMany({
+    where: { id: professionalId, recebePedidos: false },
+    data: { recebePedidos: true, recebePedidosEm: new Date() },
+  });
+  return r.count > 0;
+}
+
+/** Desliga recebePedidos (idempotente). true se acabou de desligar; false se já estava desligado. */
+async function desativarRecebePedidos(professionalId: string): Promise<boolean> {
+  const r = await prisma.professional.updateMany({
+    where: { id: professionalId, recebePedidos: true },
+    data: { recebePedidos: false, recebePedidosEm: null },
+  });
+  return r.count > 0;
+}
+
+/** Comando RECEBER PEDIDOS: opt-in explícito do modelo novo. Idempotente, com resposta clara. */
+async function ligarRecebePedidos(de: string, profissional: ProfissionalBasico, cidadeLabel: string, primeiroNome: string) {
+  if (!profissional.verifiedAt) {
+    await enviarMensagemTexto(de, "Confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros antes de receber contatos de clientes.");
+    return;
+  }
+  const novo = await ativarRecebePedidos(profissional.id);
+  await enviarMensagemTexto(de, novo
+    ? `Pronto, ${primeiroNome}! Você ativou o recebimento de contatos de clientes de ${cidadeLabel}. ${descricaoPropostaPedreiro()} Para parar quando quiser, envie PARAR PEDIDOS. 🧱`
+    : `${primeiroNome}, o recebimento de contatos de clientes de ${cidadeLabel} já estava ativado. Nada mudou. Para parar quando quiser, envie PARAR PEDIDOS.`);
+}
+
+/** Comando PARAR PEDIDOS: desliga o recebimento. Não cancela assinatura. Idempotente. */
+async function desligarRecebePedidos(de: string, profissional: ProfissionalBasico, primeiroNome: string) {
+  const parou = await desativarRecebePedidos(profissional.id);
+  await enviarMensagemTexto(de, parou
+    ? `Pronto, ${primeiroNome}: paramos de enviar contatos de clientes para você. Isso não cancela assinatura; para encerrar uma assinatura, envie CANCELAR ASSINATURA. Para voltar a receber, envie RECEBER PEDIDOS.`
+    : `${primeiroNome}, você já não estava recebendo contatos de clientes. Nada mudou. Para voltar a receber, envie RECEBER PEDIDOS.`);
+}
+
+/**
+ * Respostas do modelo novo (oferta de vaga por cidade desligada). Nunca cobra nem fala em "vaga"
+ * ou "exclusivo": QUERO liga o recebimento e explica a proposta; SAIR/NÃO para o recebimento;
+ * dúvida recebe orientação (no máximo uma por hora).
+ */
+async function responderModeloNovo(
+  de: string, profissional: ProfissionalBasico, cidadeLabel: string, primeiroNome: string, normalizado: string, recusa: boolean,
+) {
+  if (recusa) {
+    // Quem tem assinatura/cobrança não a encerra por SAIR; recebe o comando certo.
+    if (["assinante", "inadimplente"].includes(profissional.status)) {
+      await orientarUmaVezPorHora(de, "subscriber-help",
+        "Para encerrar sua assinatura, envie CANCELAR ASSINATURA. Para parar de receber contatos de clientes, envie PARAR PEDIDOS. Nenhuma alteração foi feita agora.");
+      return;
+    }
+    await desativarRecebePedidos(profissional.id);
+    await enviarMensagemTexto(de,
+      `Sem problema, ${primeiroNome}: paramos de enviar contatos de clientes. Seus dados continuam guardados. Quando quiser voltar, envie RECEBER PEDIDOS. 👷`);
+    return;
+  }
+  if (/^quero[!.]*$/.test(normalizado)) {
+    if (!profissional.verifiedAt) {
+      await enviarMensagemTexto(de, "Confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros antes de receber contatos de clientes.");
+      return;
+    }
+    const novo = await ativarRecebePedidos(profissional.id);
+    await enviarMensagemTexto(de,
+      `${novo ? `Tudo certo, ${primeiroNome}! Você ativou` : `${primeiroNome}, você já tinha ativado`} o recebimento de contatos de clientes de ${cidadeLabel}. ` +
+      `${descricaoPropostaPedreiro()} Para parar quando quiser, envie PARAR PEDIDOS. 🧱`);
+    return;
+  }
+  await orientarUmaVezPorHora(de, "proposta-help",
+    `${primeiroNome}, ${descricaoPropostaPedreiro()} Para receber os contatos de clientes de ${cidadeLabel}, envie RECEBER PEDIDOS; para parar, PARAR PEDIDOS. Como funciona: pedreirosbr.com.br/para-pedreiros`);
 }
 
 async function processarResposta(de: string, texto: string) {
@@ -140,19 +235,37 @@ async function processarResposta(de: string, texto: string) {
   if (profissionais.length > 1) throw new Error("remetente_ambiguo");
   const profissional = profissionais[0];
   if (!profissional) { await responderCliente(de, zap, normalizado); return; }
-  // Comando exato e titular autenticado cancelam em um passo; NÃO/SAIR não cancelam uma assinatura.
+  // O remetente também é profissional. Ainda assim, SAIR/NÃO/PARAR revoga os pedidos de cliente que
+  // este mesmo número tenha autorizado — o papel de cliente não fica preso ao cadastro profissional.
+  if (/^(sair|parar)[\s!.]*$/.test(normalizado)) { await revogarPedidosDoCliente(zap); }
+  const cidade = getCidade(profissional.territorySlug);
+  const cidadeLabel = cidade ? `${cidade.nome}/${cidade.uf}` : profissional.territorySlug;
+  const primeiroNome = profissional.nome.split(" ")[0];
   // Comandos do perfil público (PERFIL, PUBLICAR PERFIL, BIO:, SERVICOS:...). Só com PERFIL_PUBLICO_ENABLED=true;
   // desligado, devolve false sem ler nem alterar nada e o fluxo abaixo segue igual.
   if (await tratarComandoPerfil(de, texto, enviarMensagemTexto)) return;
+
+  // Opt-in do modelo novo: ligar/desligar o recebimento de contatos de clientes (qualquer status cadastrado).
+  if (ehComandoReceberPedidos(texto)) { await ligarRecebePedidos(de, profissional, cidadeLabel, primeiroNome); return; }
+  if (ehComandoPararPedidos(texto)) { await desligarRecebePedidos(de, profissional, primeiroNome); return; }
+
+  // Comando exato e titular autenticado cancelam em um passo; NÃO/SAIR não cancelam uma assinatura.
   if (comandoCancelamento) {
     if (await prisma.billingSubscription.count({ where: { professionalId: profissional.id } })) {
       await enviarMensagemTexto(de, await cancelarAssinatura(profissional.id));
     } else {
-      await orientarUmaVezPorHora(de, "cancel-help", "Não há assinatura nem cobrança neste número. Para sair da fila de convites, responda SAIR. Nada foi alterado.");
+      await orientarUmaVezPorHora(de, "cancel-help", "Não há assinatura nem cobrança neste número. Para parar de receber contatos de clientes, envie PARAR PEDIDOS. Nada foi alterado.");
     }
     return;
   }
   const recusa = RECUSA.test(normalizado);
+
+  // Modelo novo (padrão): sem a oferta de vaga por cidade não há fluxo de assinatura de território.
+  // QUERO liga o recebimento de contatos e explica a proposta; SAIR/NÃO interrompe o recebimento;
+  // dúvida recebe orientação. Nenhum caminho aqui cobra nem fala em "vaga" ou "exclusivo".
+  if (!ofertaVagaCidadeHabilitada()) { await responderModeloNovo(de, profissional, cidadeLabel, primeiroNome, normalizado, recusa); return; }
+
+  // --- Daqui para baixo, só com OFERTA_VAGA_CIDADE_ENABLED=true (oferta antiga de vaga por cidade, honrada). ---
   // Quem está só na fila também pode sair dela a qualquer momento.
   if (profissional.status === "capturado") {
     if (recusa) {
@@ -168,9 +281,6 @@ async function processarResposta(de: string, texto: string) {
   }
   if (!["contatado", "interessado"].includes(profissional.status)) return;
 
-  const cidade = getCidade(profissional.territorySlug);
-  const cidadeLabel = cidade ? `${cidade.nome}/${cidade.uf}` : profissional.territorySlug;
-  const primeiroNome = profissional.nome.split(" ")[0];
   const valor = valorAssinatura().toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
   const reserva = await prisma.billingSubscription.findUnique({ where: { professionalId: profissional.id } });
   const respostaSemDemanda = `${primeiroNome}, ${cidadeLabel} ainda não tem pedidos confirmados suficientes para abrir a assinatura. ` +

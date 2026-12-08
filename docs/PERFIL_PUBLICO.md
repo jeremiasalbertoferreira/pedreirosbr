@@ -4,8 +4,9 @@ Página pública de cada pedreiro cadastrado, para ele mandar aos próprios clie
 cidade, botão de WhatsApp se ele quiser) e como atrativo para novos cadastros. Inspirada na página pública
 do profissional da Clina (`/dr/:slug`), sem copiar código.
 
-**Estado: desligado.** Nada muda em produção enquanto `PERFIL_PUBLICO_ENABLED` não for `true` **e** algum
-pedreiro não pedir para publicar.
+**Estado: ligado em produção desde 07/12/2026** (`PERFIL_PUBLICO_ENABLED=true`). Ainda assim, só aparece o
+perfil de quem pediu para publicar (`Professional.perfilPublicoOptIn`); sem esse pedido, nenhuma página existe.
+Para desligar de novo, basta `PERFIL_PUBLICO_ENABLED=false`.
 
 ## O que aparece
 
@@ -78,12 +79,10 @@ Migration `0012_perfil_publico`: aditiva, só colunas novas em `Professional`
 `perfilBio`, `perfilServicos`). Roda sozinha no start do container (`prisma migrate deploy`).
 Rollback: `ALTER TABLE "Professional" DROP COLUMN ...` (ver o SQL).
 
-## Para ligar (precisa do ok do Jeremias)
+## Estado de produção
 
-1. Backup do banco, merge e deploy pelo fluxo normal (branch → PR → CI → merge → Coolify).
-2. No Coolify, `PERFIL_PUBLICO_ENABLED=true` em runtime (não precisa ser variável de build) e redeploy.
-   Mudança de variável no Coolify precisa de aprovação.
-3. O pedreiro envia `PUBLICAR PERFIL` do próprio WhatsApp. Sem isso, nenhuma página existe.
+Ligado desde 07/12/2026: `PERFIL_PUBLICO_ENABLED=true` em runtime no Coolify. O pedreiro publica enviando
+`PUBLICAR PERFIL` do próprio WhatsApp; sem isso, nenhuma página existe.
 
 Para desligar: `PERFIL_PUBLICO_ENABLED=false` → todas as páginas de perfil voltam a 404 e saem do sitemap.
 

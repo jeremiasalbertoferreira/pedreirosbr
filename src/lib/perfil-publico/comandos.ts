@@ -128,7 +128,7 @@ export async function tratarComandoPerfil(
       return "Para usar o perfil público, confirme seu cadastro pelo WhatsApp em pedreirosbr.com.br/para-pedreiros.";
     }
     if (STATUS_SEM_PERFIL.includes(p.status)) {
-      return "Seu cadastro não está ativo na fila, então o perfil público fica indisponível. Para voltar, cadastre-se de novo em pedreirosbr.com.br/para-pedreiros.";
+      return "Seu cadastro não está ativo, então o perfil público fica indisponível. Para voltar, cadastre-se de novo em pedreirosbr.com.br/para-pedreiros.";
     }
     switch (comando.tipo) {
       case "publicar": {

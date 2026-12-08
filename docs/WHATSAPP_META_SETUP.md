@@ -118,6 +118,11 @@ Aprovação costuma sair em minutos (templates de utilidade sem marketing).
 
 ### Template 2: `convite_territorio` (fase 2 — chamar a fila de pedreiros)
 
+> **Transitório (até a fase 3).** Este convite pertence à oferta antiga de vaga por cidade e só é
+> enviado com `OFERTA_VAGA_CIDADE_ENABLED=true` (padrão `false` desde 08/12/2026). Com a flag
+> desligada, o convite não sai (nem para registros já pendentes na outbox). O texto do template na
+> Meta não muda por este repositório; apenas deixa de ser disparado.
+
 Disparado automaticamente quando a cidade passa no portão de demanda (mínimo de pedidos
 válidos ou liberação manual) e há pedido confirmado e autorizado aguardando na
 cidade: o primeiro da fila (`/para-pedreiros`) recebe o convite, um profissional por vez
