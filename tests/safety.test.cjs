@@ -49,6 +49,9 @@ beforeEach(async () => {
     WHATSAPP_VERIFY_TOKEN: 'test-verify', WHATSAPP_TOKEN: 'test-token', WHATSAPP_BILLING_TEMPLATES_ENABLED: 'true', ASAAS_ENV: 'sandbox',
     ASAAS_API_KEY: 'test-key', ASAAS_BILLING_ENABLED: 'true', ASAAS_WEBHOOK_TOKEN: 'test-webhook-token',
     ASAAS_OVERDUE_POLICY: 'pause_cancel_after_7_days', ASAAS_OVERDUE_AUTOCANCEL_ENABLED: 'false' });
+  // A oferta antiga de "vaga por cidade" só roda com esta flag; estes testes exercitam esse fluxo
+  // legado (honrado). Os testes do modelo novo removem a flag explicitamente.
+  process.env.OFERTA_VAGA_CIDADE_ENABLED = 'true';
   // A cidade de teste fica liberada à mão no portão de demanda; os testes do portão removem a liberação.
   process.env.COBRANCA_CIDADES_LIBERADAS = 'sao-paulo-sp';
   delete process.env.COBRANCA_DEMANDA_MINIMA_PEDIDOS;
@@ -134,7 +137,7 @@ function delivery(id, status = 'delivered') {
 
 test('cadastro público não altera profissional antes de confirmar telefone', async () => {
   const route = require('../src/app/api/profissional/route.ts');
-  const input = { nome: 'Nome adulterado', whatsapp: billingOptions.whatsapp, territorySlug: 'sao-paulo-sp', consent: true, consentVersion: '2026-09-08' };
+  const input = { nome: 'Nome adulterado', whatsapp: billingOptions.whatsapp, territorySlug: 'sao-paulo-sp', consent: true, consentVersion: '2026-12-08' };
   const response = await route.POST(publicRequest('profissional', input));
   assert.equal(response.status, 200);
   assert.equal((await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } })).nome, 'Teste');
@@ -152,7 +155,7 @@ test('cadastro público não altera profissional antes de confirmar telefone', a
 });
 test('cadastro sem consentimento e excesso de tentativas são bloqueados', async () => {
   const route = require('../src/app/api/profissional/route.ts');
-  const input = { nome: 'Teste', whatsapp: '11900000002', territorySlug: 'sao-paulo-sp', consentVersion: '2026-09-08' };
+  const input = { nome: 'Teste', whatsapp: '11900000002', territorySlug: 'sao-paulo-sp', consentVersion: '2026-12-08' };
   assert.equal((await route.POST(publicRequest('profissional', input))).status, 400);
   for (let i = 0; i < 5; i++) assert.equal((await route.POST(publicRequest('profissional', {...input, consent: true}))).status, 200);
   assert.equal((await route.POST(publicRequest('profissional', {...input, consent: true}))).status, 429);
@@ -822,7 +825,7 @@ test('nono dígito: profissional de DDD 31 confirma, é convidado e responde QUE
   const route = require('../src/app/api/profissional/route.ts');
   const { notificarFilaCidade } = require('../src/lib/fila.ts');
   const r = await route.POST(publicRequest('profissional', { nome: 'Pedreiro Fictício', whatsapp: '31987654321',
-    territorySlug: 'belo-horizonte-mg', consent: true, consentVersion: '2026-09-08' }));
+    territorySlug: 'belo-horizonte-mg', consent: true, consentVersion: '2026-12-08' }));
   const command = new URL((await r.json()).verificationUrl).searchParams.get('text');
   await meta.POST(request(payload('nono-pro', command, 'test-phone', '553187654321')));
   const pro = await prisma.professional.findUnique({ where: { whatsapp: '31987654321' } });
@@ -890,7 +893,7 @@ test('fila: quem expirou volta à fila ao se cadastrar de novo e recebe novo con
   const antigo = await prisma.professional.findUnique({ where: { id: billingOptions.professionalId } });
   await prisma.outboundMessage.create({ data: { key: `invite:${antigo.id}:${antigo.createdAt.getTime() - 1000}`, recipient: antigo.whatsapp, kind: 'INVITE', payload: {}, state: 'DELIVERED' } });
   await prisma.professional.update({ where: { id: antigo.id }, data: { status: 'expirado' } });
-  const r = await route.POST(publicRequest('profissional', { nome: 'Teste', whatsapp: billingOptions.whatsapp, territorySlug: 'sao-paulo-sp', consent: true, consentVersion: '2026-09-08' }));
+  const r = await route.POST(publicRequest('profissional', { nome: 'Teste', whatsapp: billingOptions.whatsapp, territorySlug: 'sao-paulo-sp', consent: true, consentVersion: '2026-12-08' }));
   const command = new URL((await r.json()).verificationUrl).searchParams.get('text');
   await meta.POST(request(payload('volta-fila', command)));
   assert.equal((await prisma.professional.findUnique({ where: { id: antigo.id } })).status, 'capturado');
@@ -1052,7 +1055,7 @@ test('mensagem ao cliente é montada no servidor e não repete texto do formulá
 
 test('cliente recebe a situação real da cidade: sem profissional ativo ou com assinante', async () => {
   await pedirEConfirmar('sem-assinante');
-  assert.ok(textos().some(t => t.includes('ainda não há profissional ativo') && t.includes('7 dias') && t.includes('responda SAIR')));
+  assert.ok(textos().some(t => t.includes('Ainda não há profissional cadastrado') && t.includes('7 dias') && t.includes('responda SAIR')));
   await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'assinante' } });
   await prisma.territorySeat.create({ data: { territorySlug: 'sao-paulo-sp', professionalId: billingOptions.professionalId } });
   await pedirEConfirmar('com-assinante', { whatsapp: '11955550005' });
@@ -1220,7 +1223,7 @@ test('assinante que acabou de pagar recebe os pedidos autorizados que estavam ag
   await asaas.POST(asaasRequest('PAYMENT_RECEIVED', 'ativou'));
   await jobs.POST(jobRequest());
   assert.equal((await prisma.lead.findUnique({ where: { id: pedido.id } })).deliveryState, 'QUEUED');
-  assert.equal((await prisma.lead.findUnique({ where: { id: vencido.id } })).deliveryState, 'WAITING_PROFESSIONAL');
+  assert.equal((await prisma.lead.findUnique({ where: { id: vencido.id } })).deliveryState, 'EXPIRED');
   const lead = modelos().find(t => t.name === 'novo_lead');
   assert.equal(lead.components[0].parameters[2].text, '11955550013');
 });
@@ -1364,7 +1367,7 @@ test('ponta a ponta: pedido autorizado → convite → QUERO → documento → p
   await prisma.professional.update({ where: { id: billingOptions.professionalId }, data: { status: 'capturado', cpf: null } });
   // 1. Cliente pede e confirma com autorização; é informado de que ainda não há profissional ativo.
   await pedirEConfirmar('e2e-cliente');
-  assert.ok(textos().some(t => t.includes('ainda não há profissional ativo')));
+  assert.ok(textos().some(t => t.includes('Ainda não há profissional cadastrado')));
   // 2. O worker convida o primeiro da fila.
   await jobs.POST(jobRequest());
   assert.equal((await pro()).status, 'contatado');

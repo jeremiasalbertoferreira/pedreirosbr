@@ -1,7 +1,17 @@
 # Ativação da cobrança — roteiro
 
-Versão de 5 de dezembro de 2026. Vale para o modelo confirmado: R$ 97 por mês, um
-profissional por cidade, convite quando a cidade atinge a demanda mínima e há pedido aguardando.
+> **Transitório (até a fase 3).** Desde 08/12/2026 o produto deixou de vender a "vaga exclusiva
+> por cidade" (decisão do dono — ver `prompts/visao.md`). Todo o fluxo descrito neste documento
+> (convite da fila, QUERO → CPF → link, assinatura de território) é a **oferta antiga** e só roda
+> com a flag **`OFERTA_VAGA_CIDADE_ENABLED=true`** (padrão `false`). Com a flag ausente: nenhum
+> convite é enviado, `gerarCobrancaTerritorio` devolve `oferta_vaga_desabilitada` e o QUERO apenas
+> liga o recebimento de contatos (RECEBER PEDIDOS) e responde com a proposta nova. Assinaturas já
+> existentes continuam honradas e o cancelamento (`CANCELAR ASSINATURA`) segue funcionando.
+> O modelo novo — perfil grátis, primeiros N clientes grátis, depois por cliente ou assinatura —
+> vive em `src/lib/proposta.ts`; a cobrança por cliente/assinatura nova entra na fase 3.
+
+Versão de 8 de dezembro de 2026. A seção abaixo descreve a oferta antiga (flag `OFERTA_VAGA_CIDADE_ENABLED`):
+R$ 97 por mês, um profissional por cidade, convite quando a cidade atinge a demanda mínima e há pedido aguardando.
 
 ## Como o fluxo funciona depois desta versão
 
@@ -70,8 +80,9 @@ profissional por cidade, convite quando a cidade atinge a demanda mínima e há 
 
 | Variável | Valor | Efeito |
 |---|---|---|
+| `OFERTA_VAGA_CIDADE_ENABLED` | `false` (padrão) | **Trava da oferta antiga.** Só com `true` há convite da fila e cobrança de vaga por cidade. Padrão fechado |
 | `ASAAS_ENV` | `production` | Usa a conta real. Trocar junto com `ASAAS_API_KEY` e `ASAAS_WEBHOOK_TOKEN` de produção |
-| `ASAAS_BILLING_ENABLED` | `true` | Libera convites e emissão de cobrança |
+| `ASAAS_BILLING_ENABLED` | `true` | Libera convites e emissão de cobrança (só surte efeito com `OFERTA_VAGA_CIDADE_ENABLED=true`) |
 | `ASAAS_OVERDUE_POLICY` | `pause_cancel_after_7_days` | Sem ela o aviso de atraso é recusado |
 | `ASAAS_OVERDUE_AUTOCANCEL_ENABLED` | `true` | Cancela quem não paga e libera a cidade |
 | `WHATSAPP_BILLING_TEMPLATES_ENABLED` | `true` | Envia "pagamento confirmado" e "assinatura cancelada" |
@@ -82,6 +93,26 @@ profissional por cidade, convite quando a cidade atinge a demanda mínima e há 
 | `ASAAS_NOTIFICACOES_CLIENTE` | `true`, se aceitar o custo | Avisos do Asaas ao assinante nas mensalidades seguintes |
 
 Valores com `$` precisam de `is_literal: true` no Coolify.
+
+## Variáveis da proposta nova (modelo desde 08/12/2026)
+
+Lidas em runtime por `src/lib/proposta.ts`, com padrão seguro (parse fail-closed: valor ausente,
+vazio ou inválido cai no padrão). Toda página e mensagem ao pedreiro deriva os números daqui —
+nunca número fixo no texto.
+
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `OFERTA_VAGA_CIDADE_ENABLED` | `false` | Liga a oferta antiga de vaga por cidade (convite da fila + cobrança de território). Com `false`, nada disso roda; é a trava da fase 1. |
+| `PEDIDOS_GRATIS_LIMITE` | `10` | Clientes grátis por profissional (contados por pedreiro, não por cidade). Faixa 1 a 100000. |
+| `PRECO_POR_CLIENTE_CENTAVOS` | `2000` | Preço de um cliente avulso, em centavos (padrão R$ 20). |
+| `ASSINATURA_VALOR_CENTAVOS` | `9700` | Assinatura mensal, em centavos (padrão R$ 97, hipótese a validar). Ausente, cai no legado `ASAAS_VALOR_ASSINATURA` (reais) × 100. |
+
+A cobrança por cliente, o contador de grátis e a assinatura nova (sem vaga) ainda **não** existem:
+entram na fase 3. Nesta fase o pedreiro só liga/desliga o recebimento de contatos
+(`RECEBER PEDIDOS` / `PARAR PEDIDOS`, ou a caixa opcional no cadastro → `Professional.recebePedidos`).
+
+A janela de 24h do WhatsApp é registrada em `ContatoWhatsapp` (só número e instante da última
+mensagem recebida, sem conteúdo); o helper `janelaAberta` será usado nas fases 3 e 4.
 
 ## Depois de ligar
 
@@ -110,5 +141,9 @@ Valores com `$` precisam de `is_literal: true` no Coolify.
   data no resumo ("pedido feito em 03/12"); convém ajustar o texto do modelo na Meta.
 - **Cidades sem fila.** O convite depende de haver profissional cadastrado na cidade do
   pedido. Sem cadastro, o pedido expira em 7 dias, e o cliente foi avisado disso.
-- **Preço em texto.** "R$ 97" está escrito nas páginas e nos termos. Mudar
-  `ASAAS_VALOR_ASSINATURA` sem mudar os textos cria divergência.
+- **Preço em texto.** As páginas e as mensagens ao pedreiro agora derivam os números de
+  `src/lib/proposta.ts` (`PEDIDOS_GRATIS_LIMITE`, `PRECO_POR_CLIENTE_CENTAVOS`,
+  `ASSINATURA_VALOR_CENTAVOS`), nunca de número fixo no texto. `ASSINATURA_VALOR_CENTAVOS`
+  ausente cai no legado `ASAAS_VALOR_ASSINATURA` (em reais) convertido para centavos. A cobrança
+  da oferta antiga ainda usa `ASAAS_VALOR_ASSINATURA`: mantenha os dois coerentes enquanto a flag
+  `OFERTA_VAGA_CIDADE_ENABLED` existir.

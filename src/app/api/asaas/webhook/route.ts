@@ -120,7 +120,7 @@ export async function POST(req: NextRequest) {
           recipient: professional.whatsapp, kind: "BILLING",
           payload: { professionalId: professional.id, subscriptionId, paymentId: object.id,
             action: cancelled ? "CANCELLED" : "PAID",
-            text: cancelled ? `Cancelamento confirmado. Sua assinatura para ${label} foi encerrada no PedreirosBR. A vaga exclusiva foi liberada. Este cancelamento não realiza estorno automático de pagamentos já feitos.`
+            text: cancelled ? `Cancelamento confirmado. Sua assinatura para ${label} foi encerrada no PedreirosBR. Este cancelamento não realiza estorno automático de pagamentos já feitos.`
               : `Pagamento confirmado! Sua assinatura para ${label} foi ativada no PedreirosBR. Para solicitar cancelamento, envie CANCELAR ASSINATURA.`,
           },
         }], skipDuplicates: true });

@@ -31,9 +31,11 @@ export async function contarPedidosAguardando(db: Db, territorySlug: string): Pr
  * Estados de quem pediu profissional. Lista POSITIVA: estado novo ou desconhecido
  * não conta (fail-closed). Ficam fora por construção: PENDING_VERIFICATION,
  * NOT_REQUESTED (só pediu cópia do orçamento), REVOKED (SAIR) e DUPLICATE.
+ * EXPIRED conta como pedido válido no histórico (a procura existiu), mas nunca é
+ * entregue: passou dos JANELA_ENTREGA_DIAS sem destino.
  * Espelhada em scripts/reconciliar-contadores.cjs (há teste de paridade).
  */
-export const ESTADOS_PEDIDO_VALIDO = ["WAITING_PROFESSIONAL", "QUEUED", "DELIVERED", "REVIEW"] as const;
+export const ESTADOS_PEDIDO_VALIDO = ["WAITING_PROFESSIONAL", "QUEUED", "DELIVERED", "REVIEW", "EXPIRED"] as const;
 
 function desde(dias: number | null): Prisma.LeadWhereInput {
   return dias ? { createdAt: { gte: new Date(Date.now() - dias * 86400000) } } : {};
@@ -63,6 +65,19 @@ export async function contarSoCopia(db: Db, territorySlug: string, opts: { dias:
     distinct: ["whatsapp"], select: { whatsapp: true },
   });
   return pessoas.length;
+}
+
+/**
+ * Marca como EXPIRED os pedidos que ainda aguardavam profissional e passaram do prazo de
+ * entrega (JANELA_ENTREGA_DIAS). Pedido expirado nunca é repassado e os dados não vão a
+ * ninguém; continua contando como pedido válido no histórico. Idempotente. Devolve quantos marcou.
+ */
+export async function expirarPedidosAntigos(db: Db): Promise<number> {
+  const r = await db.lead.updateMany({
+    where: { deliveryState: "WAITING_PROFESSIONAL", createdAt: { lt: inicioDaJanelaDeEntrega() } },
+    data: { deliveryState: "EXPIRED" },
+  });
+  return r.count;
 }
 
 /** Grava Territory.leads a partir da tabela Lead (nunca por incremento). Não cria território. */

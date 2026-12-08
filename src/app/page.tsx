@@ -7,6 +7,7 @@ import { Calculadora } from "../components/Calculadora";
 import { JsonLd } from "../components/JsonLd";
 import { QUANTIDADES } from "../lib/quantidades";
 import { lerConfigMonetizacao } from "../lib/monetizacao/config";
+import { pedidosGratisLimite } from "../lib/proposta";
 
 const oficio = getOficioAtivo();
 export const metadata: Metadata = { alternates: { canonical: SITE_URL } };
@@ -149,7 +150,7 @@ export default function Home() {
           {[
             { n: "01", t: "Você calcula", d: "Escolha o serviço, informe medidas e estado. Veja a estimativa na página, sem cadastrar telefone." },
             { n: "02", t: "Recebe uma cópia", d: "Se quiser, informe seu WhatsApp e confirme o número para receber a simulação." },
-            { n: "03", t: "Solicita contato", d: "Com sua autorização, o pedido pode ser encaminhado ao único profissional ativo da cidade na plataforma, quando disponível. Não há garantia de atendimento ou contratação." },
+            { n: "03", t: "Solicita contato", d: "Com sua autorização, seu pedido é encaminhado a um profissional da sua cidade, quando houver. Cada pedido vai a um único profissional. Não há garantia de atendimento ou contratação." },
           ].map((p) => (
             <div key={p.n}>
               <p className="font-display text-4xl font-black text-accent/25">{p.n}</p>
@@ -181,15 +182,15 @@ export default function Home() {
       <section className="my-14 rounded-3xl bg-ink px-8 py-14 text-paper sm:px-14">
         <p className="font-display text-sm font-bold uppercase tracking-[0.2em] text-accent">Para pedreiros</p>
         <h2 className="mt-3 max-w-2xl font-display text-3xl font-black leading-tight sm:text-4xl">
-          Cadastre-se para a vaga da sua cidade.
+          Crie seu perfil de pedreiro, de graça.
         </h2>
-        <p className="mt-4 max-w-2xl text-paper/80">Fila gratuita. A oferta de R$ 97/mês depende da demanda confirmada e da vaga disponível. Um profissional por cidade na plataforma, sem garantia de pedidos ou de contratação.</p>
+        <p className="mt-4 max-w-2xl text-paper/80">Perfil grátis e os primeiros {pedidosGratisLimite()} clientes da sua cidade também. Depois, você decide antes de pagar: por cliente ou assinatura mensal. Sem fidelidade, sem exclusividade e sem garantia de quantidade.</p>
         <div className="mt-8 flex flex-wrap gap-4">
           <Link
             href="/para-pedreiros"
             className="rounded-xl bg-accent px-7 py-3.5 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#7C2D12] transition hover:translate-y-0.5 hover:shadow-none"
           >
-            Conhecer a fila de profissionais
+            Criar meu perfil grátis
           </Link>
           <Link
             href="/orcamento"

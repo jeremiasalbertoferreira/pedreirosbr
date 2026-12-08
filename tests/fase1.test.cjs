@@ -1,0 +1,236 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Harness CJS instala transpiler antes de carregar as rotas TS. */
+const { test, beforeEach, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { createHmac } = require('node:crypto');
+const fs = require('node:fs');
+const ts = require('typescript');
+
+// Nunca carregar credenciais/banco de produção. Banco descartável exclusivamente local.
+const testUrl = new URL(process.env.TEST_DATABASE_URL || 'postgresql://invalid');
+if (testUrl.hostname !== '127.0.0.1' || testUrl.pathname !== '/pedreirosbr_safety') {
+  throw new Error('TEST_DATABASE_URL deve apontar para 127.0.0.1/pedreirosbr_safety');
+}
+process.env.DATABASE_URL = testUrl.href;
+require.extensions['.ts'] = (module, filename) => {
+  const source = fs.readFileSync(filename, 'utf8');
+  module._compile(ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
+  } }).outputText, filename);
+};
+const { NextRequest } = require('next/server');
+const { prisma } = require('../src/lib/db.ts');
+const meta = require('../src/app/api/whatsapp/webhook/route.ts');
+const proposta = require('../src/lib/proposta.ts');
+const { ESTADOS_PEDIDO_VALIDO, expirarPedidosAntigos, JANELA_ENTREGA_DIAS } = require('../src/lib/pedidos.ts');
+const { registrarEntrada, janelaAberta } = require('../src/lib/contato-whatsapp.ts');
+const { notificarFilaCidade } = require('../src/lib/fila.ts');
+const { gerarCobrancaTerritorio } = require('../src/lib/asaas.ts');
+
+let calls;
+beforeEach(async () => {
+  await prisma.webhookReceipt.deleteMany();
+  await prisma.outboundMessage.deleteMany();
+  await prisma.contatoWhatsapp.deleteMany();
+  await prisma.verificationRequest.deleteMany();
+  await prisma.territorySeat.deleteMany();
+  await prisma.lead.deleteMany();
+  await prisma.billingPayment.deleteMany();
+  await prisma.billingSubscription.deleteMany();
+  await prisma.territory.deleteMany();
+  await prisma.professional.deleteMany();
+  Object.assign(process.env, {
+    WHATSAPP_APP_SECRET: 'test-app-secret', WHATSAPP_PHONE_NUMBER_ID: 'test-phone',
+    WHATSAPP_VERIFY_TOKEN: 'test-verify', WHATSAPP_TOKEN: 'test-token',
+    ASAAS_ENV: 'sandbox', ASAAS_API_KEY: 'test-key', ASAAS_BILLING_ENABLED: 'true',
+    COBRANCA_CIDADES_LIBERADAS: 'sao-paulo-sp',
+  });
+  // A trava do modelo novo depende de a oferta de vaga estar AUSENTE.
+  delete process.env.OFERTA_VAGA_CIDADE_ENABLED;
+  delete process.env.PEDIDOS_GRATIS_LIMITE;
+  delete process.env.PRECO_POR_CLIENTE_CENTAVOS;
+  delete process.env.ASSINATURA_VALOR_CENTAVOS;
+  calls = [];
+  global.fetch = async (url, init) => {
+    const u = new URL(url);
+    calls.push({ path: u.pathname, method: init.method, body: init.body ? JSON.parse(init.body) : null });
+    if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) {
+      return new Response(JSON.stringify({ messages: [{ id: 'out-' + calls.length }] }), { status: 200 });
+    }
+    // Com a oferta de vaga desligada nenhuma chamada ao Asaas deve acontecer.
+    throw new Error(`Rede não permitida no teste: ${u.hostname}${u.pathname}`);
+  };
+});
+after(async () => { await prisma.$disconnect(); });
+
+function payload(id, text, from = '5511900000001') {
+  return { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: 'test-phone' }, messages: [{ id, from, type: 'text', text: { body: text } }],
+  } }] }] };
+}
+function request(data) {
+  const raw = JSON.stringify(data);
+  const sig = `sha256=${createHmac('sha256', 'test-app-secret').update(raw).digest('hex')}`;
+  return new NextRequest('http://localhost/api/whatsapp/webhook', { method: 'POST', body: raw,
+    headers: { 'x-hub-signature-256': sig, 'content-type': 'application/json' } });
+}
+const textos = () => calls.filter(c => c.body?.type === 'text').map(c => c.body.text.body);
+const criarProfissional = (extra = {}) => prisma.professional.create({ data: {
+  id: 'p1', nome: 'João Silva', whatsapp: '11900000001', territorySlug: 'sao-paulo-sp',
+  status: 'contatado', verifiedAt: new Date(), ...extra } });
+const criarCidade = () => prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP', assinaturaAtiva: true } });
+const pedidoAguardando = (extra = {}) => prisma.lead.create({ data: { whatsapp: '11955550001', territorySlug: 'sao-paulo-sp',
+  servico: 'reboco', origem: 'calculadora', verifiedAt: new Date(), consentAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL', ...extra } });
+
+// ---- proposta.ts: fonte única, parse fail-closed e helpers de texto ----
+test('proposta: padrões seguros e parse fail-closed', () => {
+  assert.equal(proposta.pedidosGratisLimite({}), 10);
+  assert.equal(proposta.pedidosGratisLimite({ PEDIDOS_GRATIS_LIMITE: '0' }), 10);
+  assert.equal(proposta.pedidosGratisLimite({ PEDIDOS_GRATIS_LIMITE: 'abc' }), 10);
+  assert.equal(proposta.pedidosGratisLimite({ PEDIDOS_GRATIS_LIMITE: '5' }), 5);
+  assert.equal(proposta.precoPorClienteCentavos({}), 2000);
+  assert.equal(proposta.precoPorClienteCentavos({ PRECO_POR_CLIENTE_CENTAVOS: '-5' }), 2000);
+  assert.equal(proposta.precoPorClienteCentavos({ PRECO_POR_CLIENTE_CENTAVOS: '3000' }), 3000);
+});
+test('proposta: assinatura em centavos com fallback para o legado em reais', () => {
+  assert.equal(proposta.assinaturaValorCentavos({}), 9700);
+  assert.equal(proposta.assinaturaValorCentavos({ ASSINATURA_VALOR_CENTAVOS: '5000' }), 5000);
+  // Sem a nova variável, aceita o legado ASAAS_VALOR_ASSINATURA (reais) convertido para centavos.
+  assert.equal(proposta.assinaturaValorCentavos({ ASAAS_VALOR_ASSINATURA: '97' }), 9700);
+  assert.equal(proposta.assinaturaValorCentavos({ ASAAS_VALOR_ASSINATURA: '120' }), 12000);
+  // A nova variável tem prioridade sobre o legado.
+  assert.equal(proposta.assinaturaValorCentavos({ ASSINATURA_VALOR_CENTAVOS: '8000', ASAAS_VALOR_ASSINATURA: '97' }), 8000);
+});
+test('proposta: formatação de reais e textos', () => {
+  assert.equal(proposta.reaisDeCentavos(2000), 'R$ 20');
+  assert.equal(proposta.reaisDeCentavos(9700), 'R$ 97');
+  assert.equal(proposta.reaisDeCentavos(123450), 'R$ 1.234,50');
+  assert.equal(proposta.textoPrecoPorCliente({}), 'R$ 20');
+  assert.equal(proposta.textoAssinaturaMensal({}), 'R$ 97');
+  assert.equal(proposta.textoClientesGratis({}), '10 clientes grátis');
+  assert.equal(proposta.textoClientesGratis({ PEDIDOS_GRATIS_LIMITE: '1' }), '1 cliente grátis');
+  // A descrição ao pedreiro nunca fala em vaga nem exclusividade.
+  assert.doesNotMatch(proposta.descricaoPropostaPedreiro({}), /vaga|exclusiv/i);
+});
+test('proposta: flag da oferta de vaga nasce fechada', () => {
+  assert.equal(proposta.ofertaVagaCidadeHabilitada({}), false);
+  assert.equal(proposta.ofertaVagaCidadeHabilitada({ OFERTA_VAGA_CIDADE_ENABLED: 'false' }), false);
+  assert.equal(proposta.ofertaVagaCidadeHabilitada({ OFERTA_VAGA_CIDADE_ENABLED: ' TRUE ' }), true);
+});
+
+// ---- Expiração de 7 dias (EXPIRED) ----
+test('EXPIRED entra nos estados válidos e tem paridade com o script de reconciliação', () => {
+  assert.ok(ESTADOS_PEDIDO_VALIDO.includes('EXPIRED'));
+  assert.deepEqual(require('../scripts/reconciliar-contadores.cjs').ESTADOS_PEDIDO_VALIDO, [...ESTADOS_PEDIDO_VALIDO]);
+});
+test('expirarPedidosAntigos marca só os pedidos aguardando que passaram do prazo', async () => {
+  await criarCidade();
+  const recente = await pedidoAguardando({ whatsapp: '11955550010', createdAt: new Date(Date.now() - 2 * 86400000) });
+  const vencido = await pedidoAguardando({ whatsapp: '11955550011', createdAt: new Date(Date.now() - (JANELA_ENTREGA_DIAS + 2) * 86400000) });
+  const entregue = await pedidoAguardando({ whatsapp: '11955550012', deliveryState: 'DELIVERED', createdAt: new Date(Date.now() - (JANELA_ENTREGA_DIAS + 2) * 86400000) });
+  const marcados = await expirarPedidosAntigos(prisma);
+  assert.equal(marcados, 1);
+  assert.equal((await prisma.lead.findUnique({ where: { id: recente.id } })).deliveryState, 'WAITING_PROFESSIONAL');
+  assert.equal((await prisma.lead.findUnique({ where: { id: vencido.id } })).deliveryState, 'EXPIRED');
+  assert.equal((await prisma.lead.findUnique({ where: { id: entregue.id } })).deliveryState, 'DELIVERED');
+});
+
+// ---- Janela de 24h do WhatsApp ----
+test('janelaAberta: fechada sem registro, aberta dentro de 24h com margem', async () => {
+  assert.equal(await janelaAberta(prisma, '5511999999999'), false);
+  const agora = new Date();
+  await registrarEntrada(prisma, '5511999999999', agora);
+  assert.equal(await janelaAberta(prisma, '5511999999999', agora), true);
+  // 23h30 depois: ainda aberta (margem de 15 min).
+  assert.equal(await janelaAberta(prisma, '5511999999999', new Date(agora.getTime() + 23.5 * 3600000)), true);
+  // 23h50 depois: já fechada pela margem.
+  assert.equal(await janelaAberta(prisma, '5511999999999', new Date(agora.getTime() + (23 * 60 + 50) * 60000)), false);
+  // 25h depois: fechada.
+  assert.equal(await janelaAberta(prisma, '5511999999999', new Date(agora.getTime() + 25 * 3600000)), false);
+});
+test('o webhook registra a entrada do número na janela de 24h, sem conteúdo', async () => {
+  await meta.POST(request(payload('wa-janela', 'oi')));
+  const contato = await prisma.contatoWhatsapp.findUnique({ where: { whatsapp: '5511900000001' } });
+  assert.ok(contato);
+  assert.ok(contato.ultimaEntradaEm instanceof Date);
+  // Guardamos só número e instante: nada do conteúdo.
+  assert.equal(JSON.stringify(contato).includes('oi'), false);
+});
+
+// ---- Trava da oferta antiga (OFERTA_VAGA_CIDADE_ENABLED ausente) ----
+test('trava: fila não convida ninguém com a oferta de vaga desligada', async () => {
+  await criarCidade();
+  await criarProfissional({ status: 'capturado' });
+  await pedidoAguardando();
+  await notificarFilaCidade('sao-paulo-sp');
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'INVITE' } }), 0);
+});
+test('trava: gerarCobrancaTerritorio não cria cobrança nem reserva de vaga', async () => {
+  await criarCidade();
+  await criarProfissional({ cpf: '52998224725' });
+  const r = await gerarCobrancaTerritorio({ professionalId: 'p1', nome: 'João Silva', whatsapp: '11900000001', cidadeLabel: 'São Paulo/SP', cpf: '52998224725' });
+  assert.equal(r.ok, false);
+  assert.equal(r.motivo, 'oferta_vaga_desabilitada');
+  assert.equal(await prisma.billingSubscription.count(), 0);
+  assert.equal(await prisma.territorySeat.count(), 0);
+  // Nenhuma chamada ao Asaas (o fetch mock jogaria erro se houvesse).
+  assert.equal(calls.length, 0);
+});
+test('trava: QUERO não cobra, liga o recebimento e não fala em vaga/exclusivo', async () => {
+  await criarCidade();
+  await criarProfissional({ status: 'contatado', cpf: null });
+  await pedidoAguardando();
+  await meta.POST(request(payload('quero-sem-oferta', 'QUERO')));
+  // Nenhuma assinatura criada e nenhuma chamada ao Asaas.
+  assert.equal(await prisma.billingSubscription.count(), 0);
+  assert.equal(calls.some(c => c.path.startsWith('/v3/')), false);
+  // Opt-in ligado e resposta com a proposta nova, sem termos da oferta antiga.
+  const p = await prisma.professional.findUnique({ where: { id: 'p1' } });
+  assert.equal(p.recebePedidos, true);
+  assert.ok(p.recebePedidosEm);
+  const todas = textos().join('\n');
+  assert.doesNotMatch(todas, /vaga|exclusiv|R\$ 97\/mês/i);
+  assert.match(todas, /RECEBER PEDIDOS|PARAR PEDIDOS|contatos de clientes/);
+});
+
+// ---- Opt-in por comando de WhatsApp (RECEBER / PARAR PEDIDOS), idempotente ----
+test('RECEBER PEDIDOS e PARAR PEDIDOS são idempotentes e com resposta clara', async () => {
+  await criarCidade();
+  await criarProfissional({ status: 'capturado', recebePedidos: false });
+  await meta.POST(request(payload('receber-1', 'RECEBER PEDIDOS')));
+  let p = await prisma.professional.findUnique({ where: { id: 'p1' } });
+  assert.equal(p.recebePedidos, true);
+  const em1 = p.recebePedidosEm;
+  assert.ok(em1);
+  // Repetir não quebra nada; segue ligado.
+  await meta.POST(request(payload('receber-2', 'RECEBER PEDIDOS')));
+  p = await prisma.professional.findUnique({ where: { id: 'p1' } });
+  assert.equal(p.recebePedidos, true);
+  assert.deepEqual(p.recebePedidosEm, em1); // não remarca quando já estava ligado
+
+  await meta.POST(request(payload('parar-1', 'PARAR PEDIDOS')));
+  p = await prisma.professional.findUnique({ where: { id: 'p1' } });
+  assert.equal(p.recebePedidos, false);
+  assert.equal(p.recebePedidosEm, null);
+  await meta.POST(request(payload('parar-2', 'PARAR PEDIDOS')));
+  p = await prisma.professional.findUnique({ where: { id: 'p1' } });
+  assert.equal(p.recebePedidos, false);
+  // PARAR PEDIDOS não cancela assinatura; a resposta explica isso.
+  assert.ok(textos().some(t => /CANCELAR ASSINATURA/.test(t)));
+});
+test('cadastro só liga recebePedidos quando o opt-in é marcado; nenhum caminho fala em vaga', async () => {
+  const { criarVerificacao, confirmarWhatsApp } = require('../src/lib/verification.ts');
+  // Opt-in NÃO marcado: perfil criado, mas sem receber contatos.
+  const url = await criarVerificacao('PROFESSIONAL', '11900000001', { nome: 'João Silva', territorySlug: 'sao-paulo-sp', recebePedidos: false });
+  const comando = new URL(url).searchParams.get('text');
+  await confirmarWhatsApp('5511900000001', comando);
+  let p = await prisma.professional.findUnique({ where: { whatsapp: '11900000001' } });
+  assert.equal(p.recebePedidos, false);
+  // Opt-in marcado para outro número: liga recebePedidos.
+  const url2 = await criarVerificacao('PROFESSIONAL', '11900000002', { nome: 'Maria Souza', territorySlug: 'sao-paulo-sp', recebePedidos: true });
+  const comando2 = new URL(url2).searchParams.get('text');
+  await confirmarWhatsApp('5511900000002', comando2);
+  const p2 = await prisma.professional.findUnique({ where: { whatsapp: '11900000002' } });
+  assert.equal(p2.recebePedidos, true);
+  assert.ok(p2.recebePedidosEm);
+  assert.doesNotMatch(textos().join('\n'), /vaga|exclusiv/i);
+});

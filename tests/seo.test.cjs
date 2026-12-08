@@ -86,8 +86,9 @@ test('city page lets the visitor calculate in place, with the city preselected, 
   const cadastro = html.slice(html.indexOf('id="para-profissionais"'));
   assert.match(cadastro, /aria-label="Cidade onde trabalha"/);
   assert.match(cadastro, /<option value="osasco-sp" class="text-ink" selected="">Osasco<\/option>/);
-  assert.match(cadastro, /Entrar na fila da minha cidade/);
-  assert.match(cadastro, /Entrar na fila não inicia cobrança/);
+  assert.match(cadastro, /Criar meu perfil grátis/);
+  assert.match(cadastro, /não inicia cobrança/);
+  assert.doesNotMatch(cadastro, /vaga exclusiva|vaga da cidade/i);
 });
 
 test('calculator schema describes the visible tool; FAQ and HowTo in the schema are exactly the visible text', async () => {
@@ -116,17 +117,20 @@ test('AI summary matches the actual methodology, without unsupported official-pr
 
 test('professional form keeps visible labels and explains consent without changing billing consent', () => {
   const { CadastroProfissional } = require('../src/components/CadastroProfissional.tsx');
-  const html = render(React.createElement(CadastroProfissional, { ufs: UFS, cidades: CIDADES }));
-  assert.equal((html.match(/<label/g) || []).length, 5);
-  assert.match(html, /Entrar na fila não inicia cobrança/);
-  assert.match(html, /R\$ 97\/mês apenas após minha confirmação/);
+  const { propostaFormulario } = require('../src/lib/proposta.ts');
+  const html = render(React.createElement(CadastroProfissional, { ufs: UFS, cidades: CIDADES, proposta: propostaFormulario() }));
+  // Dois aceites: termos (obrigatório) + opt-in de receber contatos (opcional). Seis labels ao todo.
+  assert.equal((html.match(/<label/g) || []).length, 6);
+  assert.match(html, /não inicia cobrança/);
+  assert.match(html, /Quero receber contatos de clientes/);
   assert.match(html, /cadastro-proximo-passo/);
   assert.doesNotMatch(html, /Trabalhe numa cidade vizinha/);
+  assert.doesNotMatch(html, /vaga exclusiva|vaga da cidade/i);
 });
 
 test('home and professional guide no longer promise multiple providers or a universal profit margin', () => {
   const home = render(React.createElement(require('../src/app/page.tsx').default));
-  assert.match(home, /único profissional ativo/);
+  assert.match(home, /único profissional/);
   assert.doesNotMatch(home, /orçamentos reais para comparar|Cliente aparece|Descubra em 30 segundos/);
   const guide = render(React.createElement(require('../src/app/quanto-cobrar/page.tsx').default));
   assert.doesNotMatch(guide, /FAQPage|Cobre entre|10–20%|paga mais e reclama menos/);

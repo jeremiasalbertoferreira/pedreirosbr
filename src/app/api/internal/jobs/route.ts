@@ -5,12 +5,14 @@ import { processarOutbox } from "../../../../lib/outbox";
 import { distribuirLead } from "../../../../lib/distribuicao";
 import { expirarConvites, notificarFilaCidade } from "../../../../lib/fila";
 import { processarInadimplencia } from "../../../../lib/asaas";
-import { inicioDaJanelaDeEntrega } from "../../../../lib/pedidos";
+import { inicioDaJanelaDeEntrega, expirarPedidosAntigos } from "../../../../lib/pedidos";
 
 export async function POST(req: NextRequest) {
   if (!segredoIgual(req.headers.get("authorization"), process.env.INTERNAL_JOB_TOKEN ? `Bearer ${process.env.INTERNAL_JOB_TOKEN}` : undefined)) return NextResponse.json({ ok: false }, { status: 403 });
   try {
     await processarInadimplencia();
+    // Pedido que passou do prazo de entrega vira EXPIRED: nunca é repassado e os dados não vão a ninguém.
+    await expirarPedidosAntigos(prisma);
     const leads = await prisma.lead.findMany({ where: { verifiedAt: { not: null }, consentAt: { not: null }, deliveryState: "WAITING_PROFESSIONAL", createdAt: { gte: inicioDaJanelaDeEntrega() } }, orderBy: { createdAt: "asc" }, take: 50 });
     for (const lead of leads) await distribuirLead({ leadId: lead.id });
     await expirarConvites();

@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { avaliarDemandaCidade, reservaDispensaPortao } from "./demanda";
+import { ofertaVagaCidadeHabilitada } from "./proposta";
 import { getCidade } from "./data/cidades";
 
 export function asaasConfigurado(): boolean {
@@ -139,6 +140,9 @@ async function linkDaAssinatura(subscriptionId: string): Promise<ResultadoCobran
 export async function gerarCobrancaTerritorio(opts: {
   professionalId: string; nome: string; whatsapp: string; cidadeLabel: string; cpf?: string;
 }): Promise<ResultadoCobranca> {
+  // Trava do modelo antigo: sem OFERTA_VAGA_CIDADE_ENABLED nenhuma cobrança de "vaga da cidade" é criada.
+  // Assinaturas já existentes continuam honradas (webhook/cancelamento não passam por aqui).
+  if (!ofertaVagaCidadeHabilitada()) return { ok: false, motivo: "oferta_vaga_desabilitada" };
   if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada" };
   if (!opts.cpf) return { ok: false, motivo: "cpf_ausente" };
   const professional = await prisma.professional.findUniqueOrThrow({ where: { id: opts.professionalId } });

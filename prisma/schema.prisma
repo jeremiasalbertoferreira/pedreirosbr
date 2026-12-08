@@ -109,6 +109,11 @@ model Professional {
   verifiedAt DateTime?
   consentAt DateTime?
   consentVersion String?
+  // Modelo novo (fase 1): o pedreiro escolhe receber contatos de clientes pelo WhatsApp.
+  // Opt-in explícito: nasce false e nunca é marcado por migração. Liga no cadastro (caixa opcional,
+  // aplicada na confirmação do número) ou pelo comando RECEBER PEDIDOS; desliga com PARAR PEDIDOS.
+  recebePedidos   Boolean  @default(false)
+  recebePedidosEm DateTime?
   // Perfil público opcional (/pedreiro/[slug]). Só aparece com PERFIL_PUBLICO_ENABLED=true E opt-in do pedreiro.
   // O endereço (slug) é sorteado na primeira publicação, nunca derivado do telefone; fica guardado se ele despublicar.
   perfilPublicoOptIn    Boolean  @default(false)
@@ -212,5 +217,13 @@ model WebhookReceipt {
 model SystemState {
   key String @id
   value String
+  updatedAt DateTime @updatedAt
+}
+
+/// Última mensagem recebida de um número, para a janela de 24h do WhatsApp (fases 3 e 4).
+/// Sem conteúdo da mensagem: só o número e quando ele escreveu pela última vez.
+model ContatoWhatsapp {
+  whatsapp String @id
+  ultimaEntradaEm DateTime
   updatedAt DateTime @updatedAt
 }

@@ -6,8 +6,8 @@ Responsável informado: JEAFEX Tecnologia Ltda., CNPJ 64.368.760/0001-39, contat
 
 1. A consulta à calculadora e a geração de PDF não exigem telefone.
 2. Pedidos de cópia por WhatsApp geram um link de confirmação de 30 minutos. O cadastro só se confirma quando a mensagem assinada pela Meta vem do próprio número.
-3. Compartilhar telefone e pedido com um profissional exige autorização separada, enviada na própria mensagem de confirmação ("AUTORIZO CONTATO"). A demanda comercial considera telefones distintos confirmados, não simples cliques na calculadora. O convite à fila sai quando a cidade passa no portão de demanda (mínimo de pedidos válidos ou liberação manual) e há pedido confirmado e autorizado aguardando (roteiro em `docs/ATIVACAO_COBRANCA.md`).
-4. Uma cidade pode ter apenas uma reserva de assinatura. A seleção da fila é serializada por cidade.
+3. Compartilhar telefone e pedido com um profissional exige autorização separada, enviada na própria mensagem de confirmação ("AUTORIZO CONTATO"). Cada pedido vai a um único profissional. Se não houver profissional apto, o pedido fica disponível por 7 dias e depois é marcado `EXPIRED` pelo worker: não é mais entregue, mas continua contando no histórico.
+4. **Modelo (desde 08/12/2026).** Não se vende mais "vaga exclusiva por cidade". O pedreiro tem perfil grátis e recebe contatos de clientes (opt-in `recebePedidos`): os primeiros `PEDIDOS_GRATIS_LIMITE` grátis, depois por cliente (`PRECO_POR_CLIENTE_CENTAVOS`) ou assinatura (`ASSINATURA_VALOR_CENTAVOS`). A oferta antiga (convite da fila + cobrança de vaga) está atrás da flag `OFERTA_VAGA_CIDADE_ENABLED` (padrão `false`) e é transitória até a fase 3. Ver `docs/ATIVACAO_COBRANCA.md` e `src/lib/proposta.ts`.
 5. Mensagens ficam na outbox. `SENT` significa aceitação pela API; `DELIVERED` depende de callback. Callbacks antecipados são persistidos e reconciliados.
 
 ## Configuração
@@ -22,7 +22,7 @@ Health: `/api/health`, com consulta ao banco. Resposta 200 não comprova funcion
 
 ## Cobranças
 
-Modelo confirmado: R$ 97/mês, um profissional por cidade na plataforma. Manter `ASAAS_BILLING_ENABLED=false` até canário real em sandbox, templates aprovados, reconciliação financeira e homologação comercial. `ASAAS_ENV` deve ser explícito. Nunca usar a chave de produção para teste de cobrança.
+Oferta antiga (vaga por cidade, R$ 97/mês): só roda com `OFERTA_VAGA_CIDADE_ENABLED=true` (padrão `false`) e é transitória até a fase 3. Mesmo com ela ligada, manter `ASAAS_BILLING_ENABLED=false` até canário real em sandbox, templates aprovados, reconciliação financeira e homologação comercial. `ASAAS_ENV` deve ser explícito. Nunca usar a chave de produção para teste de cobrança. A cobrança por cliente e a assinatura nova (sem vaga) entram na fase 3.
 
 Falhas financeiras ambíguas permanecem em `CREATING`/`REVIEW`. Não apague esses registros para tentar novamente. Verifique a assinatura no provedor antes de qualquer ajuste.
 

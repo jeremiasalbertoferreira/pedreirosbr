@@ -7,7 +7,8 @@
  * pedido válido na cidade, desde sempre. Pedido válido = telefone confirmado
  * (verifiedAt), repasse autorizado (consentAt) e estado de quem pediu profissional
  * (ESTADOS_PEDIDO_VALIDO). Ficam fora: PENDING_VERIFICATION, NOT_REQUESTED (só
- * pediu cópia), REVOKED (SAIR) e DUPLICATE. É uso interno; nunca é exibido.
+ * pediu cópia), REVOKED (SAIR) e DUPLICATE. EXPIRED (passou do prazo sem destino)
+ * conta no histórico, mas nunca é entregue. É uso interno; nunca é exibido.
  * A lista de estados espelha src/lib/pedidos.ts (há teste de paridade).
  *
  * Uso:
@@ -16,7 +17,7 @@
  *
  * Nunca imprime telefone, nome, conteúdo nem a URL do banco.
  */
-const ESTADOS_PEDIDO_VALIDO = ['WAITING_PROFESSIONAL', 'QUEUED', 'DELIVERED', 'REVIEW'];
+const ESTADOS_PEDIDO_VALIDO = ['WAITING_PROFESSIONAL', 'QUEUED', 'DELIVERED', 'REVIEW', 'EXPIRED'];
 
 async function pessoas(prisma, where) {
   return (await prisma.lead.findMany({ where, distinct: ['whatsapp'], select: { whatsapp: true } })).length;
@@ -40,6 +41,7 @@ async function reconciliar(prisma, { aplicar = false } = {}) {
     pendentes: await prisma.lead.count({ where: { deliveryState: 'PENDING_VERIFICATION' } }),
     revogados: await prisma.lead.count({ where: { deliveryState: 'REVOKED' } }),
     duplicados: await prisma.lead.count({ where: { deliveryState: 'DUPLICATE' } }),
+    expirados: await prisma.lead.count({ where: { deliveryState: 'EXPIRED' } }),
   };
   if (aplicar && divergentes.length) {
     await prisma.$transaction(divergentes.map(l => prisma.territory.update({ where: { slug: l.slug }, data: { leads: l.depois } })));
@@ -56,7 +58,7 @@ function imprimir({ linhas, divergentes, totais, aplicado }, aplicar) {
   console.log('');
   console.log(`Soma de Territory.leads: ${totais.somaTerritoryLeads}`);
   console.log(`Linhas na tabela Lead: ${totais.linhasLead} (válidos: ${totais.validos}; só cópia: ${totais.soCopia}; ` +
-    `aguardando confirmação: ${totais.pendentes}; revogados: ${totais.revogados}; repetidos: ${totais.duplicados})`);
+    `aguardando confirmação: ${totais.pendentes}; revogados: ${totais.revogados}; repetidos: ${totais.duplicados}; expirados: ${totais.expirados})`);
   console.log(`Cidades com diferença: ${divergentes}`);
   if (aplicado) console.log('Gravado: Territory.leads atualizado nas cidades com diferença.');
   else if (aplicar) console.log('Nada a gravar.');

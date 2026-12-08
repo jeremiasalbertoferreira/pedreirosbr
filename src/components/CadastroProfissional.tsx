@@ -4,12 +4,21 @@ import { useMemo, useState } from "react";
 import type { CidadeData } from "../lib/data/cidades";
 import type { UFData } from "../lib/data/ufs";
 
+/** Textos e números da proposta, calculados no servidor (src/lib/proposta.ts) e passados como props. */
+export interface PropostaProps {
+  gratisLimite: number;
+  precoCliente: string;
+  assinatura: string;
+  consentVersion: string;
+}
+
 interface Props {
   ufs: UFData[];
   cidades: CidadeData[];
   /** quando o cadastro aparece dentro de uma página de cidade, já nasce nela */
   ufInicial?: string;
   cidadeInicial?: string;
+  proposta: PropostaProps;
 }
 
 interface Resultado {
@@ -17,13 +26,15 @@ interface Resultado {
 }
 
 /**
- * Fila de pedreiros por cidade (fase 2). Um POST em /api/profissional e pronto —
- * o pedreiro entra na fila do território dele.
+ * Cadastro do profissional (modelo novo): perfil grátis + opt-in opcional de receber contatos
+ * de clientes. Dois aceites: termos (obrigatório) e "quero receber contatos" (opcional, desmarcado).
+ * Um POST em /api/profissional e o pedreiro confirma o número no WhatsApp.
  */
-export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial }: Props) {
+export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, proposta }: Props) {
   const [nome, setNome] = useState("");
   const [zap, setZap] = useState("");
   const [consent, setConsent] = useState(false);
+  const [recebePedidos, setRecebePedidos] = useState(false);
   const [uf, setUf] = useState(ufInicial ?? "SP");
   const [cidadeSlug, setCidadeSlug] = useState(cidadeInicial ?? "");
   const [enviando, setEnviando] = useState(false);
@@ -49,7 +60,7 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial }:
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           nome: nome.trim(), whatsapp: digitos, territorySlug: cidadeSlug, uf,
-          consent, consentVersion: "2026-09-08",
+          consent, recebePedidos, consentVersion: proposta.consentVersion,
         }),
       });
       const data = await resp.json();
@@ -84,12 +95,13 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial }:
 
   return (
     <div className="rounded-2xl bg-ink p-6 text-paper sm:p-8">
-      <p className="font-display text-xl font-bold">Entre na fila da sua cidade — grátis</p>
+      <p className="font-display text-xl font-bold">Receba clientes da sua cidade — perfil grátis</p>
       <p className="mt-2 text-sm text-paper/80">
-        Cadastre seus dados e confirme seu número no WhatsApp. A oferta de R$ 97/mês chega quando a cidade reunir
-        pedidos confirmados suficientes, houver um aguardando e a vaga estiver disponível. Entrar na fila não inicia cobrança.
+        Cadastre seus dados e confirme seu número no WhatsApp. O perfil é grátis e os primeiros {proposta.gratisLimite} clientes
+        também. Depois disso, você decide antes de pagar: {proposta.precoCliente} por cliente ou a assinatura de {proposta.assinatura}/mês.
+        Sem fidelidade, sem exclusividade e sem garantia de quantidade. Cadastrar-se não inicia cobrança.
       </p>
-      <p className="mt-3 text-sm text-paper/80">1. Cadastro gratuito · 2. Confirmação do número · 3. Oferta da vaga, quando disponível</p>
+      <p className="mt-3 text-sm text-paper/80">1. Cadastro grátis · 2. Confirmação do número · 3. Você recebe os contatos dos clientes</p>
       <div className="mt-5 grid gap-3 sm:grid-cols-2">
         <label className="block text-sm font-semibold">Seu nome
         <input
@@ -141,7 +153,11 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial }:
       </div>
       <label className="mt-4 flex cursor-pointer items-start gap-3 py-2 text-sm text-paper/90">
         <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0" />
-        <span>Li os <a className="underline" href="/termos">termos</a> e a <a className="underline" href="/politica-de-privacidade">política de privacidade</a>. Quero receber pelo WhatsApp confirmações e a oferta da vaga na minha cidade. Entrar na fila é grátis; assinatura de R$ 97/mês apenas após minha confirmação.</span>
+        <span>Li e aceito os <a className="underline" href="/termos">termos</a> e a <a className="underline" href="/politica-de-privacidade">política de privacidade</a>. Cadastrar-se é grátis e não inicia cobrança.</span>
+      </label>
+      <label className="mt-2 flex cursor-pointer items-start gap-3 py-2 text-sm text-paper/90">
+        <input type="checkbox" checked={recebePedidos} onChange={e => setRecebePedidos(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0" />
+        <span>Quero receber contatos de clientes da minha cidade pelo WhatsApp: os primeiros {proposta.gratisLimite} grátis; depois, só se eu aceitar pagar. (Opcional — você pode ligar ou desligar quando quiser.)</span>
       </label>
       <button
         aria-describedby="cadastro-proximo-passo"
@@ -149,9 +165,9 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial }:
         disabled={enviando || !consent}
         className="mt-4 w-full rounded-xl bg-accent px-6 py-3.5 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#9A3412] transition hover:translate-y-0.5 hover:shadow-none disabled:opacity-60"
       >
-        {enviando ? "Entrando na fila…" : "Entrar na fila da minha cidade"}
+        {enviando ? "Criando seu perfil…" : "Criar meu perfil grátis"}
       </button>
-      <p id="cadastro-proximo-passo" role="status" className="mt-3 text-sm text-paper/80">{!consent ? "Para continuar, leia e aceite os termos e a autorização acima." : "Após enviar, você precisará confirmar este mesmo número no WhatsApp."}</p>
+      <p id="cadastro-proximo-passo" role="status" className="mt-3 text-sm text-paper/80">{!consent ? "Para continuar, leia e aceite os termos acima." : "Após enviar, você precisará confirmar este mesmo número no WhatsApp."}</p>
       {erro && <p role="alert" className="mt-3 text-sm text-red-300">{erro}</p>}
       <p className="mt-3 text-sm text-paper/80">
         Sua cidade não aparece? <a href="/contato" className="underline">Fale com o atendimento</a>. Selecione somente uma cidade onde você realmente atende.
