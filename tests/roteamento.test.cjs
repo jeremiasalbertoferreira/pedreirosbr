@@ -18,12 +18,18 @@ require.extensions['.ts'] = (module, filename) => {
   } }).outputText, filename);
 };
 
+const { NextRequest } = require('next/server');
 const { prisma } = require('../src/lib/db.ts');
 const roteamento = require('../src/lib/roteamento.ts');
 const { distribuirLeadModeloNovo, expirarOfertasPagas, aceitarOfertaPaga, entregarPagamentoConfirmado } = require('../src/lib/modelo-novo.ts');
 const { processarOutbox } = require('../src/lib/outbox.ts');
 const { registrarEntrada } = require('../src/lib/contato-whatsapp.ts');
 const { paraFormatoInternacional } = require('../src/lib/whatsapp.ts');
+
+function publicRequest(route, body) {
+  return new NextRequest('https://pedreirosbr.com.br/api/' + route, { method: 'POST',
+    headers: { 'content-type': 'application/json', origin: 'https://pedreirosbr.com.br' }, body: JSON.stringify(body) });
+}
 
 const CPF = '52998224725';
 let calls, paymentSeq;
@@ -89,10 +95,12 @@ async function criarProfissional(extra = {}) {
 }
 function criarLead(extra = {}) {
   leadSeq++;
+  // Alcance congelado na criação (fase 9): por padrão o raio vigente (env), como faz a rota /api/lead.
+  const alcanceKm = extra.alcanceKm !== undefined ? extra.alcanceKm : roteamento.raioRoteamentoKm();
   return prisma.lead.create({ data: {
     whatsapp: extra.whatsapp || ('1195555' + String(1000 + leadSeq)), territorySlug: extra.territorySlug || 'sao-paulo-sp',
     servico: 'reboco', origem: 'calculadora', verifiedAt: new Date(), consentAt: new Date(),
-    deliveryState: 'WAITING_PROFESSIONAL', resultado: { summary: 'Reboco de parede em teste' }, ...extra,
+    deliveryState: 'WAITING_PROFESSIONAL', resultado: { summary: 'Reboco de parede em teste' }, ...extra, alcanceKm,
   } });
 }
 // Esgota a cota de grátis do profissional (entregas GRATIS/ENTREGUE confirmadas).
@@ -166,25 +174,40 @@ test('mesma cidade antes de vizinha: mesmo com um apto na vizinha, entrega ao da
   assert.equal(r.professionalId, 'sp');
 });
 
-test('vizinha entra quando não há apto na mesma cidade; fora do raio não entra (até ampliar o raio)', async () => {
+test('vizinha entra quando não há apto na mesma cidade; fora do alcance não entra', async () => {
   await criarProfissional({ id: 'gru', territorySlug: 'guarulhos-sp' }); // 14 km
-  await criarProfissional({ id: 'jun', territorySlug: 'jundiai-sp' });   // 47 km (fora do raio 40)
-  const lead = await criarLead();
+  await criarProfissional({ id: 'jun', territorySlug: 'jundiai-sp' });   // 47 km (fora do alcance 40)
+  const lead = await criarLead(); // alcance 40
   const r = await distribuirLeadModeloNovo(lead.id);
-  assert.equal(r.professionalId, 'gru', 'vizinha dentro do raio recebe');
+  assert.equal(r.professionalId, 'gru', 'vizinha dentro do alcance recebe');
 
-  // Só Jundiaí (fora do raio 40): Guarulhos para de receber, resta apenas o de fora do raio.
+  // Guarulhos para de receber: resta só Jundiaí, fora do alcance 40 → sem candidato.
   await prisma.professional.update({ where: { id: 'gru' }, data: { recebePedidos: false } });
-  const lead2 = await criarLead();
+  const lead2 = await criarLead({ alcanceKm: 40 });
   const r2 = await distribuirLeadModeloNovo(lead2.id);
   assert.equal(r2.distribuido, false);
   assert.equal(r2.motivo, 'sem_profissional_apto');
 
-  // Ampliando o raio para 60 km, Jundiaí passa a ser candidato.
-  process.env.ROTEAMENTO_RAIO_KM = '60';
-  const r3 = await distribuirLeadModeloNovo(lead2.id);
-  assert.equal(r3.distribuido, true);
+  // Um pedido autorizado com alcance 60 (congelado na criação) alcança Jundiaí.
+  const lead3 = await criarLead({ alcanceKm: 60 });
+  const r3 = await distribuirLeadModeloNovo(lead3.id);
   assert.equal(r3.professionalId, 'jun');
+});
+
+test('alcance do pedido na seleção: Jundiaí (47 km) fica fora com alcance 46 e entra com 47', async () => {
+  await criarProfissional({ id: 'jun', territorySlug: 'jundiai-sp' }); // ~46.8 km de São Paulo
+  const fora = await criarLead({ alcanceKm: 46 });
+  assert.equal((await distribuirLeadModeloNovo(fora.id)).motivo, 'sem_profissional_apto');
+  const dentro = await criarLead({ alcanceKm: 47 });
+  assert.equal((await distribuirLeadModeloNovo(dentro.id)).professionalId, 'jun');
+});
+
+test('consentimento do alcance: pedido legado (alcanceKm nulo) só vai à mesma cidade, não à vizinha', async () => {
+  await criarProfissional({ id: 'gru', territorySlug: 'guarulhos-sp' }); // 14 km
+  const legado = await criarLead({ alcanceKm: null });
+  const r = await distribuirLeadModeloNovo(legado.id);
+  assert.equal(r.distribuido, false);
+  assert.equal(r.motivo, 'sem_profissional_apto', 'pedido antigo fica restrito à própria cidade');
 });
 
 test('rodízio: alterna entre dois aptos da mesma cidade', async () => {
@@ -264,6 +287,67 @@ test('oferta sem resposta em 2 h passa ao próximo; primeiro não recebe telefon
   assert.equal(phoneVazou, false, 'o telefone do cliente não saiu em nenhuma mensagem');
   // Pedido segue aguardando até expirar nos 7 dias (nunca entregue).
   assert.equal(await ativasDoLead(lead.id), 0);
+});
+
+test('rodízio não é furado por assinante: alterna com um profissional no grátis', async () => {
+  await criarProfissional({ id: 'p-assin', status: 'assinante', cpf: CPF });
+  await prisma.billingSubscription.create({ data: { professionalId: 'p-assin', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus', subscriptionId: 'sub_a', activePaymentId: 'pay_a' } });
+  await criarProfissional({ id: 'p-gratis' });
+  const destinos = [];
+  for (let i = 0; i < 4; i++) {
+    const lead = await criarLead();
+    const r = await distribuirLeadModeloNovo(lead.id);
+    await processarOutbox();
+    destinos.push(r.professionalId);
+  }
+  // Se o assinante furasse a fila, receberia os quatro. Com rodízio puro, alterna com o do grátis.
+  assert.deepEqual(destinos, ['p-assin', 'p-gratis', 'p-assin', 'p-gratis']);
+});
+
+test('QUERO ESTE após o prazo de 2 h: oferta já expirada não cobra e segue ao próximo', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  const prof = await criarProfissional({ id: 'pz', cpf: CPF });
+  await esgotarGratis('pz');
+  const lead = await criarLead();
+  await distribuirLeadModeloNovo(lead.id);
+  await processarOutbox();
+  const oferta = await prisma.leadDelivery.findFirst({ where: { leadId: lead.id, estado: 'OFERECIDO' } });
+  await prisma.leadDelivery.update({ where: { id: oferta.id }, data: { ofertaEnviadaEm: new Date(Date.now() - 3 * 3600000) } });
+  const msg = await aceitarOfertaPaga(prof);
+  assert.match(msg, /expirou/i);
+  const d = await prisma.leadDelivery.findUnique({ where: { id: oferta.id } });
+  assert.equal(d.estado, 'EXPIRADO');
+  assert.equal(d.paymentId, null, 'nada foi cobrado após o prazo');
+  assert.equal(calls.filter(c => c.path === '/v3/payments' && c.method === 'POST').length, 0);
+  assert.equal((await prisma.lead.findUnique({ where: { id: lead.id } })).deliveryState, 'WAITING_PROFESSIONAL');
+});
+
+test('grátis por profissional: esgotar um mantém o outro da mesma cidade elegível para grátis', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ id: 'g-a' });
+  await esgotarGratis('g-a'); // g-a esgotou o grátis
+  await criarProfissional({ id: 'g-b' }); // g-b ainda tem grátis
+  const lead = await criarLead();
+  const r = await distribuirLeadModeloNovo(lead.id);
+  assert.equal(r.professionalId, 'g-b', 'o rodízio leva ao que nunca recebeu');
+  assert.equal(r.tipo, 'GRATIS', 'a cota grátis é contada por profissional');
+});
+
+test('API /api/lead popula o ofício do serviço e o alcance; o roteamento respeita o ofício', async () => {
+  const leadRoute = require('../src/app/api/lead/route.ts');
+  const input = { whatsapp: '11911112222', territorySlug: 'sao-paulo-sp', uf: 'SP', servico: 'reboco',
+    valores: { area: 40, acabamento: 'liso' }, consentVersion: '2026-12-09', quoteConsent: true };
+  const resp = await leadRoute.POST(publicRequest('lead', input));
+  assert.equal(resp.status, 200);
+  const lead = await prisma.lead.findFirst({ where: { whatsapp: '11911112222' } });
+  assert.equal(lead.oficio, 'reboco', 'a rota derivou o ofício do serviço');
+  assert.equal(lead.alcanceKm, 40, 'a rota congelou o alcance vigente');
+  // Simula a confirmação (verificação) e roteia.
+  await prisma.lead.update({ where: { id: lead.id }, data: { verifiedAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL' } });
+  await criarProfissional({ id: 'so-pintor', perfilOficios: ['pintura'] });
+  assert.equal((await distribuirLeadModeloNovo(lead.id)).distribuido, false, 'pintor estrito não atende reboco');
+  await criarProfissional({ id: 'rebocador', perfilOficios: ['reboco'] });
+  assert.equal((await distribuirLeadModeloNovo(lead.id)).professionalId, 'rebocador');
 });
 
 test('índice parcial: nunca duas entregas ativas para o mesmo pedido', async () => {

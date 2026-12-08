@@ -342,8 +342,8 @@ test('nominal: cliente responde NÃO → encerra (REVOKED), ninguém recebe', as
   await criarProfissional({ id: 'p2', whatsapp: '11999990002', cpf: CPF });
   const lead = await criarLead({ whatsapp: '11955551299', preferredProfessionalId: 'p1' });
   await distribuirLeadModeloNovo(lead.id);
+  await registrarEntrada(prisma, '5511955551299', new Date()); // janela do cliente aberta ANTES do envio (texto livre só sai na janela)
   await processarOutbox(); // envia a pergunta ao cliente (pré-condição para aceitar a resposta)
-  await registrarEntrada(prisma, '5511955551299', new Date());
   await texto('NÃO', { from: '5511955551299' });
   const l = await prisma.lead.findUnique({ where: { id: lead.id } });
   assert.equal(l.nominalFallback, 'RECUSADO');

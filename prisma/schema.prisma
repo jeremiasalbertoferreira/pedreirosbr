@@ -77,9 +77,13 @@ model Lead {
   servico     String
   descricao   String?
   // Roteamento por ofício (fase 9): ofício do pedido (id de src/oficios/especialidades.ts), OPCIONAL.
-  // Quando preenchido, só profissionais com ofício compatível (ou generalistas) são candidatos; nulo =
-  // sem filtro de ofício (comportamento atual). Nenhuma via de produção o preenche ainda — campo dormente.
+  // Derivado do serviço da calculadora quando há correspondência confiável; nulo = sem filtro de ofício.
   oficio      String?
+  // Alcance de roteamento AUTORIZADO (fase 9), em km, CONGELADO na criação do pedido conforme o texto de
+  // consentimento que o cliente leu. A distribuição usa ESTE valor, não o env do momento: assim o pedido
+  // nunca vai além do que o cliente autorizou. Nulo = pedido legado (criado antes da fase 9) → só a mesma
+  // cidade (0 km), honrando o consentimento anterior ("profissional da cidade").
+  alcanceKm   Int?
   territorySlug String
   whatsapp    String
   origem      String   // "calculadora" | "orcamento_pdf" | "pagina_cidade"

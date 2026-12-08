@@ -20,6 +20,34 @@ export const ESPECIALIDADES = [
 
 export type EspecialidadeId = (typeof ESPECIALIDADES)[number]["id"];
 
+/**
+ * Ofício do PEDIDO derivado do slug do serviço/quantidade da calculadora (fase 9). Só mapeia o que tem
+ * correspondência CONFIÁVEL com uma especialidade; o resto fica null (sem filtro de ofício). Conservador de
+ * propósito: um mapeamento fraco restringiria candidatos sem o dono ter especificado. Como `oficioCompativel`
+ * trata perfil sem especialidade e "pedreiro (geral)" como compatíveis, só filtra quem marcou especialidades
+ * estritas que excluem o ofício do pedido.
+ */
+const SERVICO_PARA_OFICIO: Record<string, EspecialidadeId> = {
+  // serviços (oficios/pedreiro.ts)
+  reboco: "reboco",
+  muro: "alvenaria",
+  pintura: "pintura",
+  telhado: "telhado",
+  // quantidades (lib/quantidades)
+  "tijolos-e-blocos": "alvenaria",
+  "pisos-e-azulejos": "azulejista",
+  telhas: "telhado",
+  "inclinacao-de-telhado": "telhado",
+  contrapiso: "contrapiso",
+  concreto: "contrapiso",
+};
+
+/** Devolve o ofício confiável para um slug de serviço/quantidade, ou null quando não há correspondência. */
+export function oficioDoServico(servico: string | null | undefined): EspecialidadeId | null {
+  if (!servico) return null;
+  return SERVICO_PARA_OFICIO[servico] ?? null;
+}
+
 const semAcento = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 /** Nomes públicos das especialidades guardadas, na ordem da lista; ids desconhecidos somem. */

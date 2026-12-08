@@ -19,9 +19,10 @@ Um profissional é candidato a um pedido quando, cumulativamente:
 
 1. **Mesma cidade antes de vizinha.** Só se recorre às cidades vizinhas quando não há (ou se esgotaram) os
    aptos da própria cidade.
-2. Entre os de mesmo nível: **assinante em dia primeiro** (comportamento já existente); depois **rodízio
-   justo** — quem recebeu/foi oferecido um pedido há mais tempo vai primeiro; empate resolvido por um id
-   estável. Assim dois aptos iguais se alternam.
+2. Entre os de mesmo nível: **rodízio justo** — quem recebeu/foi oferecido um pedido há mais tempo vai
+   primeiro; empate resolvido por um id estável. Assim dois aptos iguais se alternam. A **assinatura não dá
+   prioridade de fila**: ela decide só o *tipo* da entrega (ver abaixo), nunca fura o rodízio de quem espera
+   há mais tempo na mesma cidade.
 3. **Pedido nominal** (fase 8, "Pedir orçamento a [Nome]") continua indo primeiro ao profissional nomeado;
    só vai a outro se o cliente autorizar (SIM).
 
@@ -46,18 +47,41 @@ O pedido pode ter um **ofício** (`Lead.oficio`, opcional — um id de `src/ofic
 - profissional marcado como **"pedreiro" (geral)** casa com qualquer ofício;
 - senão, o ofício do pedido precisa estar entre as especialidades do perfil (`perfilOficios`).
 
-Quando o pedido **não tem** ofício, não há filtro de ofício (comportamento atual). Hoje **nenhuma via de
-produção preenche `Lead.oficio`** — o campo é dormente, aguardando a captura do ofício no pedido do cliente
-em uma fase futura. A coluna é nula e aditiva (migração segura em produção).
+Quando o pedido **não tem** ofício, não há filtro de ofício. A rota `/api/lead` **deriva o ofício do serviço
+da calculadora** quando há correspondência confiável (`oficioDoServico`, em `src/oficios/especialidades.ts`);
+serviços sem correspondência clara ficam **sem ofício** (null). Como generalista e "pedreiro (geral)" casam
+com tudo, só é filtrado quem marcou especialidades estritas que excluem o ofício do pedido. A coluna
+`Lead.oficio` é nula e aditiva (migração segura em produção).
+
+## Alcance autorizado (consentimento)
+
+O cliente autoriza o compartilhamento "com um profissional da sua cidade **ou de uma cidade próxima da
+região**". Esse alcance é **congelado no pedido** (`Lead.alcanceKm`) no momento da criação, com o valor de
+`ROTEAMENTO_RAIO_KM` vigente — e é esse valor, não o env do momento da distribuição, que a seleção e o envio
+usam. Assim o pedido **nunca vai além do que o cliente consentiu**, mesmo que o operador mude o raio depois.
+
+Pedidos **legados** (criados antes desta fase, `alcanceKm` nulo) e pedidos **nominais** ("Pedir orçamento a
+[Nome]") ficam restritos à **mesma cidade** (alcance 0), honrando o texto que o cliente leu. UF sem cidade
+definida também fica em 0 (não há sede/raio).
 
 ## Oferta paga: prazo de aceite de 2 h
 
 A oferta paga (sem telefone) que **não recebe QUERO ESTE em 2 h** expira e o pedido **passa ao próximo
-candidato**. Esse prazo é o `OFERTA_PRAZO_ACEITE_HORAS`.
+candidato**. Esse prazo é o `OFERTA_PRAZO_ACEITE_HORAS`. O limite é aplicado dos **dois lados**, de forma
+atômica: o worker só expira uma oferta que ainda está `OFERECIDO` e não entrou em emissão (`CRIANDO`), e o
+próprio QUERO ESTE recusa (sem cobrar) se chegar depois do prazo — assim não há corrida entre expirar e
+emitir o Pix.
 
 Importante: a partir do QUERO ESTE, a cobrança já emitida (estado `AGUARDANDO_PAGAMENTO`) **mantém o prazo de
 24 h para pagamento** — o prazo de aceite de 2 h não encurta o prazo de pagamento. Pagamento confirmado
 **depois** da expiração **não entrega** o contato: vai a revisão/estorno (comportamento atual).
+
+## Teto diário
+
+O teto de entregas de telefone por profissional em 24 h (`PEDIDOS_POR_DIA_MAX`) continua valendo e é aplicado
+**sob a trava por profissional** (contando entregas confirmadas nas últimas 24 h mais as em voo), inclusive
+nas entregas nominais — assim um lote concorrente não ultrapassa o teto. A oferta paga (sem telefone) não
+entra no teto.
 
 ## Máximo de profissionais por pedido
 
@@ -75,7 +99,7 @@ worker, que roda com frequência), de forma idempotente: a oferta sai em bem men
 
 | Variável | Padrão | Faixa | Efeito |
 | --- | --- | --- | --- |
-| `ROTEAMENTO_RAIO_KM` | `40` | `0`–`80` | Raio (km) de busca por cidades vizinhas quando a mesma cidade não basta. Valor fora da faixa ou inválido cai no padrão (fail-closed). `0` desliga as vizinhas (só a mesma cidade). |
+| `ROTEAMENTO_RAIO_KM` | `40` | `0`–`80` | Raio (km) de busca por cidades vizinhas, **congelado em cada pedido novo na criação** (`Lead.alcanceKm`). Mudar o env afeta só os pedidos criados depois; os em andamento mantêm o alcance que o cliente consentiu. Valor fora da faixa ou inválido cai no padrão (fail-closed). `0` desliga as vizinhas (só a mesma cidade). |
 | `OFERTA_PRAZO_ACEITE_HORAS` | `2` | `>0`–`24` | Horas para o profissional aceitar (QUERO ESTE) uma oferta paga antes de ela expirar e o pedido passar ao próximo. Não encurta o prazo de 24 h de pagamento de uma cobrança já emitida. |
 
 ## Dados de coordenadas

@@ -8,8 +8,7 @@ import { janelaAberta } from "./contato-whatsapp";
 import { cidadeTemAssinanteAtivo } from "./pedidos";
 import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
 import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
-import { elegivelParaEntrega, revisarEntregaPaga } from "./modelo-novo";
-import { cidadeAtendePedido } from "./roteamento";
+import { elegivelParaEntrega, revisarEntregaPaga, liberarOfertaNaoEnviada } from "./modelo-novo";
 import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
@@ -49,17 +48,28 @@ export async function processarOutbox() {
   if (!whatsappConfigurado()) return { processed: 0 };
   // Usar o relógio do banco em UTC (formato do Prisma) evita atrasos por
   // arredondamento de milissegundos ou diferença de horário entre servidores.
+  // Prioriza a oferta ao profissional e a entrega do telefone (OFERTA/LEAD) sobre o resto (fase 9: a oferta
+  // deve sair logo após o consentimento). Dentro de cada prioridade, o mais antigo primeiro.
   const pending = await prisma.$queryRaw<OutboundMessage[]>`
     SELECT * FROM "OutboundMessage"
     WHERE state = 'PENDING' AND "nextAttemptAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::timestamp(3)
       AND (kind <> 'BILLING' OR ${avisosFinanceirosHabilitados()})
-    ORDER BY "createdAt" ASC LIMIT 10
+    ORDER BY CASE WHEN kind IN ('OFERTA', 'LEAD') THEN 0 ELSE 1 END, "createdAt" ASC LIMIT 10
   `;
   let processed = 0;
   for (const job of pending) {
     const claimed = await prisma.outboundMessage.updateMany({ where: { key: job.key, state: "PENDING" }, data: { state: "SENDING", attempts: { increment: 1 } } });
     if (!claimed.count) continue;
     const payload = job.payload as Record<string, string>;
+    // Pergunta de fallback nominal ao CLIENTE (fase 8): texto livre, só sai na janela de 24 h do cliente.
+    // Fora da janela, adia (tenta de novo em 1 h) em vez de falhar: o pedido continua PERGUNTADO (coerente)
+    // e, se a janela não reabrir, expira naturalmente nos 7 dias. Nunca libera o pedido a outro sem o SIM.
+    if (job.kind === "TEXT" && job.key.startsWith("nominal-ask:")) {
+      if (!(await janelaAberta(prisma, paraFormatoInternacional(job.recipient)))) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 3600000) } });
+        continue;
+      }
+    }
     // Disjuntor de qualidade do WhatsApp (fase 7): convite é mensagem NÃO transacional. Com RED/flag,
     // segura o envio (tenta de novo em 1 h) sem marcar REVIEW. Ofertas/entrega/cobrança não passam aqui.
     if (job.kind === "INVITE" && mensagensNaoTransacionaisSuspensas()) {
@@ -116,13 +126,17 @@ export async function processarOutbox() {
         continue;
       }
     } else if (job.kind === "OFERTA") {
-      // Oferta paga sem telefone. Só vale enquanto o pedido está OFERECIDO e dentro do prazo.
+      // Oferta paga sem telefone. Só vale enquanto o pedido está OFERECIDO e o profissional segue apto na hora
+      // do envio: mesma checagem de aptidão da seleção (verificado, não bloqueado, cidade no alcance do
+      // pedido, recebePedidos, consentimento vivo) — assim um profissional bloqueado/pausado após a seleção
+      // não recebe a oferta. elegivelParaEntrega traz o status bloqueado e o alcance autorizado do pedido.
       const entrega = await prisma.leadDelivery.findUnique({ where: { id: payload.leadDeliveryId }, include: { lead: true, professional: true } });
-      const viva = !!entrega && entrega.estado === "OFERECIDO" && !!entrega.professional.verifiedAt &&
-        entrega.professional.recebePedidos && cidadeAtendePedido(entrega.professional.territorySlug, entrega.lead.territorySlug) &&
-        entrega.professional.whatsapp === job.recipient && podeRepassar(entrega.lead);
+      const viva = !!entrega && entrega.estado === "OFERECIDO" && entrega.professional.whatsapp === job.recipient &&
+        elegivelParaEntrega(entrega.professional, entrega.lead, { exigeRecebePedidos: true });
       // Revalida a cobrança: se foi desligada depois de a oferta nascer, não cobra — vai a revisão.
       if (!viva || !cobrancaLigadaOutbox()) {
+        // Não prende o pedido: libera a oferta não enviada (volta à fila para o próximo apto) e arquiva o job.
+        if (entrega) await liberarOfertaNaoEnviada(entrega.id, entrega.leadId);
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }
@@ -153,6 +167,9 @@ export async function processarOutbox() {
           leadId: payload.leadId, professionalId: payload.professionalId, deliveryId: payload.leadDeliveryId,
           dados: { oferta: "paga", servico: entrega.lead.servico } });
       }
+      // Falha no envio da oferta: não prende o pedido até os 7 dias — libera a oferta ainda OFERECIDO para
+      // seguir ao próximo apto. A oferta não leva telefone, então reofertar não vaza contato.
+      if (!(resultadoOferta.ok && resultadoOferta.messageId)) await liberarOfertaNaoEnviada(entrega.id, entrega.leadId);
       await prisma.outboundMessage.update({ where: { key: job.key }, data: {
         state: resultadoOferta.ok && resultadoOferta.messageId ? "SENT" : "REVIEW", messageId: resultadoOferta.messageId,
       } });

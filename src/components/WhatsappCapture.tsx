@@ -119,7 +119,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
             <option value="">Minha cidade não está na lista</option>
             {cidadesDaUF.map((c) => <option key={c.slug} value={c.slug}>{c.nome}</option>)}
           </select>
-          <span className="mt-2 block text-xs font-normal text-paper/80">O cálculo não muda. A cidade serve para encaminhar o pedido ao profissional de lá, quando houver, se você autorizar abaixo.</span>
+          <span className="mt-2 block text-xs font-normal text-paper/80">O cálculo não muda. A cidade serve para encaminhar o pedido a um profissional de lá ou de uma cidade próxima da região, quando houver, se você autorizar abaixo.</span>
         </label>
       )}
       <label className="mt-4 flex cursor-pointer items-start gap-3 py-2 text-sm text-paper/90">
@@ -131,12 +131,12 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
           onChange={(e) => setQuerOrcamentos(e.target.checked)}
         />
         <span>
-          Autorizo compartilhar meu telefone e pedido para contato sobre orçamento. Meu contato vai para <strong className="text-paper">um profissional por vez</strong>; o profissional pode pagar uma taxa ao PedreirosBR para recebê-lo. Se ele não aceitar, podemos oferecer a outro; só quem aceitar recebe meu telefone. O pedido vale por 7 dias.
+          Autorizo compartilhar meu telefone e pedido para contato sobre orçamento. Meu contato vai para <strong className="text-paper">um profissional por vez</strong> da minha cidade ou de uma cidade próxima da região; o profissional pode pagar uma taxa ao PedreirosBR para recebê-lo. Se ele não aceitar, podemos oferecer a outro; só quem aceitar recebe meu telefone. O pedido vale por 7 dias.
           <span className="block text-xs text-paper/80">({resumo})</span>
         </span>
       </label>
       {territorio.slug.startsWith("uf-") && <p className="mt-2 text-xs text-paper/80">Escolha sua cidade acima para poder solicitar contato do profissional, quando disponível.</p>}
-      <p className="mt-3 text-xs text-paper/80">Ao confirmar no WhatsApp, você solicita esta simulação. Compartilhamos seu telefone com o profissional da cidade somente se marcar a opção acima. <a className="underline" href="/politica-de-privacidade">Privacidade</a>.</p>
+      <p className="mt-3 text-xs text-paper/80">Ao confirmar no WhatsApp, você solicita esta simulação. Compartilhamos seu telefone com um profissional da cidade ou de uma cidade próxima da região somente se marcar a opção acima. <a className="underline" href="/politica-de-privacidade">Privacidade</a>.</p>
       {erro && <p role="alert" className="mt-3 text-sm text-red-300">{erro}</p>}
     </div>
   );
