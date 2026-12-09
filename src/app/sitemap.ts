@@ -5,6 +5,11 @@ import { UFS } from "../lib/data/ufs";
 import { QUANTIDADES } from "../lib/quantidades";
 import { cidadesIndexaveis } from "../lib/seo/indexacao";
 
+// Fase 13: o sitemap lista só as células indexáveis, decididas em runtime (indexavel + disjuntor
+// seo:noindex_forcado). Por isso é dinâmico — reflete as mudanças de sinais e do disjuntor sem redeploy,
+// com o mesmo cache curto (INDEX_CACHE_TTL_MS) da página de cidade. Sem ISR/lastModified artificial.
+export const dynamic = "force-dynamic";
+
 /** URLs públicas canônicas. Sem lastModified artificial a cada build. */
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
   const oficio = getOficioAtivo();

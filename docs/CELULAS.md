@@ -9,10 +9,13 @@ Sem PII em nenhum ponto: tudo é contagem/estado.
 
 ## 1. Coluna `oficio`
 
-- `Professional.oficio`, `Evento.oficio` e `Celula.oficio` têm padrão `"pedreiro"`.
-- `Lead.oficio` já existe desde a fase 9 (OPCIONAL, nulo = sem filtro de ofício no roteamento). **Não foi
-  alterado** nesta fase para não mudar o comportamento de roteamento: para a célula, um pedido sem ofício
-  conta no ofício ativo da instância.
+- `Professional.oficio`, `Evento.oficio` e `Celula.oficio` têm padrão `"pedreiro"` — taxonomia do ofício
+  VERTICAL (= `OFICIO_SLUG` da instância). A célula conta por `Evento.oficio` (vertical).
+- `Lead.oficio` ganhou `@default("pedreiro")` (migração segura `SET DEFAULT`, sem rewrite). **É taxonomia
+  distinta**: guarda a ESPECIALIDADE do pedido (reboco, alvenaria…, id de `especialidades.ts`), não o
+  vertical. A semântica de roteamento é preservada: o código grava `oficio` EXPLICITAMENTE (null = sem
+  filtro de ofício), então o default só vale para inserts que omitam a coluna — o roteamento não muda. Por
+  isso os eventos (`pedido_*`) NÃO recebem `Lead.oficio`: propagá-lo corromperia a célula do vertical.
 - O ofício ativo da instância vem de `OFICIO_SLUG` (padrão `pedreiro`).
 
 ## 2. Célula e máquina de estados (`src/lib/celulas/`)
@@ -66,16 +69,22 @@ com **cache curto** (`INDEX_CACHE_TTL_MS`, padrão 60 s).
 
 Overrides e disjuntor (precedência de cima para baixo):
 
-1. `SEO_INDEX_CIDADES_SEMPRE` (env) — slugs que **sempre** indexam. Vence tudo. Use para cidades de lançamento.
-2. `seo:noindex_forcado` (SystemState, **disjuntor do operador**) — tira cidades do índice ao vivo, sem
+1. `seo:noindex_forcado` (SystemState, **disjuntor do operador**) — tira cidades do índice ao vivo, sem
    redeploy, via `POST /api/internal/operations` ação `seo_noindex_forcado`, body `{ "cidades": ["slug", ...] }`
-   (lista vazia limpa). Exige o token do dono quando `OWNER_OPERATIONS_TOKEN` está configurado.
+   (lista vazia limpa). Exige o token do dono quando `OWNER_OPERATIONS_TOKEN` está configurado. **Vence tudo**,
+   inclusive o SEMPRE — é a remoção de emergência (spam/jurídico).
+2. `SEO_INDEX_CIDADES_SEMPRE` (env) — slugs que **sempre** indexam. Use para cidades de lançamento.
 3. `SEO_NOINDEX_CIDADES=lista` + `SEO_NOINDEX_CIDADES_LISTA` (env) — noindex forçado por env (override legado).
 4. Caso contrário, decide `indexavel(célula)`.
 
-**Fail-safe**: erro/timeout ao medir os sinais **não** desindexa — as cidades sem override seguem indexadas
-(nunca derrubar páginas por falha). Em banco de lançamento/vazio (zero atividade), as cidades sem sinal ficam
-noindex por regra (anti-doorway); use `SEO_INDEX_CIDADES_SEMPRE` para abrir as cidades de lançamento.
+O **sitemap é `force-dynamic`**: reflete em runtime a decisão (sinais + disjuntor) sem redeploy, com o
+mesmo cache curto (`INDEX_CACHE_TTL_MS`) da página de cidade.
+
+**Fail-safe**: o disjuntor falha FECHADO — em erro de banco usa o último valor bom conhecido; sem ele, o
+override por env `SEO_NOINDEX_CIDADES=lista` (imune a banco) é o fallback oficial de emergência. A MEDIÇÃO
+falha para a última decisão boa (ou mantém index na partida fria — nunca derruba páginas por falha
+transitória). Em banco de lançamento/vazio (zero atividade), as cidades sem sinal ficam noindex por regra
+(anti-doorway); use `SEO_INDEX_CIDADES_SEMPRE` para abrir as cidades de lançamento.
 
 Critérios configuráveis:
 

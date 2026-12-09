@@ -287,10 +287,13 @@ test('noindex de cidades: listas normalizadas aceitam só slugs de cidade existe
   assert.equal(noindexLib.lerConfigNoindex({}).modo, 'off');
 });
 
-test('noindex de cidades: sitemap segue estático (sem ISR); a página de cidade é dinâmica por requisição mas sem ISR', () => {
-  // O sitemap não exibe cobrança: segue estático, sem dynamic nem revalidate.
+test('indexação: sitemap é dinâmico (reflete runtime/disjuntor, sem ISR); a página de cidade é force-dynamic sem ISR', () => {
+  // Fase 13: o sitemap decide a indexação em runtime (indexavel + disjuntor), então é force-dynamic,
+  // nunca ISR (revalidate) — reflete mudanças de sinais e do disjuntor sem redeploy.
   const sitemap = fs.readFileSync('src/app/sitemap.ts', 'utf8');
-  assert.doesNotMatch(sitemap, /export const (revalidate|dynamic)\b/, 'src/app/sitemap.ts');
+  assert.match(sitemap, /export const dynamic\s*=\s*["']force-dynamic["']/, 'sitemap deve ser force-dynamic');
+  assert.doesNotMatch(sitemap, /export const revalidate\b/, 'sitemap não deve usar ISR');
+  assert.equal(require('../src/app/sitemap.ts').dynamic, 'force-dynamic');
   assert.equal(require('../src/app/sitemap.ts').revalidate, undefined);
   // A página de cidade mostra o estado da cobrança e por isso lê o ambiente a cada requisição
   // (fase 3b): force-dynamic, nunca ISR (revalidate). O noindex (off por padrão) continua sem mudar nada.

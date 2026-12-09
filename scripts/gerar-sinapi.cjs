@@ -31,6 +31,12 @@ function main() {
   const linhas = bruto.filter(
     (r) => r && r.NC === "3" && typeof r.D1C === "string" && typeof r.V === "string" && /custo m/i.test(String(r.D2N || "")),
   );
+  // Agregado NACIONAL oficial (nível territorial Brasil, NC="1"), quando o extrato o trouxer. Hoje o
+  // extrato só tem UFs; então fica null e a página usa a média das UFs, rotulada como tal.
+  const linhaBrasil = bruto.find(
+    (r) => r && (r.NC === "1" || /^brasil$/i.test(String(r.D1N || r.NN || ""))) && typeof r.V === "string" && /custo m/i.test(String(r.D2N || "")),
+  );
+  const nacional = linhaBrasil && Number.isFinite(Number(linhaBrasil.V)) ? Math.round(Number(linhaBrasil.V) * 100) / 100 : null;
   const meses = [...new Set(linhas.map((r) => `${r.D3C}|${r.D3N}`))];
   if (meses.length !== 1) throw new Error(`Esperado 1 mês de referência, veio: ${meses.join(", ")}`);
   const [mesCodigo, mesNome] = meses[0].split("|");
@@ -84,6 +90,12 @@ ${linhasTs}
  * NÃO é o agregado nacional ponderado do IBGE: é a média aritmética entre os estados.
  */
 export const SINAPI_MEDIA_UFS = ${media};
+
+/**
+ * Agregado NACIONAL oficial (Brasil) do SINAPI/IBGE, quando presente no extrato — senão null.
+ * O extrato atual traz só as UFs, então a página usa SINAPI_MEDIA_UFS, rotulada como "média dos estados".
+ */
+export const SINAPI_NACIONAL: number | null = ${nacional === null ? "null" : nacional};
 
 export function getSinapi(uf?: string | null): SinapiUF | undefined {
   if (!uf) return undefined;

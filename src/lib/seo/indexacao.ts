@@ -19,6 +19,7 @@ import { CIDADES, getCidade, type CidadeData } from "../data/cidades";
 import { getSinapi } from "../data/sinapi";
 import { getOficioAtivo } from "../../oficios";
 import { FILTRO_PERFIL_PUBLICO } from "../perfil-publico/dados";
+import { perfilPublicoHabilitado } from "../perfil-publico/config";
 import { lerCriteriosIndexacao } from "../celulas/config";
 import { indexavel, type SinaisIndexacao } from "../celulas/indexavel";
 import { lerConfigNoindex } from "./noindex-cidades";
@@ -62,8 +63,13 @@ export const coletorIndexacaoPrisma: ColetorIndexacao = async (slugs, oficio) =>
   const desdeCalc = new Date(Date.now() - cfg.calculosDias * dia);
   const desdeCons = new Date(Date.now() - cfg.consentidosDias * dia);
   const pedidas = new Set(slugs);
+  // Critério (a) só conta perfis publicados se o recurso de perfil público estiver LIGADO na instância —
+  // com ele desligado, nenhum perfil aparece na página, então não deve somar critério de indexação.
+  const perfilLigado = perfilPublicoHabilitado();
   const [publicados, calcs, cons] = await Promise.all([
-    prisma.professional.groupBy({ by: ["territorySlug"], where: { ...FILTRO_PERFIL_PUBLICO, oficio }, _count: { _all: true } }),
+    perfilLigado
+      ? prisma.professional.groupBy({ by: ["territorySlug"], where: { ...FILTRO_PERFIL_PUBLICO, oficio }, _count: { _all: true } })
+      : Promise.resolve([] as { territorySlug: string; _count: { _all: number } }[]),
     prisma.evento.groupBy({ by: ["territorySlug"], where: { oficio, tipo: "calculo_concluido", createdAt: { gte: desdeCalc } }, _count: { _all: true } }),
     prisma.evento.groupBy({ by: ["territorySlug"], where: { oficio, tipo: "pedido_consentido", createdAt: { gte: desdeCons } }, _count: { _all: true } }),
   ]);
@@ -80,14 +86,25 @@ export const coletorIndexacaoPrisma: ColetorIndexacao = async (slugs, oficio) =>
   return mapa;
 };
 
-/** Lê o disjuntor `seo:noindex_forcado` (lista de slugs) do SystemState. Vazio em erro. */
+// Último valor BOM do disjuntor e da decisão completa, para falhar FECHADO (sem reindexar remoções de
+// emergência) quando o banco cai no meio de uma consulta.
+let ultimoForcadoBom: Set<string> | null = null;
+let ultimaDecisaoBoa: Set<string> | null = null;
+
+/**
+ * Lê o disjuntor `seo:noindex_forcado` (lista de slugs) do SystemState. Em ERRO, devolve o ÚLTIMO valor bom
+ * conhecido (fail-closed): uma remoção de emergência não some só porque o banco oscilou. Sem valor prévio,
+ * devolve vazio — e aí o override por env (SEO_NOINDEX_CIDADES=lista), imune a banco, é o fallback oficial.
+ */
 async function lerForcadoDoBanco(): Promise<Set<string>> {
   try {
     const { prisma } = await import("../db");
     const row = await prisma.systemState.findUnique({ where: { key: NOINDEX_FORCADO_KEY } });
-    return parseLista(row?.value);
+    const set = parseLista(row?.value);
+    ultimoForcadoBom = set;
+    return set;
   } catch {
-    return new Set();
+    return ultimoForcadoBom ?? new Set();
   }
 }
 
@@ -142,8 +159,9 @@ async function calcularIndexaveis(slugs: string[], opts: OpcoesIndexacao): Promi
   for (const slug of slugs) {
     const c = getCidade(slug);
     if (!c) continue;
-    if (sempre.has(slug)) { indexaveis.add(slug); continue; } // override: sempre indexa (vence tudo)
+    // Precedência: o DISJUNTOR do operador (noindex de emergência) vence tudo, inclusive SEMPRE.
     if (forcado.has(slug)) continue; // disjuntor do operador: noindex
+    if (sempre.has(slug)) { indexaveis.add(slug); continue; } // override: sempre indexa
     if (modo !== "off" && lista.has(slug)) continue; // override por env: noindex
     precisaSinais.push(c);
   }
@@ -166,10 +184,14 @@ async function calcularIndexaveis(slugs: string[], opts: OpcoesIndexacao): Promi
       };
       if (indexavel(dados, cfg)) indexaveis.add(c.slug);
     }
+    if (!opts.coletor) ultimaDecisaoBoa = new Set(indexaveis); // guarda a última medição boa (caminho real)
   } catch (erro) {
-    // Fail-safe: nunca desindexar por falha de medição. As cidades sem override seguem indexadas.
-    console.error("[seo] falha ao medir sinais de indexação; mantendo index.", erro);
-    for (const c of precisaSinais) indexaveis.add(c.slug);
+    // Falha de medição: NÃO desindexar por falha. Usa a última decisão boa quando existe; sem ela
+    // (partida fria), mantém index (nunca derruba página por falha transitória). O disjuntor e os
+    // overrides acima já foram aplicados e permanecem respeitados.
+    console.error("[seo] falha ao medir sinais de indexação; usando última decisão boa/mantendo index.", erro);
+    const base = !opts.coletor ? ultimaDecisaoBoa : null;
+    for (const c of precisaSinais) if (!base || base.has(c.slug)) indexaveis.add(c.slug);
   }
   return indexaveis;
 }

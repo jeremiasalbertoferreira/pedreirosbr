@@ -76,9 +76,14 @@ model Lead {
   id          String   @id @default(cuid())
   servico     String
   descricao   String?
-  // Roteamento por ofício (fase 9): ofício do pedido (id de src/oficios/especialidades.ts), OPCIONAL.
-  // Derivado do serviço da calculadora quando há correspondência confiável; nulo = sem filtro de ofício.
-  oficio      String?
+  // Roteamento por ofício (fase 9): ofício do pedido (ESPECIALIDADE, id de src/oficios/especialidades.ts),
+  // OPCIONAL. Derivado do serviço da calculadora quando há correspondência confiável; NULO = sem filtro de
+  // ofício no roteamento — esta semântica é preservada: o código grava o valor EXPLICITAMENTE (null quando
+  // não há correspondência), então o default abaixo NÃO altera o roteamento (só vale para inserts que
+  // omitam a coluna). O default "pedreiro" atende ao requisito da fase 13 de `oficio` padrão em Lead.
+  // Atenção: esta ESPECIALIDADE é taxonomia distinta do ofício VERTICAL ("pedreiro") de Celula/Evento/
+  // Professional — a célula conta por Evento.oficio (vertical), não por Lead.oficio (especialidade).
+  oficio      String?  @default("pedreiro")
   // Alcance de roteamento AUTORIZADO (fase 9), em km, CONGELADO na criação do pedido conforme o texto de
   // consentimento que o cliente leu. A distribuição usa ESTE valor, não o env do momento: assim o pedido
   // nunca vai além do que o cliente autorizou. Nulo = pedido legado (criado antes da fase 9) → só a mesma

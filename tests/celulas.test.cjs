@@ -13,6 +13,7 @@ if (testUrl.hostname !== '127.0.0.1' || testUrl.pathname !== '/pedreirosbr_safet
 }
 process.env.DATABASE_URL = testUrl.href;
 process.env.OFICIO_SLUG = 'pedreiro';
+process.env.PERFIL_PUBLICO_ENABLED = 'true'; // critério (a) só conta perfis publicados com o recurso ligado
 for (const k of ['SEO_NOINDEX_CIDADES', 'SEO_NOINDEX_CIDADES_LISTA', 'SEO_INDEX_CIDADES_SEMPRE']) delete process.env[k];
 process.env.INDEX_CACHE_TTL_MS = '0'; // sem cache entre chamadas no teste
 global.fetch = () => { throw new Error('os testes de células não devem fazer requisições de rede'); };
@@ -112,13 +113,41 @@ test('indexação: coletor injetado; disjuntor e SEMPRE vencem; página de cidad
   const set2 = await indexacao.cidadesIndexaveis({ coletor, forcado: new Set(['sao-paulo-sp']) });
   assert.equal(set2.has('sao-paulo-sp'), false);
 
-  // Override SEO_INDEX_CIDADES_SEMPRE vence tudo: guarulhos indexa mesmo sem sinal.
+  // Override SEO_INDEX_CIDADES_SEMPRE indexa guarulhos mesmo sem sinal.
   const set3 = await indexacao.cidadesIndexaveis({ coletor, env: { ...process.env, SEO_INDEX_CIDADES_SEMPRE: 'guarulhos-sp' } });
   assert.equal(set3.has('guarulhos-sp'), true);
+
+  // Precedência: o DISJUNTOR vence o SEMPRE (remoção de emergência prevalece sobre "sempre indexar").
+  const set4 = await indexacao.cidadesIndexaveis({ coletor, forcado: new Set(['guarulhos-sp']), env: { ...process.env, SEO_INDEX_CIDADES_SEMPRE: 'guarulhos-sp' } });
+  assert.equal(set4.has('guarulhos-sp'), false);
 
   // deveIndexarCidade coerente com cidadesIndexaveis.
   assert.equal(await indexacao.deveIndexarCidade('guarulhos-sp', { coletor }), false);
   assert.equal(await indexacao.deveIndexarCidade('sao-paulo-sp', { coletor }), true);
+});
+
+test('indexavel: b+c+e (cidade grande com cálculos e pedido, sem perfil) indexa — e o disjuntor imune a banco', async () => {
+  const cfg = lerCriteriosIndexacao();
+  // (b) ≥5 cálculos + (c) ≥1 consentido + (e) pop≥100k = 3 critérios, mesmo sem perfil publicado (a).
+  const bce = { perfisPublicados: 0, calculosJanela: 5, consentidosJanela: 1, conteudoLocalProprio: false, populacao: 300000 };
+  assert.equal(contarCriterios(criteriosIndexacao(bce, cfg)), 3);
+  assert.equal(indexavel(bce, cfg), true);
+});
+
+test('indexação: falha de medição não desindexa; override por env (lista) imune a banco segue valendo', async () => {
+  const quebra = async () => { throw new Error('banco fora'); };
+  const err = console.error; console.error = () => {};
+  try {
+    indexacao._limparCacheIndexacao();
+    // Partida fria com falha de coleta: mantém index (não derruba páginas), exceto o override de noindex por env.
+    const set = await indexacao.cidadesIndexaveis({ coletor: quebra, env: { ...process.env, SEO_NOINDEX_CIDADES: 'lista', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' } });
+    assert.equal(set.has('sao-paulo-sp'), true);
+    assert.equal(set.has('osasco-sp'), false); // override por env, imune a banco
+    // Disjuntor injetado continua excluindo mesmo com a coleta falhando.
+    const set2 = await indexacao.cidadesIndexaveis({ coletor: quebra, forcado: new Set(['guarulhos-sp']) });
+    assert.equal(set2.has('guarulhos-sp'), false);
+    assert.equal(set2.has('sao-paulo-sp'), true);
+  } finally { console.error = err; }
 });
 
 test('sitemap: só cidades indexáveis (fase 13), por dados reais, com as 27 páginas de custo por UF', async () => {
@@ -135,6 +164,14 @@ test('sitemap: só cidades indexáveis (fase 13), por dados reais, com as 27 pá
   assert.equal(urls.has(`${SITE_URL}/pedreiro-em/mucuri-ba`), true);
   assert.equal(urls.has(`${SITE_URL}/pedreiro-em/guarulhos-sp`), false);
   for (const s of SINAPI) assert.equal(urls.has(`${SITE_URL}/custo-da-obra/${s.uf.toLowerCase()}`), true, s.uf);
+
+  // Disjuntor ao vivo (sem redeploy): tirar sao-paulo-sp do índice reflete no sitemap dinâmico.
+  await indexacao.definirNoindexForcado(prisma, ['sao-paulo-sp'], 'teste');
+  indexacao._limparCacheIndexacao();
+  const urls2 = new Set((await require('../src/app/sitemap.ts').default()).map((x) => x.url));
+  assert.equal(urls2.has(`${SITE_URL}/pedreiro-em/sao-paulo-sp`), false);
+  assert.equal(urls2.has(`${SITE_URL}/pedreiro-em/mucuri-ba`), true);
+  assert.deepEqual(await indexacao.estadoNoindexForcado(prisma), ['sao-paulo-sp']);
 });
 
 // --- máquina de estados (pura) ------------------------------------------------------------------------
@@ -157,12 +194,19 @@ test('máquina de estados: cada transição do prompt, por sinais simulados', ()
   assert.equal(proximoEstado('IGNICAO', liq, cfg).estado, 'LIQUIDA');
   // atendimento abaixo de 60% não vira LIQUIDA (cai para IGNICAO: tem ativos).
   assert.equal(proximoEstado('IGNICAO', { ...liq, atendimento: 0.59 }, cfg).estado, 'IGNICAO');
-  // qualquer (não-FECHADA) → DORMENTE: 90 dias sem nada.
-  assert.equal(proximoEstado('IGNICAO', { ...base, perfisPublicados: 1, temAtividade: false }, cfg).estado, 'DORMENTE');
+  // qualquer (não-FECHADA) → DORMENTE: 90 dias SEM NADA (sem atividade, sem perfil, sem ativo).
+  assert.equal(proximoEstado('IGNICAO', { ...base, temAtividade: false }, cfg).estado, 'DORMENTE');
+  // Perfil publicado é substância: célula com perfil e sem atividade NÃO adormece (segue IGNICAO).
+  assert.equal(proximoEstado('IGNICAO', { ...base, perfisPublicados: 1, temAtividade: false }, cfg).estado, 'IGNICAO');
   // → DORMENTE: com ativos, mas sem pedido na janela (45 dias).
   assert.equal(proximoEstado('LIQUIDA', { ...base, ativos: 3, consentidosSemPedido: 0 }, cfg).estado, 'DORMENTE');
   // DORMENTE volta a subir quando o sinal reaparece.
   assert.equal(proximoEstado('DORMENTE', { ...base, consentidosDemanda: 1, consentidosSemPedido: 1 }, cfg).estado, 'DEMANDA');
+
+  // Não pula estados: FECHADA com TODOS os sinais sobe só um passo (DEMANDA), não LIQUIDA.
+  assert.equal(proximoEstado('FECHADA', { ...liq }, cfg).estado, 'DEMANDA');
+  // DEMANDA com todos os sinais sobe um passo (IGNICAO), não LIQUIDA.
+  assert.equal(proximoEstado('DEMANDA', { ...liq }, cfg).estado, 'IGNICAO');
 });
 
 // --- worker (banco + histórico) -----------------------------------------------------------------------

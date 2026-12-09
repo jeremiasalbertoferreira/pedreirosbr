@@ -4,7 +4,7 @@ import { notFound } from "next/navigation";
 import { getOficioAtivo, SITE_URL } from "../../../oficios";
 import { UFS, getUF } from "../../../lib/data/ufs";
 import { cidadesPorUF } from "../../../lib/data/cidades";
-import { SINAPI, SINAPI_FONTE, SINAPI_MEDIA_UFS, SINAPI_MES_REFERENCIA, getSinapi } from "../../../lib/data/sinapi";
+import { SINAPI, SINAPI_FONTE, SINAPI_MEDIA_UFS, SINAPI_NACIONAL, SINAPI_MES_REFERENCIA, getSinapi } from "../../../lib/data/sinapi";
 import { JsonLd } from "../../../components/JsonLd";
 import { cidadesIndexaveis } from "../../../lib/seo/indexacao";
 import { QUANTIDADES } from "../../../lib/quantidades";
@@ -23,11 +23,16 @@ function reaisM2(v: number): string {
   return v.toLocaleString("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-function comparacao(valor: number): { texto: string; sinal: "acima" | "abaixo" | "na média"; pct: number } {
-  const dif = valor - SINAPI_MEDIA_UFS;
-  const pct = Math.round((dif / SINAPI_MEDIA_UFS) * 1000) / 10;
-  if (Math.abs(pct) < 0.5) return { texto: "praticamente na média dos estados", sinal: "na média", pct };
-  return { texto: pct > 0 ? `${pct.toFixed(1)}% acima da média dos estados` : `${Math.abs(pct).toFixed(1)}% abaixo da média dos estados`, sinal: pct > 0 ? "acima" : "abaixo", pct };
+// Referência de comparação: o agregado NACIONAL oficial (Brasil) quando o extrato o traz; senão, a média
+// das 27 UFs, rotulada honestamente como "média dos estados".
+const REFERENCIA = SINAPI_NACIONAL ?? SINAPI_MEDIA_UFS;
+const REF_NOME = SINAPI_NACIONAL != null ? "média nacional (Brasil)" : "média dos estados";
+const REF_NOME_CURTO = SINAPI_NACIONAL != null ? "Média nacional (Brasil)" : "Média dos 27 estados";
+
+function comparacao(valor: number): { texto: string; pct: number } {
+  const pct = Math.round(((valor - REFERENCIA) / REFERENCIA) * 1000) / 10;
+  if (Math.abs(pct) < 0.5) return { texto: `praticamente igual à ${REF_NOME}`, pct };
+  return { texto: pct > 0 ? `${pct.toFixed(1)}% acima da ${REF_NOME}` : `${Math.abs(pct).toFixed(1)}% abaixo da ${REF_NOME}`, pct };
 }
 
 export async function generateMetadata({ params }: { params: Promise<{ uf: string }> }): Promise<Metadata> {
@@ -36,7 +41,7 @@ export async function generateMetadata({ params }: { params: Promise<{ uf: strin
   if (!s) return {};
   return {
     title: { absolute: `Custo da obra em ${s.nome} (${s.uf}): ${reaisM2(s.valor)}/m² — referência SINAPI` },
-    description: `Custo médio do m² de construção em ${s.nome}: ${reaisM2(s.valor)}/m² (SINAPI/IBGE, ${SINAPI_MES_REFERENCIA}). Referência de custo de construção, não orçamento. Compare com a média dos estados e calcule sua obra grátis.`,
+    description: `Custo médio do m² de construção em ${s.nome}: ${reaisM2(s.valor)}/m² (SINAPI/IBGE, ${SINAPI_MES_REFERENCIA}). Referência de custo de construção, não orçamento. Compare com a ${REF_NOME} e calcule sua obra grátis.`,
     alternates: { canonical: `${SITE_URL}/custo-da-obra/${s.uf.toLowerCase()}` },
   };
 }
@@ -50,11 +55,12 @@ export default async function CustoDaObraPage({ params }: { params: Promise<{ uf
   const comp = comparacao(s.valor);
   const cidadesDaUF = cidadesPorUF(s.uf);
 
-  // Cidades indexáveis da UF para os links internos; se ainda não houver nenhuma, as maiores por população.
+  // Links internos SÓ para cidades indexáveis da UF (nunca para páginas com noindex).
   const indexaveis = await cidadesIndexaveis();
   const porPopulacao = [...cidadesDaUF].sort((a, b) => b.populacao - a.populacao);
-  const cidadesIndex = porPopulacao.filter((c) => indexaveis.has(c.slug));
-  const cidadesLinks = (cidadesIndex.length ? cidadesIndex : porPopulacao).slice(0, 16);
+  const cidadesLinks = porPopulacao.filter((c) => indexaveis.has(c.slug)).slice(0, 16);
+  // Maior cidade da UF: destino do CTA de pedido (onde o cliente calcula e, se quiser, autoriza o contato).
+  const maiorCidade = porPopulacao[0];
 
   // Ranking simples da UF entre as 27 (dado próprio): posição por custo.
   const ranking = [...SINAPI].sort((a, b) => b.valor - a.valor);
@@ -96,7 +102,7 @@ export default async function CustoDaObraPage({ params }: { params: Promise<{ uf
         <p className="mt-3 text-lg text-neutral-700">
           O custo médio do m² de construção em <strong>{s.nome}</strong> é de <strong>{reaisM2(s.valor)}/m²</strong>,
           segundo o <strong>SINAPI/IBGE</strong> ({SINAPI_MES_REFERENCIA}). Isso é <strong>{comp.texto}</strong>{" "}
-          (média dos estados: {reaisM2(SINAPI_MEDIA_UFS)}/m²).
+          ({REF_NOME}: {reaisM2(REFERENCIA)}/m²).
         </p>
         <p className="mt-3 rounded-xl border border-orange-200 bg-orange-50 p-4 text-sm leading-relaxed text-neutral-800">
           Importante: este é um valor de <strong>referência de custo de construção</strong> (obra nova),
@@ -116,8 +122,8 @@ export default async function CustoDaObraPage({ params }: { params: Promise<{ uf
               <td className="px-4 py-3 text-neutral-700">{reaisM2(s.valor)}/m²</td>
             </tr>
             <tr className="bg-orange-50">
-              <th scope="row" className="px-4 py-3 font-medium text-neutral-800">Média dos 27 estados</th>
-              <td className="px-4 py-3 text-neutral-700">{reaisM2(SINAPI_MEDIA_UFS)}/m²</td>
+              <th scope="row" className="px-4 py-3 font-medium text-neutral-800">{REF_NOME_CURTO}</th>
+              <td className="px-4 py-3 text-neutral-700">{reaisM2(REFERENCIA)}/m²</td>
             </tr>
             <tr className="bg-white">
               <th scope="row" className="px-4 py-3 font-medium text-neutral-800">Posição de {s.uf} entre as 27 UFs (mais caro → mais barato)</th>
@@ -166,16 +172,18 @@ export default async function CustoDaObraPage({ params }: { params: Promise<{ uf
         </section>
       )}
 
-      <section id="pedido" className="rounded-xl bg-white p-6">
-        <h2 className="text-lg font-bold text-neutral-900">Precisa de um {oficio.nome.toLowerCase()} em {s.nome}?</h2>
-        <p className="mt-2 text-sm leading-relaxed text-neutral-700">
-          Descreva o serviço e, se autorizar, encaminhamos seu contato a um {oficio.nome.toLowerCase()} ativo na sua
-          cidade. Sem custo para você e sem garantia de quantidade de propostas: um profissional por pedido.
-        </p>
-        <Link href="/orcamento" className="mt-4 inline-block rounded-lg bg-orange-700 px-5 py-3 font-semibold text-white hover:bg-orange-800">
-          Pedir orçamento
-        </Link>
-      </section>
+      {maiorCidade && (
+        <section id="pedido" className="rounded-xl bg-white p-6">
+          <h2 className="text-lg font-bold text-neutral-900">Precisa de um {oficio.nome.toLowerCase()} em {s.nome}?</h2>
+          <p className="mt-2 text-sm leading-relaxed text-neutral-700">
+            Calcule sua obra e, se quiser, autorize o envio do seu contato a um {oficio.nome.toLowerCase()} ativo na
+            sua cidade. Sem custo para você e sem garantia de quantidade de propostas: um profissional por pedido.
+          </p>
+          <Link href={`/pedreiro-em/${maiorCidade.slug}#calcular`} className="mt-4 inline-block rounded-lg bg-orange-700 px-5 py-3 font-semibold text-white hover:bg-orange-800">
+            Calcular e pedir orçamento
+          </Link>
+        </section>
+      )}
 
       <section>
         <h2 className="mb-3 text-lg font-bold text-neutral-900">Custo da obra em outros estados</h2>

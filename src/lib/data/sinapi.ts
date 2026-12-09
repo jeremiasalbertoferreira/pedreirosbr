@@ -59,6 +59,12 @@ export const SINAPI: SinapiUF[] = [
  */
 export const SINAPI_MEDIA_UFS = 2011.51;
 
+/**
+ * Agregado NACIONAL oficial (Brasil) do SINAPI/IBGE, quando presente no extrato — senão null.
+ * O extrato atual traz só as UFs, então a página usa SINAPI_MEDIA_UFS, rotulada como "média dos estados".
+ */
+export const SINAPI_NACIONAL: number | null = null;
+
 export function getSinapi(uf?: string | null): SinapiUF | undefined {
   if (!uf) return undefined;
   const alvo = uf.toUpperCase();
