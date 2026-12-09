@@ -73,7 +73,7 @@ export function CalculadoraQuantidade({ slug, siteUrl, afiliados, ufs = [], cida
         >
           Calcular
         </button>
-        {erro && <p role="alert" className="mt-3 text-red-700">{erro}</p>}
+        {erro && <p role="alert" className="mt-3 text-danger">{erro}</p>}
       </div>
 
       {resultado && (
@@ -97,7 +97,7 @@ export function CalculadoraQuantidade({ slug, siteUrl, afiliados, ufs = [], cida
             <a
               href={`https://wa.me/?text=${encodeURIComponent(mensagem)}`}
               target="_blank" rel="noopener noreferrer"
-              className="mt-4 inline-block rounded-xl bg-green-700 px-6 py-3 font-display font-bold text-white shadow-[0_3px_0_0_#14532d] transition hover:translate-y-0.5 hover:shadow-none"
+              className="mt-4 inline-block rounded-xl bg-success px-6 py-3 font-display font-bold text-white shadow-[0_3px_0_0_#166534] transition hover:translate-y-0.5 hover:shadow-none"
             >
               Enviar lista pelo WhatsApp
             </a>

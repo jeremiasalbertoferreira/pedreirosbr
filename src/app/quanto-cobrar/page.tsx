@@ -33,21 +33,21 @@ export default function QuantoCobrarPage() {
     <div className="space-y-8 py-8 sm:py-10">
 
       <div data-answer-block>
-        <h1 className="text-3xl font-extrabold text-neutral-900">Quanto cobrar em 2026, pedreiro?</h1>
-        <p className="mt-3 max-w-2xl text-lg text-neutral-600">
+        <h1 className="text-3xl font-extrabold text-ink">Quanto cobrar em 2026, pedreiro?</h1>
+        <p className="mt-3 max-w-2xl text-lg text-ink-soft">
           <strong>Material não é seu lucro.</strong> Liste custos de materiais, mão de obra, deslocamento e outros gastos.
           Defina sua margem conforme o escopo e os riscos do serviço. A simulação abaixo usa fatores internos por estado;
           não é tabela de preços obrigatória nem recomendação de margem.
         </p>
-        <Link href="/metodologia" className="mt-3 inline-block text-orange-800 underline">Veja a metodologia e as limitações</Link>
+        <Link href="/metodologia" className="mt-3 inline-block text-accent-dark underline">Veja a metodologia e as limitações</Link>
       </div>
 
       <section>
-        <h2 className="mb-4 text-2xl font-bold text-neutral-900">Calcule seu preço agora</h2>
+        <h2 className="mb-4 text-2xl font-bold text-ink">Calcule seu preço agora</h2>
         <Calculadora servico={servicos[0]} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
         <div className="mt-4 flex flex-wrap gap-2">
           {servicos.slice(1).map((s) => (
-            <Link key={s.slug} href={`/calculadoras/${s.slug}`} className="rounded-full border border-orange-200 bg-white px-4 py-2 text-sm hover:border-orange-400">
+            <Link key={s.slug} href={`/calculadoras/${s.slug}`} className="rounded-full border border-line bg-white px-4 py-2 text-sm hover:border-accent/40">
               {s.perguntaProfissional}
             </Link>
           ))}
@@ -55,18 +55,18 @@ export default function QuantoCobrarPage() {
       </section>
 
       <section className="rounded-xl bg-white p-6">
-        <h2 className="text-lg font-bold text-neutral-900">Os 3 erros que fazem pedreiro perder dinheiro</h2>
-        <ol className="mt-3 list-decimal space-y-2 pl-5 text-neutral-700">
+        <h2 className="text-lg font-bold text-ink">Os 3 erros que fazem pedreiro perder dinheiro</h2>
+        <ol className="mt-3 list-decimal space-y-2 pl-5 text-ink-soft">
           <li><strong>Cobrar só a diária sem medir o serviço.</strong> Uma diária de R$ 250 que vira 12 dias num serviço de 8 é prejuízo de R$ 1.000.</li>
           <li><strong>Esquecer o custo invisível:</strong> deslocamento, ajudante, ferramenta própria e retrabalho entram no preço ou saem do seu bolso.</li>
           <li><strong>Não dar orçamento por escrito.</strong> Registre escopo, materiais, prazos e condições para facilitar o entendimento entre as partes — use o gerador grátis abaixo.</li>
         </ol>
-        <Link href="/orcamento" className="mt-4 inline-block rounded-lg bg-orange-700 px-5 py-2.5 font-semibold text-white hover:bg-orange-800">
+        <Link href="/orcamento" className="mt-4 inline-block rounded-lg bg-accent px-5 py-2.5 font-semibold text-white hover:bg-accent-dark">
           Gerar meu orçamento em PDF grátis
         </Link>
       </section>
 
-      <section className="rounded-xl bg-neutral-900 p-6 text-white">
+      <section className="rounded-xl bg-paper-deep p-6 text-white">
         <h2 className="text-lg font-bold">Quer que o cliente chegue até você?</h2>
         <p className="mt-2 text-white/80">
           Crie seu perfil de pedreiro de graça e escolha receber contatos de clientes da sua cidade no WhatsApp.
@@ -74,7 +74,7 @@ export default function QuantoCobrarPage() {
         </p>
         <Link
           href="/para-pedreiros?utm_source=site&utm_medium=cta&utm_campaign=para-pedreiros"
-          className="mt-4 inline-block rounded-lg bg-orange-600 px-5 py-2.5 font-semibold text-white hover:bg-orange-700"
+          className="mt-4 inline-block rounded-xl bg-accent px-5 py-2.5 font-semibold text-white hover:bg-accent-dark"
         >
           Criar meu perfil grátis
         </Link>

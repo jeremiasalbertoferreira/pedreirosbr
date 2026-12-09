@@ -167,7 +167,7 @@ export function OrcamentoPdfPedreiro({ profissional, oficios, whatsapp, perfilUr
               {idx === 0 && <span className="text-xs text-ink-soft">Valor unit. R$</span>}
               <input type="number" value={it.valorUnitario} onChange={(e) => setLinha(lista, set, idx, "valorUnitario", e.target.value)} className={`${CAMPO} mt-1`} />
             </label>
-            <button onClick={() => set((arr) => (arr.length > 1 || !podeRemover ? arr.filter((_, i) => i !== idx) : arr))} className="rounded-lg px-2 py-2 text-ink-soft hover:text-red-600" title="Remover" disabled={podeRemover && lista.length === 1}>✕</button>
+            <button onClick={() => set((arr) => (arr.length > 1 || !podeRemover ? arr.filter((_, i) => i !== idx) : arr))} className="rounded-lg px-2 py-2 text-ink-soft hover:text-danger" title="Remover" disabled={podeRemover && lista.length === 1}>✕</button>
           </div>
         ))}
       </div>
@@ -248,10 +248,10 @@ export function OrcamentoPdfPedreiro({ profissional, oficios, whatsapp, perfilUr
         </label>
         <div className="mt-4 flex flex-wrap gap-3">
           <button onClick={baixarPdf} className="inline-flex min-h-11 items-center rounded-xl bg-accent px-5 py-2.5 font-display font-bold text-white hover:bg-accent-dark">Baixar PDF</button>
-          <button onClick={enviarWhatsApp} className="inline-flex min-h-11 items-center rounded-xl bg-green-700 px-5 py-2.5 font-display font-bold text-white hover:bg-green-800">Enviar pelo WhatsApp</button>
+          <button onClick={enviarWhatsApp} className="inline-flex min-h-11 items-center rounded-xl bg-success px-5 py-2.5 font-display font-bold text-white hover:bg-success-dark">Enviar pelo WhatsApp</button>
         </div>
-        {erro && <p role="alert" className="mt-3 text-sm text-red-700">{erro}</p>}
-        {gerado && <p className="mt-3 text-sm text-green-800">PDF gerado e baixado. O orçamento é seu — o PedreirosBR só monta o arquivo.</p>}
+        {erro && <p role="alert" className="mt-3 text-sm text-danger">{erro}</p>}
+        {gerado && <p className="mt-3 text-sm text-success-dark">PDF gerado e baixado. O orçamento é seu — o PedreirosBR só monta o arquivo.</p>}
         <p className="mt-3 text-xs text-ink-soft">O PDF é gerado no seu aparelho; não guardamos os dados do cliente. Ao enviar pelo WhatsApp, anexe o PDF baixado — não enviamos nada pelo nosso número.</p>
       </section>
 

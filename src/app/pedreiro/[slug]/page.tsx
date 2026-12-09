@@ -153,7 +153,7 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
               href={contato}
               target="_blank"
               rel="noopener noreferrer"
-              className="inline-flex min-h-12 items-center justify-center rounded-xl bg-green-700 px-5 py-3 font-display text-lg font-bold text-white hover:bg-green-800"
+              className="inline-flex min-h-12 items-center justify-center rounded-xl bg-success px-5 py-3 font-display text-lg font-bold text-white hover:bg-success-dark"
             >
               Chamar {primeiroNome} no WhatsApp
             </a>
@@ -210,7 +210,7 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
           <h2 id="servicos-titulo" className="font-display text-xl font-black text-ink">Serviços</h2>
           <ul className="mt-3 flex flex-wrap gap-2">
             {p.servicos.map((s) => (
-              <li key={s} className="rounded-full border border-orange-200 bg-accent-soft px-3 py-1.5 text-sm font-medium text-ink">{s}</li>
+              <li key={s} className="rounded-full border border-line bg-accent-soft px-3 py-1.5 text-sm font-medium text-ink">{s}</li>
             ))}
           </ul>
         </section>

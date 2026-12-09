@@ -29,10 +29,10 @@ export default function OrcamentoPage() {
       />
 
       <div data-answer-block>
-        <h1 className="text-3xl font-extrabold text-neutral-900">
+        <h1 className="text-3xl font-extrabold text-ink">
           Orçamento profissional em PDF, com o SEU nome — grátis
         </h1>
-        <p className="mt-2 max-w-2xl text-neutral-600">
+        <p className="mt-2 max-w-2xl text-ink-soft">
           Preencha os itens do serviço, gere o PDF na hora e mande direto no WhatsApp do seu cliente.
           Sem cadastro, sem limite, sem pegadinha. O orçamento é seu; a ferramenta é nossa cortesia.
         </p>
@@ -40,8 +40,8 @@ export default function OrcamentoPage() {
 
       <OrcamentoForm dominio={oficio.dominio} ufs={UFS} cidades={CIDADES} />
 
-      <section className="rounded-xl bg-white p-6 text-sm text-neutral-600">
-        <h2 className="font-bold text-neutral-900">Por que é grátis?</h2>
+      <section className="rounded-xl bg-white p-6 text-sm text-ink-soft">
+        <h2 className="font-bold text-ink">Por que é grátis?</h2>
         <p className="mt-2">
           Porque orçamento bom circula. Quando seu cliente recebe um PDF organizado, ele confia mais em você —
           e de quebra conhece o {oficio.dominio}. Todo mundo ganha.

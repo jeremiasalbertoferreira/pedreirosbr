@@ -21,6 +21,9 @@
   --color-danger: #B91C1C;         /* erro/remover (substitui red-600/700) */
   --color-danger-soft: #FEF2F2;    /* fundo claro de erro */
   --color-warning-soft: #FFF7ED;   /* fundo de atenção (substitui orange-50) */
+  --color-warning: #B45309;        /* texto/borda de atenção (substitui yellow-700/900) */
+  --color-warning-dark: #92400E;   /* texto de atenção mais forte */
+  --color-danger-on-dark: #FCA5A5; /* vermelho claro para erro sobre fundo escuro (ink) */
   --color-line: rgba(28, 25, 23, 0.12); /* borda padrão (substitui border-orange-200/300/400) */
 }
 
@@ -28,9 +31,15 @@ html {
   scroll-behavior: smooth;
 }
 
-:where(a, button, input, select, summary):focus-visible {
-  outline: 3px solid currentColor;
+/* Foco visível em QUALQUER fundo (F07): anel duplo — interno claro (cor papel) que contrasta com
+   controles escuros/coloridos (ex.: botão verde de texto branco) e externo escuro (tinta) que
+   contrasta com a página clara. Não depende de currentColor, que ficava branco e invisível no
+   botão de WhatsApp sobre cartão claro. */
+:where(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
+  outline: 3px solid var(--color-ink);
   outline-offset: 3px;
+  box-shadow: 0 0 0 3px var(--color-paper);
+  border-radius: 4px;
 }
 
 @media (prefers-reduced-motion: reduce) {

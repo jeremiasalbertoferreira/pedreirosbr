@@ -21,11 +21,11 @@ export default function PerfilExemploPage() {
   return (
     <div className="mx-auto max-w-3xl space-y-6 py-6 sm:py-10">
       {/* Faixa grande: deixa claríssimo que é fictício */}
-      <div className="rounded-xl border-2 border-amber-400 bg-amber-100 p-4 text-center">
-        <p className="font-display text-base font-black text-amber-900 sm:text-lg">
+      <div className="rounded-xl border-2 border-warning/50 bg-warning-soft p-4 text-center">
+        <p className="font-display text-base font-black text-warning-dark sm:text-lg">
           EXEMPLO — perfil fictício para mostrar como fica
         </p>
-        <p className="mt-1 text-sm text-amber-900/80">Esta pessoa não existe. Não há telefone real nem pedido real nesta página.</p>
+        <p className="mt-1 text-sm text-warning-dark">Esta pessoa não existe. Não há telefone real nem pedido real nesta página.</p>
       </div>
 
       <header className="rounded-2xl border border-ink/10 bg-white p-5 sm:p-8">
@@ -73,7 +73,7 @@ export default function PerfilExemploPage() {
       <section className="rounded-2xl border border-ink/10 bg-white p-5 sm:p-8">
         <h2 className="font-display text-xl font-black text-ink">Serviços</h2>
         <ul className="mt-3 flex flex-wrap gap-2">
-          {EXEMPLO.servicos.map((s) => <li key={s} className="rounded-full border border-orange-200 bg-accent-soft px-3 py-1.5 text-sm font-medium text-ink">{s}</li>)}
+          {EXEMPLO.servicos.map((s) => <li key={s} className="rounded-full border border-line bg-accent-soft px-3 py-1.5 text-sm font-medium text-ink">{s}</li>)}
         </ul>
       </section>
 

@@ -74,23 +74,23 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
   ];
   const cell = (m: MetricasCidade, c: typeof cols[number]) => c.fmt ? c.fmt(m) : String(m[c.k] ?? 0);
 
-  const th = "px-2 py-2 text-left text-xs font-semibold text-neutral-600 whitespace-nowrap";
-  const td = "px-2 py-2 text-sm text-neutral-800 whitespace-nowrap";
+  const th = "px-2 py-2 text-left text-xs font-semibold text-ink-soft whitespace-nowrap";
+  const td = "px-2 py-2 text-sm text-ink whitespace-nowrap";
 
   return (
     <div className="mx-auto max-w-6xl space-y-6 py-6">
       <header className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-black text-neutral-900">Painel do operador</h1>
-          <p className="text-sm text-neutral-600">Medição de verdade — funil por cidade. Sem telefone, nome ou CPF.</p>
+          <h1 className="text-2xl font-black text-ink">Painel do operador</h1>
+          <p className="text-sm text-ink-soft">Medição de verdade — funil por cidade. Sem telefone, nome ou CPF.</p>
         </div>
-        <form action="/admin/painel/sair" method="post"><button className="text-sm font-semibold text-neutral-500 underline">Sair</button></form>
+        <form action="/admin/painel/sair" method="post"><button className="text-sm font-semibold text-ink-soft underline">Sair</button></form>
       </header>
 
       <nav className="flex gap-2">
         {JANELAS.map((d) => (
           <a key={d} href={`/admin/painel?dias=${d}`}
-            className={`rounded-full border px-4 py-1.5 text-sm font-semibold ${d === dias ? "border-orange-600 bg-orange-600 text-white" : "border-neutral-300 bg-white text-neutral-700"}`}>
+            className={`rounded-full border px-4 py-1.5 text-sm font-semibold ${d === dias ? "border-accent bg-accent text-white" : "border-line bg-white text-ink-soft"}`}>
             {d} dias
           </a>
         ))}
@@ -98,36 +98,36 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
 
       {/* Estado de travas e qualidade */}
       <section className="grid gap-3 sm:grid-cols-3">
-        <div className={`rounded-xl border p-4 ${pausadoEfetivo ? "border-red-300 bg-red-50" : "border-green-300 bg-green-50"}`}>
-          <p className="text-xs font-semibold uppercase text-neutral-500">Cobrança</p>
-          <p className="mt-1 font-bold text-neutral-900">{pausadoEfetivo ? "PAUSADA" : "Ativa"}</p>
-          {envPausa && <p className="text-xs text-neutral-600">pausa dura pelo ambiente (COBRANCA_DISJUNTOR_PAUSADA)</p>}
-          {!envPausa && disjuntor?.pausado && disjuntor.por && <p className="text-xs text-neutral-600">por {disjuntor.por} em {disjuntor.em?.slice(0, 16)}</p>}
+        <div className={`rounded-xl border p-4 ${pausadoEfetivo ? "border-danger/40 bg-danger-soft" : "border-success/40 bg-success-soft"}`}>
+          <p className="text-xs font-semibold uppercase text-ink-soft">Cobrança</p>
+          <p className="mt-1 font-bold text-ink">{pausadoEfetivo ? "PAUSADA" : "Ativa"}</p>
+          {envPausa && <p className="text-xs text-ink-soft">pausa dura pelo ambiente (COBRANCA_DISJUNTOR_PAUSADA)</p>}
+          {!envPausa && disjuntor?.pausado && disjuntor.por && <p className="text-xs text-ink-soft">por {disjuntor.por} em {disjuntor.em?.slice(0, 16)}</p>}
         </div>
-        <div className={`rounded-xl border p-4 ${qualidade.suspenso ? "border-red-300 bg-red-50" : qualidade.qualidade?.qualidade === "YELLOW" ? "border-yellow-300 bg-yellow-50" : "border-green-300 bg-green-50"}`}>
-          <p className="text-xs font-semibold uppercase text-neutral-500">Qualidade WhatsApp</p>
-          <p className="mt-1 font-bold text-neutral-900">{qualidade.qualidade?.qualidade ?? "—"}{qualidade.suspenso ? " — não transacionais suspensas" : ""}</p>
-          <p className="text-xs text-neutral-600">Tier: {qualidade.qualidade?.tier || "—"} · Status: {qualidade.qualidade?.status || "—"}{qualidade.disjuntorManual ? " · disjuntor manual ligado" : ""}</p>
+        <div className={`rounded-xl border p-4 ${qualidade.suspenso ? "border-danger/40 bg-danger-soft" : qualidade.qualidade?.qualidade === "YELLOW" ? "border-warning/40 bg-warning-soft" : "border-success/40 bg-success-soft"}`}>
+          <p className="text-xs font-semibold uppercase text-ink-soft">Qualidade WhatsApp</p>
+          <p className="mt-1 font-bold text-ink">{qualidade.qualidade?.qualidade ?? "—"}{qualidade.suspenso ? " — não transacionais suspensas" : ""}</p>
+          <p className="text-xs text-ink-soft">Tier: {qualidade.qualidade?.tier || "—"} · Status: {qualidade.qualidade?.status || "—"}{qualidade.disjuntorManual ? " · disjuntor manual ligado" : ""}</p>
         </div>
-        <div className={`rounded-xl border p-4 ${ativos.length ? "border-red-300 bg-red-50" : "border-neutral-200 bg-white"}`}>
-          <p className="text-xs font-semibold uppercase text-neutral-500">Alertas ativos</p>
-          <p className="mt-1 font-bold text-neutral-900">{ativos.length}</p>
+        <div className={`rounded-xl border p-4 ${ativos.length ? "border-danger/40 bg-danger-soft" : "border-line bg-white"}`}>
+          <p className="text-xs font-semibold uppercase text-ink-soft">Alertas ativos</p>
+          <p className="mt-1 font-bold text-ink">{ativos.length}</p>
         </div>
       </section>
 
       {ativos.length > 0 && (
-        <section className="rounded-xl border border-red-300 bg-red-50 p-4">
-          <h2 className="font-bold text-red-900">Alertas</h2>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-red-900">
+        <section className="rounded-xl border border-danger/40 bg-danger-soft p-4">
+          <h2 className="font-bold text-danger">Alertas</h2>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-danger">
             {ativos.map((k) => <li key={k}>{textoAlerta.get(k) ?? k}</li>)}
           </ul>
         </section>
       )}
 
       {qualidade.modelos.some((m) => ["PAUSED", "DISABLED", "REJECTED"].includes(m.status)) && (
-        <section className="rounded-xl border border-yellow-300 bg-yellow-50 p-4">
-          <h2 className="font-bold text-yellow-900">Modelos do WhatsApp com atenção</h2>
-          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-yellow-900">
+        <section className="rounded-xl border border-warning/40 bg-warning-soft p-4">
+          <h2 className="font-bold text-warning-dark">Modelos do WhatsApp com atenção</h2>
+          <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-warning-dark">
             {qualidade.modelos.filter((m) => ["PAUSED", "DISABLED", "REJECTED"].includes(m.status)).map((m) => (
               <li key={m.name}>{m.name}: {m.status} ({m.category})</li>
             ))}
@@ -136,9 +136,9 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
       )}
 
       {/* Tabela por cidade */}
-      <section className="overflow-x-auto rounded-xl border border-neutral-200 bg-white">
+      <section className="overflow-x-auto rounded-xl border border-line bg-white">
         <table className="min-w-full divide-y divide-neutral-200">
-          <thead className="bg-neutral-50">
+          <thead className="bg-paper-deep">
             <tr>
               <th className={th}>Cidade</th>
               <th className={th}>Estado</th>
@@ -146,7 +146,7 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-100">
-            <tr className="bg-orange-50 font-semibold">
+            <tr className="bg-accent-soft font-semibold">
               <td className={td}>Total</td>
               <td className={td}>—</td>
               {cols.map((c) => <td key={c.k} className={td}>{cell(resumo.total, c)}</td>)}
@@ -164,7 +164,7 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
           </tbody>
         </table>
       </section>
-      <p className="text-xs text-neutral-500">
+      <p className="text-xs text-ink-soft">
         Definições em docs/METRICAS.md. Atendimento = consentidos com contato entregue / consentidos. &ldquo;Até aceite&rdquo; = mediana do tempo
         entre a oferta paga enviada e o QUERO ESTE. Ativos = pedreiro verificado, com recebimento ligado e ≥1 ação em 30 dias.
       </p>

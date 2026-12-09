@@ -34,6 +34,8 @@ export const metadata: Metadata = {
   description:
     "Calcule grátis materiais e mão de obra de reboco, muro, pintura, telhado e banheiro. Estimativas preliminares por estado, metodologia transparente e orçamento em PDF.",
   openGraph: { siteName: `${oficio.nomePlural}BR`, locale: "pt_BR", type: "website" },
+  // Prévia grande no Twitter/X e apps que a seguem; a imagem vem dos arquivos opengraph-image (F03/F21).
+  twitter: { card: "summary_large_image" },
   robots: { index: true, follow: true },
   // Só confirma ao Google de quem é o site (aprovação do AdSense). Não carrega script nem grava cookie.
   ...(monetizacao.adsense.client ? { other: { "google-adsense-account": monetizacao.adsense.client } } : {}),
@@ -59,26 +61,43 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
           email: "contato@jeafex.com.br",
         }} />
         <div className="relative z-10">
+          {/* Cabeçalho de 1 linha no mobile (≤ 56 px): logo + CTA de cliente "Calcular obra" + menu.
+              As ferramentas do pedreiro (orçamento em PDF, criar perfil) ficam em "Sou pedreiro". F04. */}
           <header className="sticky top-0 z-50 border-b border-ink/10 bg-paper/90 backdrop-blur">
-            <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-2 px-4 py-3">
+            <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-4 py-2">
               <Link href="/" className="font-display text-xl font-black tracking-tight text-ink">
                 PEDREIROS<span className="text-accent">BR</span>
                 <span className="ml-1 align-middle text-xs font-medium text-ink-soft">.com.br</span>
               </Link>
-              <nav aria-label="Navegação principal" className="flex w-full items-center justify-between gap-1 text-sm font-medium sm:w-auto sm:gap-2">
-                <Link href="/calculadoras" className="flex min-h-11 items-center rounded-lg px-2 py-2 text-ink-soft transition hover:bg-accent-soft hover:text-accent-dark sm:px-3">
-                  Calculadoras
+              {/* Navegação inline no desktop */}
+              <nav aria-label="Navegação principal" className="hidden items-center gap-1 text-sm font-medium sm:flex">
+                <Link href="/calculadoras" className="flex min-h-11 items-center rounded-xl px-3 py-2 text-ink-soft transition hover:bg-accent-soft hover:text-accent-dark">
+                  Preços e calculadoras
                 </Link>
-                <Link href="/para-pedreiros" className="flex min-h-11 items-center rounded-lg px-2 py-2 text-ink-soft transition hover:bg-accent-soft hover:text-accent-dark sm:px-3">
-                  Para pedreiros
+                <Link href="/para-pedreiros" className="flex min-h-11 items-center rounded-xl px-3 py-2 text-ink-soft transition hover:bg-accent-soft hover:text-accent-dark">
+                  Sou pedreiro
                 </Link>
-                <Link
-                  href="/orcamento"
-                  className="flex min-h-11 items-center rounded-lg bg-ink px-2 py-2 font-semibold text-paper transition hover:bg-accent-dark sm:px-4"
-                >
-                  Orçamento em PDF
+                <Link href="/calculadoras" className="flex min-h-11 items-center rounded-xl bg-accent px-4 py-2 font-semibold text-white transition hover:bg-accent-dark">
+                  Calcular obra
                 </Link>
               </nav>
+              {/* Menu no mobile: botão sempre em 1 linha; painel por <details>, sem JS */}
+              <div className="flex items-center gap-2 sm:hidden">
+                <Link href="/calculadoras" className="flex min-h-11 items-center rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white transition hover:bg-accent-dark">
+                  Calcular obra
+                </Link>
+                <details className="group relative">
+                  <summary className="flex min-h-11 cursor-pointer list-none items-center rounded-xl border border-line px-3 py-2 text-sm font-semibold text-ink [&::-webkit-details-marker]:hidden">
+                    Menu
+                  </summary>
+                  <nav aria-label="Menu" className="absolute right-0 z-50 mt-2 w-60 rounded-2xl border border-line bg-paper p-2 shadow-[0_8px_24px_rgba(28,25,23,0.18)]">
+                    <Link href="/calculadoras" className="flex min-h-12 items-center rounded-xl px-3 py-2 text-ink transition hover:bg-accent-soft hover:text-accent-dark">Calcular obra</Link>
+                    <Link href="/para-pedreiros" className="flex min-h-12 items-center rounded-xl px-3 py-2 text-ink transition hover:bg-accent-soft hover:text-accent-dark">Sou pedreiro</Link>
+                    <Link href="/orcamento" className="flex min-h-12 items-center rounded-xl px-3 py-2 text-ink transition hover:bg-accent-soft hover:text-accent-dark">Orçamento em PDF</Link>
+                    <Link href="/quanto-cobrar" className="flex min-h-12 items-center rounded-xl px-3 py-2 text-ink transition hover:bg-accent-soft hover:text-accent-dark">Quanto cobrar</Link>
+                  </nav>
+                </details>
+              </div>
             </div>
           </header>
 

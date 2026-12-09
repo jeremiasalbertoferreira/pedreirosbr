@@ -61,10 +61,10 @@ export function PedidoQuantidadeCta({ slug, valores, ufs, cidades }: Props) {
 
   if (verificationUrl) {
     return (
-      <div className="mt-5 rounded-xl border-2 border-green-600/30 bg-green-50 p-5">
-        <p className="font-display text-lg font-bold text-green-800">Confirme para enviar seu pedido</p>
-        <p className="mt-1 text-sm text-green-800/80">Abra o WhatsApp e envie a mensagem de confirmação, sem alterar o texto. O link vale por 30 minutos.</p>
-        <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-green-700 px-4 py-3 font-bold text-white">Confirmar no WhatsApp</a>
+      <div className="mt-5 rounded-xl border-2 border-success/30 bg-success-soft p-5">
+        <p className="font-display text-lg font-bold text-success-dark">Confirme para enviar seu pedido</p>
+        <p className="mt-1 text-sm text-success-dark">Abra o WhatsApp e envie a mensagem de confirmação, sem alterar o texto. O link vale por 30 minutos.</p>
+        <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-success px-4 py-3 font-bold text-white">Confirmar no WhatsApp</a>
       </div>
     );
   }
@@ -72,7 +72,7 @@ export function PedidoQuantidadeCta({ slug, valores, ufs, cidades }: Props) {
   if (!aberto) {
     return (
       <div className="mt-5">
-        <button onClick={abrir} className="w-full rounded-xl border-2 border-green-700 bg-green-700 px-6 py-4 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#14532d] transition hover:translate-y-0.5 hover:shadow-none">
+        <button onClick={abrir} className="w-full rounded-xl border-2 border-success bg-success px-6 py-4 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#166534] transition hover:translate-y-0.5 hover:shadow-none">
           Pedir orçamento a um pedreiro com este cálculo
         </button>
         <p className="mt-2 text-center text-xs text-ink-soft">Seu cálculo vai junto. Você escolhe a cidade e confirma o WhatsApp. Sem garantia de contratação.</p>
@@ -104,11 +104,11 @@ export function PedidoQuantidadeCta({ slug, valores, ufs, cidades }: Props) {
         <input type="checkbox" className="mt-0.5 h-5 w-5 shrink-0 accent-[#C2410C]" checked={autoriza} onChange={(e) => setAutoriza(e.target.checked)} />
         <span>Autorizo compartilhar meu telefone e pedido para contato sobre orçamento. Meu contato vai para <strong className="text-paper">um profissional por vez</strong>; o profissional pode pagar uma taxa ao PedreirosBR para recebê-lo. Se ele não aceitar, podemos oferecer a outro; só quem aceitar recebe meu telefone. O pedido vale por 7 dias.</span>
       </label>
-      <button onClick={enviar} disabled={enviando} className="mt-2 w-full rounded-xl bg-green-700 px-6 py-3 font-display font-bold text-white shadow-[0_3px_0_0_#14532d] transition hover:translate-y-0.5 hover:shadow-none disabled:opacity-60">
+      <button onClick={enviar} disabled={enviando} className="mt-2 w-full rounded-xl bg-success px-6 py-3 font-display font-bold text-white shadow-[0_3px_0_0_#166534] transition hover:translate-y-0.5 hover:shadow-none disabled:opacity-60">
         {enviando ? "Enviando…" : "Receber contato de um profissional"}
       </button>
       <p className="mt-3 text-xs text-paper/80">Ao confirmar no WhatsApp, você solicita o contato. <a className="underline" href="/politica-de-privacidade">Privacidade</a>.</p>
-      {erro && <p role="alert" className="mt-3 text-sm text-red-300">{erro}</p>}
+      {erro && <p role="alert" className="mt-3 text-sm text-danger-on-dark">{erro}</p>}
     </div>
   );
 }

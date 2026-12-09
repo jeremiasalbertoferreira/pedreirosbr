@@ -65,7 +65,7 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
               <li>Disponibilidade e apresentação</li>
             </ul>
           </div>
-          <p className="mt-4 text-sm text-ink-soft">O link vale por 30 minutos e é de uso único — por segurança, não é possível entrar sem ele. Se o seu link venceu ou já foi usado, toque no botão acima para receber outro.</p>
+          <p className="mt-4 text-sm text-ink-soft">O link para abrir vale por 30 minutos e é de uso único; depois de aberto, a sessão de edição dura 2 horas. Por segurança, não é possível entrar sem o link. Se o seu venceu ou já foi usado, toque no botão acima para receber outro.</p>
         </header>
       </div>
     );

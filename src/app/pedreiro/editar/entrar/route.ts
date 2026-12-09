@@ -27,20 +27,32 @@ function pagina(titulo: string, corpoHtml: string): NextResponse {
   return new NextResponse(html, { status: 200, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow" } });
 }
 
+/** Botão (link) que já abre o WhatsApp com a mensagem pronta para pedir um link novo (fase 14, F17). */
+function botaoPedirLink(): string {
+  const numero = process.env.WHATSAPP_PUBLIC_NUMBER ?? "5511952133575";
+  const href = `https://wa.me/${numero}?text=${encodeURIComponent("EDITAR PERFIL")}`;
+  return `<a href="${esc(href)}" target="_blank" rel="noopener noreferrer" style="display:inline-flex;min-height:3rem;align-items:center;padding:0.75rem 1.25rem;border-radius:0.75rem;background:#15803d;color:#fff;font-weight:700;font-size:1rem;text-decoration:none">Abrir WhatsApp e pedir o link</a>`;
+}
+
 export async function GET(req: NextRequest) {
   if (!perfilPublicoHabilitado()) return NextResponse.redirect(new URL("/", SITE_URL), 303);
   const token = req.nextUrl.searchParams.get("t") ?? "";
   if (!(await linkEdicaoValido(token))) {
-    return pagina("Link inválido", `<h1>Link inválido ou expirado</h1><p>Envie EDITAR PERFIL de novo pelo seu WhatsApp para pegar um link novo.</p>`);
+    return pagina(
+      "Link inválido",
+      `<h1>Link inválido ou expirado</h1>`
+      + `<p>O link para abrir a edição vale por 30 minutos e é de uso único. O seu venceu ou já foi usado. Peça um novo pelo WhatsApp cadastrado.</p>`
+      + `<p style="margin-top:1rem">${botaoPedirLink()}</p>`,
+    );
   }
   const acao = `${SITE_URL}/pedreiro/editar/entrar`;
   return pagina(
     "Entrar na edição do perfil",
     `<h1>Editar seu perfil</h1>`
-    + `<p>Clique no botão para abrir sua sessão de edição (válida por 2 horas). O link é de uso único.</p>`
+    + `<p>Clique no botão para abrir sua sessão de edição. Depois de aberta, a sessão dura 2 horas. Este link é de uso único e vale por 30 minutos.</p>`
     + `<form method="post" action="${esc(acao)}">`
     + `<input type="hidden" name="t" value="${esc(token)}">`
-    + `<button type="submit" style="min-height:3rem;padding:0.75rem 1.25rem;border:0;border-radius:0.75rem;background:#ea580c;color:#fff;font-weight:700;font-size:1rem;cursor:pointer">Abrir edição do perfil</button>`
+    + `<button type="submit" style="min-height:3rem;padding:0.75rem 1.25rem;border:0;border-radius:0.75rem;background:#C2410C;color:#fff;font-weight:700;font-size:1rem;cursor:pointer">Abrir edição do perfil</button>`
     + `</form>`,
   );
 }

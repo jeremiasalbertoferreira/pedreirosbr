@@ -79,10 +79,10 @@ export default function Home() {
         </p>
         <div className="mt-5 flex flex-wrap items-center gap-4">
           <a
-            href="#calculadora"
+            href="#ferramentas"
             className="rounded-xl bg-accent px-7 py-3.5 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#9A3412] transition hover:translate-y-0.5 hover:shadow-none"
           >
-            Calcular minha obra
+            Escolher o que calcular
           </a>
           <Link href="/orcamento" className="font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:text-accent">
             Sou pedreiro — quero o orçamento em PDF →
@@ -91,21 +91,10 @@ export default function Home() {
         <p className="mt-5 text-sm text-ink-soft">Não é cotação local nem orçamento de um profissional. <Link href="/metodologia" className="font-semibold underline underline-offset-4">Entenda como calculamos</Link>.</p>
       </section>
 
-      {/* CALCULADORA DESTAQUE */}
-      <section id="calculadora" className="scroll-mt-32 py-8 sm:scroll-mt-20 sm:py-10">
-        <h2 className="font-display text-3xl font-black tracking-tight text-ink">
-          {destaque.perguntaCliente}
-        </h2>
-        <p className="mt-2 text-ink-soft">Informe as medidas para ver uma estimativa de materiais e mão de obra.</p>
-        <div className="mt-6">
-          <Calculadora servico={destaque} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
-        </div>
-      </section>
-
-
-      {/* TODAS AS FERRAMENTAS */}
-      <section className="border-t border-ink/10 py-14">
-        <h2 className="font-display text-3xl font-black tracking-tight text-ink">Todas as ferramentas</h2>
+      {/* O QUE VOCÊ VAI FAZER — seleção do serviço já na primeira tela, antes da calculadora (F09) */}
+      <section id="ferramentas" className="scroll-mt-24 border-b border-ink/10 py-10 sm:py-14">
+        <h2 className="font-display text-3xl font-black tracking-tight text-ink">O que você vai fazer?</h2>
+        <p className="mt-2 text-ink-soft">Escolha o serviço para calcular materiais e mão de obra. Grátis, sem cadastro.</p>
         <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {oficio.servicos.map((s) => (
             <Link
@@ -144,6 +133,17 @@ export default function Home() {
               {q.nome}
             </Link>
           ))}
+        </div>
+      </section>
+
+      {/* CALCULADORA RÁPIDA — exemplo na própria home (a seleção completa está acima) */}
+      <section id="calculadora" className="scroll-mt-24 py-10 sm:py-14">
+        <h2 className="font-display text-3xl font-black tracking-tight text-ink">
+          {destaque.perguntaCliente}
+        </h2>
+        <p className="mt-2 text-ink-soft">Um exemplo rápido de {destaque.nome.toLowerCase()}. Para outro serviço, escolha um cartão acima.</p>
+        <div className="mt-6">
+          <Calculadora servico={destaque} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
         </div>
       </section>
 

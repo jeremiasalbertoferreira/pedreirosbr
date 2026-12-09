@@ -32,7 +32,7 @@ export default async function PreviaPerfilPage({ params }: { params: Promise<{ t
   return (
     <div className="mx-auto max-w-3xl space-y-6 py-6 sm:py-10">
       {/* Faixa de prévia — deixa claro que é privado e ainda não está no ar */}
-      <div className="rounded-xl border-2 border-amber-400 bg-amber-50 p-4 text-sm text-amber-900">
+      <div className="rounded-xl border-2 border-warning/50 bg-warning-soft p-4 text-sm text-warning-dark">
         <strong className="block font-display text-base">Prévia privada do seu perfil</strong>
         {publicado
           ? <>Seu perfil já está publicado. Esta página é só sua e não aparece no Google.</>
@@ -53,7 +53,7 @@ export default async function PreviaPerfilPage({ params }: { params: Promise<{ t
         <div className="mt-5 flex flex-col gap-2 sm:flex-row">
           <span className="inline-flex min-h-12 items-center justify-center rounded-xl bg-accent px-5 py-3 font-display text-lg font-bold text-white opacity-80">Pedir orçamento</span>
           {p.whatsappUrl && (
-            <span className="inline-flex min-h-12 items-center justify-center rounded-xl bg-green-700 px-5 py-3 font-display text-lg font-bold text-white opacity-80">Chamar {primeiroNome} no WhatsApp</span>
+            <span className="inline-flex min-h-12 items-center justify-center rounded-xl bg-success px-5 py-3 font-display text-lg font-bold text-white opacity-80">Chamar {primeiroNome} no WhatsApp</span>
           )}
         </div>
       </header>
@@ -91,7 +91,7 @@ export default async function PreviaPerfilPage({ params }: { params: Promise<{ t
         <section className="rounded-2xl border border-ink/10 bg-white p-5 sm:p-8">
           <h2 className="font-display text-xl font-black text-ink">Serviços</h2>
           <ul className="mt-3 flex flex-wrap gap-2">
-            {p.servicos.map((s) => <li key={s} className="rounded-full border border-orange-200 bg-accent-soft px-3 py-1.5 text-sm font-medium text-ink">{s}</li>)}
+            {p.servicos.map((s) => <li key={s} className="rounded-full border border-line bg-accent-soft px-3 py-1.5 text-sm font-medium text-ink">{s}</li>)}
           </ul>
         </section>
       )}

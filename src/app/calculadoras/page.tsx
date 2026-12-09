@@ -14,35 +14,35 @@ export const metadata: Metadata = {
 export default function CalculadorasPage() {
   return (
     <div className="space-y-6 py-8 sm:py-10">
-      <h1 className="text-3xl font-extrabold text-neutral-900">Calculadoras de obra</h1>
-      <p className="text-neutral-600">
+      <h1 className="text-3xl font-extrabold text-ink">Calculadoras de obra</h1>
+      <p className="text-ink-soft">
         Estimativas preliminares de materiais e mão de obra com fatores por estado, não cotações locais.
         Consulte grátis na página; para receber uma cópia no WhatsApp, confirme seu número.
       </p>
-      <h2 className="pt-2 text-xl font-bold text-neutral-900">Quanto custa</h2>
+      <h2 className="pt-2 text-xl font-bold text-ink">Quanto custa</h2>
       <div className="grid gap-4 sm:grid-cols-2">
         {oficio.servicos.map((s) => (
           <Link
             key={s.slug}
             href={`/calculadoras/${s.slug}`}
-            className="rounded-xl border border-orange-200 bg-white p-6 transition hover:border-orange-400 hover:shadow-md"
+            className="rounded-xl border border-line bg-white p-6 transition hover:border-accent/40 hover:shadow-md"
           >
-            <h2 className="text-lg font-bold text-neutral-900">{s.nome}</h2>
-            <p className="mt-1 text-sm text-neutral-500">{s.perguntaCliente}</p>
+            <h2 className="text-lg font-bold text-ink">{s.nome}</h2>
+            <p className="mt-1 text-sm text-ink-soft">{s.perguntaCliente}</p>
           </Link>
         ))}
       </div>
-      <h2 className="pt-4 text-xl font-bold text-neutral-900">Quanto de material</h2>
-      <p className="text-neutral-600">Contas de quantidade, sem preço: só geometria, com a fórmula e as premissas à vista.</p>
+      <h2 className="pt-4 text-xl font-bold text-ink">Quanto de material</h2>
+      <p className="text-ink-soft">Contas de quantidade, sem preço: só geometria, com a fórmula e as premissas à vista.</p>
       <div className="grid gap-4 sm:grid-cols-2">
         {QUANTIDADES.map((q) => (
           <Link
             key={q.slug}
             href={`/calculadoras/${q.slug}`}
-            className="rounded-xl border border-orange-200 bg-white p-6 transition hover:border-orange-400 hover:shadow-md"
+            className="rounded-xl border border-line bg-white p-6 transition hover:border-accent/40 hover:shadow-md"
           >
-            <h3 className="text-lg font-bold text-neutral-900">{q.nome}</h3>
-            <p className="mt-1 text-sm text-neutral-500">{q.pergunta}</p>
+            <h3 className="text-lg font-bold text-ink">{q.nome}</h3>
+            <p className="mt-1 text-sm text-ink-soft">{q.pergunta}</p>
           </Link>
         ))}
       </div>

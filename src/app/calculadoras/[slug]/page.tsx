@@ -65,28 +65,28 @@ export default async function CalculadoraPage({ params }: { params: Promise<{ sl
 
       {/* Bloco de resposta extraível */}
       <div data-answer-block>
-        <h1 className="text-3xl font-extrabold text-neutral-900">{servico.perguntaCliente}</h1>
-        <p className="mt-2 text-neutral-600">
+        <h1 className="text-3xl font-extrabold text-ink">{servico.perguntaCliente}</h1>
+        <p className="mt-2 text-ink-soft">
           Simule materiais e mão de obra de {servico.nome.toLowerCase()} com fatores internos por estado, sem cotação local.
           Consulte grátis na página ou confirme seu número para receber o resultado no WhatsApp.
         </p>
-        <Link href="/metodologia" className="mt-3 inline-block font-semibold text-orange-800 underline">Como calculamos e quais são os limites</Link>
+        <Link href="/metodologia" className="mt-3 inline-block font-semibold text-accent-dark underline">Como calculamos e quais são os limites</Link>
       </div>
 
       <Calculadora servico={servico} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
 
       {conteudo && (
         <section className="rounded-xl bg-white p-6">
-          <h2 className="text-lg font-bold text-neutral-900">Como calcular {servico.nome.toLowerCase()}</h2>
-          <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-neutral-700">
+          <h2 className="text-lg font-bold text-ink">Como calcular {servico.nome.toLowerCase()}</h2>
+          <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-ink-soft">
             {conteudo.comoCalcular.map((passo) => <li key={passo}>{passo}</li>)}
           </ol>
         </section>
       )}
 
       <section className="rounded-xl bg-white p-6">
-        <h2 className="text-lg font-bold text-neutral-900">Preço de referência no seu estado</h2>
-        <p className="mt-2 text-sm text-neutral-600">
+        <h2 className="text-lg font-bold text-ink">Preço de referência no seu estado</h2>
+        <p className="mt-2 text-sm text-ink-soft">
           Os valores são calculados com fatores internos por estado e coeficientes preliminares de consumo.
           Não há consulta em tempo real a fornecedores nem levantamento comprovado de preços por cidade.
           Use a simulação para planejamento inicial e confirme preços, quantidades e condições da obra antes de contratar.
@@ -107,10 +107,10 @@ export default async function CalculadoraPage({ params }: { params: Promise<{ sl
 }
 
 function OutrasCalculadoras({ atual }: { atual: string }) {
-  const chip = "rounded-full border border-orange-200 bg-white px-4 py-2 text-sm hover:border-orange-400";
+  const chip = "rounded-full border border-line bg-white px-4 py-2 text-sm hover:border-accent/40";
   return (
     <section>
-      <h2 className="mb-3 text-lg font-bold text-neutral-900">Outras calculadoras</h2>
+      <h2 className="mb-3 text-lg font-bold text-ink">Outras calculadoras</h2>
       <div className="flex flex-wrap gap-2">
         {[...QUANTIDADES, ...oficio.servicos].filter((x) => x.slug !== atual).map((x) => (
           <Link key={x.slug} href={`/calculadoras/${x.slug}`} className={chip}>{x.nome}</Link>
@@ -148,25 +148,25 @@ function PaginaQuantidade({ calc }: { calc: CalcQuantidade }) {
       />
 
       <div data-answer-block>
-        <h1 className="text-3xl font-extrabold text-neutral-900">{calc.pergunta}</h1>
-        <p className="mt-2 text-neutral-600">{calc.intro}</p>
+        <h1 className="text-3xl font-extrabold text-ink">{calc.pergunta}</h1>
+        <p className="mt-2 text-ink-soft">{calc.intro}</p>
       </div>
 
       <CalculadoraQuantidade slug={calc.slug} siteUrl={SITE_URL} afiliados={afiliados} ufs={UFS} cidades={CIDADES} />
 
       <section className="rounded-xl bg-white p-6">
-        <h2 className="text-lg font-bold text-neutral-900">Como a conta é feita</h2>
-        <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-neutral-700">
+        <h2 className="text-lg font-bold text-ink">Como a conta é feita</h2>
+        <ol className="mt-3 list-decimal space-y-2 pl-5 text-sm text-ink-soft">
           {calc.comoCalculamos.map((passo) => <li key={passo}>{passo}</li>)}
         </ol>
       </section>
 
       <section className="rounded-xl bg-white p-6">
-        <h2 className="text-lg font-bold text-neutral-900">Exemplo com os valores iniciais</h2>
-        <p className="mt-2 text-sm text-neutral-600">
-          Com os números que já vêm preenchidos no formulário, o resultado é <strong className="text-neutral-900">{exemplo.principal.valor}</strong> ({exemplo.principal.rotulo.toLowerCase()}).
+        <h2 className="text-lg font-bold text-ink">Exemplo com os valores iniciais</h2>
+        <p className="mt-2 text-sm text-ink-soft">
+          Com os números que já vêm preenchidos no formulário, o resultado é <strong className="text-ink">{exemplo.principal.valor}</strong> ({exemplo.principal.rotulo.toLowerCase()}).
         </p>
-        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-neutral-700">
+        <ul className="mt-3 list-disc space-y-1 pl-5 text-sm text-ink-soft">
           {exemplo.linhas.map((l) => <li key={l.rotulo}>{l.rotulo}: {l.valor}</li>)}
         </ul>
       </section>
@@ -175,8 +175,8 @@ function PaginaQuantidade({ calc }: { calc: CalcQuantidade }) {
       <AdSlot posicao="meio" calculadora={calc.slug} />
 
       <section className="rounded-xl bg-white p-6">
-        <h2 className="text-lg font-bold text-neutral-900">O que esta conta não considera</h2>
-        <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-neutral-700">
+        <h2 className="text-lg font-bold text-ink">O que esta conta não considera</h2>
+        <ul className="mt-3 list-disc space-y-2 pl-5 text-sm text-ink-soft">
           {calc.limites.map((limite) => <li key={limite}>{limite}</li>)}
         </ul>
       </section>
