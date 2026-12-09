@@ -101,6 +101,10 @@ jobs:
         run: npm run test:creditos
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes das células cidade × ofício (indexavel, máquina de estados, páginas SINAPI por UF — fase 13)
+        run: npm run test:celulas
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

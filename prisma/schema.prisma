@@ -76,9 +76,14 @@ model Lead {
   id          String   @id @default(cuid())
   servico     String
   descricao   String?
-  // Roteamento por ofício (fase 9): ofício do pedido (id de src/oficios/especialidades.ts), OPCIONAL.
-  // Derivado do serviço da calculadora quando há correspondência confiável; nulo = sem filtro de ofício.
-  oficio      String?
+  // Roteamento por ofício (fase 9): ofício do pedido (ESPECIALIDADE, id de src/oficios/especialidades.ts),
+  // OPCIONAL. Derivado do serviço da calculadora quando há correspondência confiável; NULO = sem filtro de
+  // ofício no roteamento — esta semântica é preservada: o código grava o valor EXPLICITAMENTE (null quando
+  // não há correspondência), então o default abaixo NÃO altera o roteamento (só vale para inserts que
+  // omitam a coluna). O default "pedreiro" atende ao requisito da fase 13 de `oficio` padrão em Lead.
+  // Atenção: esta ESPECIALIDADE é taxonomia distinta do ofício VERTICAL ("pedreiro") de Celula/Evento/
+  // Professional — a célula conta por Evento.oficio (vertical), não por Lead.oficio (especialidade).
+  oficio      String?  @default("pedreiro")
   // Alcance de roteamento AUTORIZADO (fase 9), em km, CONGELADO na criação do pedido conforme o texto de
   // consentimento que o cliente leu. A distribuição usa ESTE valor, não o env do momento: assim o pedido
   // nunca vai além do que o cliente autorizou. Nulo = pedido legado (criado antes da fase 9) → só a mesma
@@ -501,6 +506,41 @@ model Experimento {
   config            Json?
   criadoEm          DateTime @default(now())
   atualizadoEm      DateTime @updatedAt
+}
+
+/// Célula cidade × ofício (fase 13): a unidade viva do organismo. Uma linha por (territorySlug, oficio).
+/// O estado é recalculado 1x/dia pelo worker a partir de Evento/dados reais (src/lib/celulas/worker.ts),
+/// nunca na borda da requisição. `desde` marca quando o estado atual começou; `motivo` guarda o porquê
+/// humano da última transição. Toda mudança de estado grava uma linha imutável em CelulaEvento (histórico).
+/// Sem PII: só contagens/estado. A máquina de estados e os limiares estão em src/lib/celulas/.
+model Celula {
+  id            String   @id @default(cuid())
+  territorySlug String
+  oficio        String   @default("pedreiro")
+  // FECHADA | DEMANDA | IGNICAO | LIQUIDA | DORMENTE
+  estado        String   @default("FECHADA")
+  desde         DateTime @default(now())
+  motivo        String?
+  criadoEm      DateTime @default(now())
+  atualizadoEm  DateTime @updatedAt
+  historico     CelulaEvento[]
+
+  @@unique([territorySlug, oficio])
+  @@index([estado])
+}
+
+/// Histórico imutável das transições de uma célula (fase 13). Uma linha por mudança de estado: de → para,
+/// com o motivo lido dos dados. Nunca editado depois de criado. Sem PII.
+model CelulaEvento {
+  id        String   @id @default(cuid())
+  celulaId  String
+  celula    Celula   @relation(fields: [celulaId], references: [id], onDelete: Cascade)
+  de        String?  // estado anterior (null na primeira transição)
+  para      String   // estado novo
+  motivo    String?
+  criadoEm  DateTime @default(now())
+
+  @@index([celulaId, criadoEm])
 }
 
 /// Sessão curta do painel do operador (/admin/painel, fase 7). Mesmo padrão do PerfilEditSession: só o

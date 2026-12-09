@@ -34,6 +34,10 @@ export async function POST(req: NextRequest) {
       if (!await limitarPorIp(req, "evento-funil", 240)) return NextResponse.json({ ok: false }, { status: 429 });
       const slugs = new Set([...getOficioAtivo().servicos, ...QUANTIDADES].map(s => s.slug));
       const calc = typeof body.calculadora === "string" && slugs.has(body.calculadora) ? body.calculadora : undefined;
+      // calculo_concluido alimenta sinais de SEO/estado (fase 13): só é gravado com uma calculadora
+      // RECONHECIDA — sem o slug válido o evento é descartado (não infla cálculos locais). O site sempre
+      // envia o slug; telemetria sem calculadora válida não conta. (cta_pedido_clique não exige calculadora.)
+      if (tipo === "calculo_concluido" && !calc) return NextResponse.json({ ok: true });
       // SÓ aceita cidade do catálogo ou "uf-<uf>": nunca texto livre (evita telefone/CPF chegarem ao painel).
       const slug = typeof territorySlug === "string" &&
         (getCidade(territorySlug) || UFS.some(u => `uf-${u.uf.toLowerCase()}` === territorySlug)) ? territorySlug : null;

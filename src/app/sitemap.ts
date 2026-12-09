@@ -1,8 +1,14 @@
 import type { MetadataRoute } from "next";
 import { getOficioAtivo, SITE_URL } from "../oficios";
 import { CIDADES } from "../lib/data/cidades";
+import { UFS } from "../lib/data/ufs";
 import { QUANTIDADES } from "../lib/quantidades";
-import { noindexTodasAsCidades } from "../lib/seo/noindex-cidades";
+import { cidadesIndexaveis } from "../lib/seo/indexacao";
+
+// Fase 13: o sitemap lista só as células indexáveis, decididas em runtime (indexavel + disjuntor
+// seo:noindex_forcado). Por isso é dinâmico — reflete as mudanças de sinais e do disjuntor sem redeploy,
+// com o mesmo cache curto (INDEX_CACHE_TTL_MS) da página de cidade. Sem ISR/lastModified artificial.
+export const dynamic = "force-dynamic";
 
 /** URLs públicas canônicas. Sem lastModified artificial a cada build. */
 export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
@@ -28,13 +34,20 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.8,
   }));
 
-  // Cidades com noindex controlado saem do sitemap. Em "off" (padrão) o conjunto é vazio.
-  const noindex = await noindexTodasAsCidades();
-  const cidades: MetadataRoute.Sitemap = CIDADES.filter((c) => !noindex.has(c.slug)).map((c) => ({
+  // Páginas de custo de construção por UF (fase 13): 27, sempre indexáveis (conteúdo próprio SINAPI/IBGE).
+  const custoDaObra: MetadataRoute.Sitemap = UFS.map((u) => ({
+    url: `${SITE_URL}/custo-da-obra/${u.uf.toLowerCase()}`,
+    changeFrequency: "monthly",
+    priority: 0.6,
+  }));
+
+  // Cidades: SÓ as células indexáveis (fase 13) — a mesma função que decide o noindex da página.
+  const indexaveis = await cidadesIndexaveis();
+  const cidades: MetadataRoute.Sitemap = CIDADES.filter((c) => indexaveis.has(c.slug)).map((c) => ({
     url: `${SITE_URL}/pedreiro-em/${c.slug}`,
     changeFrequency: "weekly",
     priority: 0.7,
   }));
 
-  return [...estaticas, ...calculadoras, ...cidades];
+  return [...estaticas, ...calculadoras, ...custoDaObra, ...cidades];
 }

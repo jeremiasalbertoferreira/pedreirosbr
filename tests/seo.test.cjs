@@ -12,6 +12,10 @@ for (const ext of ['.ts', '.tsx']) require.extensions[ext] = (mod, file) => {
   } }).outputText, file);
 };
 process.env.OFICIO_SLUG = 'pedreiro';
+// SEO é decidido por indexavel(célula) em runtime (fase 13). Este teste roda SEM banco: sem DATABASE_URL,
+// a coleta de sinais falha e cai no fail-safe (mantém index), de forma determinística — igual ao passo de
+// CI de SEO, que não recebe banco. A decisão por dados reais é coberta em tests/celulas.test.cjs (com banco).
+delete process.env.DATABASE_URL;
 const SEO_VARS = ['SEO_NOINDEX_CIDADES', 'SEO_NOINDEX_CIDADES_LISTA', 'SEO_INDEX_CIDADES_SEMPRE'];
 for (const k of SEO_VARS) delete process.env[k];
 global.fetch = () => { throw new Error('SEO render tests must not make network requests'); };
@@ -20,11 +24,13 @@ const { SITE_URL } = require('../src/oficios/index.ts');
 const { CIDADES } = require('../src/lib/data/cidades.ts');
 const { UFS } = require('../src/lib/data/ufs.ts');
 
-test('all existing city URLs stay in the sitemap; dates are not fabricated at build time', async () => {
+test('all existing city URLs stay in the sitemap (fail-safe index); custo-da-obra UFs included; dates not fabricated', async () => {
   const sitemap = await require('../src/app/sitemap.ts').default();
-  assert.equal(sitemap.length, 867 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+  // Sem banco → fail-safe mantém todas as cidades indexadas; mais as 27 páginas de custo por UF (fase 13).
+  assert.equal(sitemap.length, 867 + 27 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
   assert.equal(new Set(sitemap.map(x => x.url)).size, sitemap.length);
   for (const c of CIDADES) assert.ok(sitemap.some(x => x.url === `${SITE_URL}/pedreiro-em/${c.slug}`));
+  for (const u of UFS) assert.ok(sitemap.some(x => x.url === `${SITE_URL}/custo-da-obra/${u.uf.toLowerCase()}`), u.uf);
   for (const path of ['metodologia', 'contato', 'termos', 'politica-de-privacidade', 'exclusao-de-dados']) {
     assert.ok(sitemap.some(x => x.url === `${SITE_URL}/${path}`));
   }
@@ -172,15 +178,16 @@ function espia(retorno = new Set()) {
 }
 const cidadeUrl = slug => `${SITE_URL}/pedreiro-em/${slug}`;
 
-test('noindex de cidades: padrão off (ausente, "off" ou valor inválido) não muda metadata, sitemap nem toca no banco', async () => {
+test('indexação: modo off não aplica override de lista; fail-safe mantém todas as cidades indexadas (sem robots)', async () => {
   const page = require('../src/app/pedreiro-em/[cidade]/page.tsx');
   const todos = CIDADES.map(c => c.slug);
   const warn = console.warn; console.warn = () => {};
+  const err = console.error; console.error = () => {};
   try {
     for (const vars of [{}, { SEO_NOINDEX_CIDADES: 'off', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' }, { SEO_NOINDEX_CIDADES: 'talvez', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' }]) {
       await comEnv(vars, async () => {
         const sitemap = await require('../src/app/sitemap.ts').default();
-        assert.equal(sitemap.length, 867 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+        assert.equal(sitemap.length, 867 + 27 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
         for (const c of CIDADES) assert.ok(sitemap.some(x => x.url === cidadeUrl(c.slug)));
         for (const c of CIDADES) {
           const meta = await page.generateMetadata({ params: Promise.resolve({ cidade: c.slug }) });
@@ -192,11 +199,13 @@ test('noindex de cidades: padrão off (ausente, "off" ou valor inválido) não m
         assert.equal(consulta.chamadas.length, 0);
       });
     }
-  } finally { console.warn = warn; }
+  } finally { console.warn = warn; console.error = err; }
 });
 
-test('noindex de cidades: modo lista aplica noindex, follow só às cidades listadas, mantendo página 200 e canonical', async () => {
+test('indexação: override por env (SEO_NOINDEX_CIDADES=lista) aplica noindex, follow só às listadas, mantendo 200 e canonical', async () => {
   const page = require('../src/app/pedreiro-em/[cidade]/page.tsx');
+  const err = console.error; console.error = () => {};
+  try {
   await comEnv({ SEO_NOINDEX_CIDADES: 'lista', SEO_NOINDEX_CIDADES_LISTA: ' Osasco-SP, curitiba-pr ,,nao-existe' }, async () => {
     for (const slug of ['osasco-sp', 'curitiba-pr']) {
       const meta = await page.generateMetadata({ params: Promise.resolve({ cidade: slug }) });
@@ -209,7 +218,7 @@ test('noindex de cidades: modo lista aplica noindex, follow só às cidades list
     assert.match(html, /Calcule sua obra em Osasco/);
 
     const sitemap = await require('../src/app/sitemap.ts').default();
-    assert.equal(sitemap.length, 867 - 2 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+    assert.equal(sitemap.length, 867 + 27 - 2 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
     assert.equal(new Set(sitemap.map(x => x.url)).size, sitemap.length);
     assert.ok(!sitemap.some(x => x.url === cidadeUrl('osasco-sp') || x.url === cidadeUrl('curitiba-pr')));
     assert.ok(sitemap.some(x => x.url === cidadeUrl('sao-paulo-sp')));
@@ -218,6 +227,7 @@ test('noindex de cidades: modo lista aplica noindex, follow só às cidades list
     assert.deepEqual([...await noindexLib.cidadesComNoindex(CIDADES.map(c => c.slug), { consulta })].sort(), ['curitiba-pr', 'osasco-sp']);
     assert.equal(consulta.chamadas.length, 0);
   });
+  } finally { console.error = err; }
 });
 
 test('noindex de cidades: SEO_INDEX_CIDADES_SEMPRE vence a lista e a regra sem conteúdo', async () => {
@@ -277,10 +287,13 @@ test('noindex de cidades: listas normalizadas aceitam só slugs de cidade existe
   assert.equal(noindexLib.lerConfigNoindex({}).modo, 'off');
 });
 
-test('noindex de cidades: sitemap segue estático (sem ISR); a página de cidade é dinâmica por requisição mas sem ISR', () => {
-  // O sitemap não exibe cobrança: segue estático, sem dynamic nem revalidate.
+test('indexação: sitemap é dinâmico (reflete runtime/disjuntor, sem ISR); a página de cidade é force-dynamic sem ISR', () => {
+  // Fase 13: o sitemap decide a indexação em runtime (indexavel + disjuntor), então é force-dynamic,
+  // nunca ISR (revalidate) — reflete mudanças de sinais e do disjuntor sem redeploy.
   const sitemap = fs.readFileSync('src/app/sitemap.ts', 'utf8');
-  assert.doesNotMatch(sitemap, /export const (revalidate|dynamic)\b/, 'src/app/sitemap.ts');
+  assert.match(sitemap, /export const dynamic\s*=\s*["']force-dynamic["']/, 'sitemap deve ser force-dynamic');
+  assert.doesNotMatch(sitemap, /export const revalidate\b/, 'sitemap não deve usar ISR');
+  assert.equal(require('../src/app/sitemap.ts').dynamic, 'force-dynamic');
   assert.equal(require('../src/app/sitemap.ts').revalidate, undefined);
   // A página de cidade mostra o estado da cobrança e por isso lê o ambiente a cada requisição
   // (fase 3b): force-dynamic, nunca ISR (revalidate). O noindex (off por padrão) continua sem mudar nada.

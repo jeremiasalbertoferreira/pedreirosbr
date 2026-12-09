@@ -11,7 +11,7 @@ import { CalculadoraCidade } from "../../../components/CalculadoraCidade";
 import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
 import { propostaFormulario, fraseCobrancaCurta } from "../../../lib/proposta";
-import { deveNoindexCidade } from "../../../lib/seo/noindex-cidades";
+import { deveIndexarCidade } from "../../../lib/seo/indexacao";
 import { listarPerfisPublicadosDaCidade, contarPerfisPublicadosDaCidade } from "../../../lib/perfil-publico/dados";
 
 const oficio = getOficioAtivo();
@@ -52,8 +52,9 @@ export async function generateMetadata({ params }: { params: Promise<{ cidade: s
     description: `Valor da diária de pedreiro em ${c.nome}: estimativa de R$ ${r.diariaMin} a R$ ${r.diariaMax}, referência de ${c.uf}. Reboco ≈ ${brlFmt(r.reboco.maoDeObraM2)}/m², muro ≈ ${brlFmt(r.muro.maoDeObraM2)}/m². Calcule sua obra grátis.`,
     alternates: { canonical: `${SITE_URL}/pedreiro-em/${c.slug}` },
   };
-  // Noindex controlado (desligado por padrão; decidido no build): a página segue 200, com canonical, e os links seguem rastreados.
-  if (await deveNoindexCidade(c.slug)) meta.robots = { index: false, follow: true };
+  // Indexação decidida por indexavel(célula) em runtime (fase 13): célula não indexável recebe noindex,
+  // follow — a página segue 200, com canonical, e os links continuam rastreados.
+  if (!(await deveIndexarCidade(c.slug))) meta.robots = { index: false, follow: true };
   return meta;
 }
 
