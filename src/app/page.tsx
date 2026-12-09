@@ -66,7 +66,7 @@ export default function Home() {
 
       {/* HERO — bloco de resposta extraível */}
       <section data-answer-block className="border-b border-ink/10 py-8 sm:py-12">
-        <p className="font-display text-sm font-bold uppercase tracking-[0.2em] text-accent">
+        <p className="font-display text-sm font-bold uppercase tracking-[0.2em] text-accent-dark">
           Cálculo grátis · Sem cadastro para consultar
         </p>
         <h1 className="mt-3 max-w-4xl font-display text-4xl font-black leading-[1.08] tracking-tight text-ink sm:text-5xl">
@@ -79,10 +79,10 @@ export default function Home() {
         </p>
         <div className="mt-5 flex flex-wrap items-center gap-4">
           <a
-            href="#calculadora"
+            href="#ferramentas"
             className="rounded-xl bg-accent px-7 py-3.5 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#9A3412] transition hover:translate-y-0.5 hover:shadow-none"
           >
-            Calcular minha obra
+            Escolher o que calcular
           </a>
           <Link href="/orcamento" className="font-semibold text-ink underline decoration-accent decoration-2 underline-offset-4 hover:text-accent">
             Sou pedreiro — quero o orçamento em PDF →
@@ -91,21 +91,10 @@ export default function Home() {
         <p className="mt-5 text-sm text-ink-soft">Não é cotação local nem orçamento de um profissional. <Link href="/metodologia" className="font-semibold underline underline-offset-4">Entenda como calculamos</Link>.</p>
       </section>
 
-      {/* CALCULADORA DESTAQUE */}
-      <section id="calculadora" className="scroll-mt-32 py-8 sm:scroll-mt-20 sm:py-10">
-        <h2 className="font-display text-3xl font-black tracking-tight text-ink">
-          {destaque.perguntaCliente}
-        </h2>
-        <p className="mt-2 text-ink-soft">Informe as medidas para ver uma estimativa de materiais e mão de obra.</p>
-        <div className="mt-6">
-          <Calculadora servico={destaque} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
-        </div>
-      </section>
-
-
-      {/* TODAS AS FERRAMENTAS */}
-      <section className="border-t border-ink/10 py-14">
-        <h2 className="font-display text-3xl font-black tracking-tight text-ink">Todas as ferramentas</h2>
+      {/* O QUE VOCÊ VAI FAZER — seleção do serviço já na primeira tela, antes da calculadora (F09) */}
+      <section id="ferramentas" className="scroll-mt-24 border-b border-ink/10 py-10 sm:py-14">
+        <h2 className="font-display text-3xl font-black tracking-tight text-ink">O que você vai fazer?</h2>
+        <p className="mt-2 text-ink-soft">Escolha o serviço para calcular materiais e mão de obra. Grátis, sem cadastro.</p>
         <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {oficio.servicos.map((s) => (
             <Link
@@ -130,7 +119,7 @@ export default function Home() {
               </svg>
             </div>
             <h3 className="mt-4 font-display text-lg font-bold text-accent-dark">Gerador de orçamento PDF</h3>
-            <p className="mt-1 text-sm text-accent-dark/80">
+            <p className="mt-1 text-sm text-accent-dark">
               Pedreiro: orçamento profissional com o SEU nome, pronto para o WhatsApp do cliente. Grátis, ilimitado.
             </p>
             <p className="mt-3 text-sm font-semibold text-accent">Gerar orçamento →</p>
@@ -147,6 +136,17 @@ export default function Home() {
         </div>
       </section>
 
+      {/* CALCULADORA RÁPIDA — exemplo na própria home (a seleção completa está acima) */}
+      <section id="calculadora" className="scroll-mt-24 py-10 sm:py-14">
+        <h2 className="font-display text-3xl font-black tracking-tight text-ink">
+          {destaque.perguntaCliente}
+        </h2>
+        <p className="mt-2 text-ink-soft">Um exemplo rápido de {destaque.nome.toLowerCase()}. Para outro serviço, escolha um cartão acima.</p>
+        <div className="mt-6">
+          <Calculadora servico={destaque} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
+        </div>
+      </section>
+
       {/* COMO FUNCIONA */}
       <section className="border-t border-ink/10 py-14">
         <h2 className="font-display text-3xl font-black tracking-tight text-ink">Como funciona</h2>
@@ -157,7 +157,7 @@ export default function Home() {
             { n: "03", t: "Solicita contato", d: "Com sua autorização, seu pedido é encaminhado a um profissional da sua cidade, quando houver. Cada pedido vai a um único profissional. Não há garantia de atendimento ou contratação." },
           ].map((p) => (
             <div key={p.n}>
-              <p className="font-display text-4xl font-black text-accent/25">{p.n}</p>
+              <p aria-hidden="true" className="font-display text-4xl font-black text-accent">{p.n}</p>
               <h3 className="mt-2 font-display text-lg font-bold text-ink">{p.t}</h3>
               <p className="mt-1 text-sm leading-relaxed text-ink-soft">{p.d}</p>
             </div>
@@ -184,15 +184,15 @@ export default function Home() {
 
       {/* CTA PEDREIRO */}
       <section className="my-14 rounded-3xl bg-ink px-8 py-14 text-paper sm:px-14">
-        <p className="font-display text-sm font-bold uppercase tracking-[0.2em] text-accent">Para pedreiros</p>
+        <p className="font-display text-sm font-bold uppercase tracking-[0.2em] text-accent-on-dark">Para pedreiros</p>
         <h2 className="mt-3 max-w-2xl font-display text-3xl font-black leading-tight sm:text-4xl">
           Crie seu perfil de pedreiro, de graça.
         </h2>
-        <p className="mt-4 max-w-2xl text-paper/80">Perfil grátis e a opção de receber contatos de clientes da sua cidade. {fraseCobrancaCurta()} Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.</p>
+        <p className="mt-4 max-w-2xl text-paper">Perfil grátis e a opção de receber contatos de clientes da sua cidade. {fraseCobrancaCurta()} Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.</p>
         <div className="mt-8 flex flex-wrap gap-4">
           <Link
             href="/para-pedreiros"
-            className="rounded-xl bg-accent px-7 py-3.5 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#7C2D12] transition hover:translate-y-0.5 hover:shadow-none"
+            className="rounded-xl bg-accent px-7 py-3.5 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#9A3412] transition hover:translate-y-0.5 hover:shadow-none"
           >
             Criar meu perfil grátis
           </Link>

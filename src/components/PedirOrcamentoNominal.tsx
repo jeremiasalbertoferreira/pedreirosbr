@@ -51,14 +51,14 @@ export function PedirOrcamentoNominal({ slug, nome, consentText, endpoint = "/ap
 
   if (enviado) {
     return (
-      <div className="rounded-xl border-2 border-green-600/30 bg-green-50 p-5">
-        <p className="font-display text-lg font-bold text-green-800">Confirme pelo WhatsApp</p>
-        <p className="mt-1 text-sm text-green-800/80">
+      <div className="rounded-xl border-2 border-success/30 bg-success-soft p-5">
+        <p className="font-display text-lg font-bold text-success-dark">Confirme pelo WhatsApp</p>
+        <p className="mt-1 text-sm text-success-dark">
           Abra o WhatsApp e envie a mensagem de confirmação sem alterar o texto (ela já leva sua autorização
           &quot;AUTORIZO CONTATO&quot;). Seu contato vai primeiro para {primeiro}; se ele não aceitar, só oferecemos
           a outro profissional se você autorizar. O link vale por 30 minutos.
         </p>
-        <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-green-700 px-4 py-3 font-bold text-white">
+        <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-success px-4 py-3 font-bold text-white">
           Confirmar no WhatsApp
         </a>
       </div>
@@ -106,14 +106,14 @@ export function PedirOrcamentoNominal({ slug, nome, consentText, endpoint = "/ap
       <button
         onClick={enviar}
         disabled={enviando}
-        className="mt-3 w-full rounded-xl bg-green-700 px-6 py-3 font-display font-bold text-white shadow-[0_3px_0_0_#14532d] transition hover:translate-y-0.5 hover:shadow-none disabled:opacity-60 sm:w-auto"
+        className="mt-3 w-full rounded-xl bg-success px-6 py-3 font-display font-bold text-white shadow-[0_3px_0_0_#166534] transition hover:translate-y-0.5 hover:shadow-none disabled:opacity-60 sm:w-auto"
       >
         {enviando ? "Enviando…" : "Pedir orçamento"}
       </button>
       <p className="mt-3 text-xs text-paper/80">
         Ao confirmar no WhatsApp, você pede este orçamento. <a className="underline" href="/politica-de-privacidade">Privacidade</a>.
       </p>
-      {erro && <p role="alert" className="mt-3 text-sm text-red-300">{erro}</p>}
+      {erro && <p role="alert" className="mt-3 text-sm text-danger-on-dark">{erro}</p>}
     </div>
   );
 }

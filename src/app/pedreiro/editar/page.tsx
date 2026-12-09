@@ -18,7 +18,7 @@ const CAMPO = "w-full rounded-xl border border-ink/20 bg-paper p-3 text-ink";
 
 function Aviso({ ok, texto }: { ok: boolean; texto: string }) {
   return (
-    <div className={`rounded-xl border p-3 text-sm ${ok ? "border-green-300 bg-green-50 text-green-900" : "border-orange-300 bg-accent-soft text-ink"}`}>
+    <div className={`rounded-xl border p-3 text-sm ${ok ? "border-success/40 bg-success-soft text-success-dark" : "border-accent/40 bg-warning-soft text-ink"}`}>
       {texto}
     </div>
   );
@@ -39,14 +39,33 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
   const cookieStore = await cookies();
   const sessao = await sessaoAtual(cookieStore.get(COOKIE_SESSAO)?.value);
   if (!sessao) {
+    // Botão que já abre o WhatsApp com a mensagem pronta, em vez de pedir para digitar (fase 14, F17).
+    const numero = process.env.WHATSAPP_PUBLIC_NUMBER ?? "5511952133575";
+    const linkPedirAcesso = `https://wa.me/${numero}?text=${encodeURIComponent("EDITAR PERFIL")}`;
     return (
       <div className={container}>
         <header className={CARTAO}>
           <h1 className="font-display text-2xl font-black text-ink">Editar seu perfil</h1>
           <p className="mt-2 text-ink-soft">
-            {sp.erro ?? "Para editar seu perfil, envie EDITAR PERFIL pelo WhatsApp cadastrado. Você recebe um link que abre esta página por 2 horas."}
+            {sp.erro ?? "Para editar seu perfil, peça o link pelo WhatsApp cadastrado. Ele abre esta página por 2 horas."}
           </p>
-          <p className="mt-3 text-sm text-ink-soft">O link vale por 30 minutos e é de uso único — por segurança, não é possível entrar sem ele.</p>
+          <a
+            href={linkPedirAcesso}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="mt-4 inline-flex min-h-12 items-center justify-center rounded-xl bg-success px-5 py-3 font-display font-bold text-white hover:bg-success-dark"
+          >
+            Abrir WhatsApp e pedir o link
+          </a>
+          <div className="mt-5 border-t border-ink/10 pt-4">
+            <p className="text-sm font-semibold text-ink">No seu perfil você edita:</p>
+            <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-ink-soft">
+              <li>Fotos de obras</li>
+              <li>Serviços que você faz</li>
+              <li>Disponibilidade e apresentação</li>
+            </ul>
+          </div>
+          <p className="mt-4 text-sm text-ink-soft">O link para abrir vale por 30 minutos e é de uso único; depois de aberto, a sessão de edição dura 2 horas. Por segurança, não é possível entrar sem o link. Se o seu venceu ou já foi usado, toque no botão acima para receber outro.</p>
         </header>
       </div>
     );
@@ -156,7 +175,7 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
                     <input type="hidden" name="csrf" value={csrf} />
                     <input type="hidden" name="acao" value="remover-foto" />
                     <input type="hidden" name="codigo" value={f.codigo} />
-                    <button type="submit" className="text-sm font-semibold text-red-700 underline">Remover</button>
+                    <button type="submit" className="text-sm font-semibold text-danger underline">Remover</button>
                   </form>
                 </li>
               ))}

@@ -90,15 +90,15 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, p
 
   if (resultado) {
     return (
-      <div className="rounded-2xl border-2 border-green-600/30 bg-green-50 p-6 sm:p-8">
-        <p className="font-display text-2xl font-black text-green-900">Falta confirmar seu WhatsApp</p>
-        <p className="mt-2 text-green-900/80">
+      <div className="rounded-2xl border-2 border-success/30 bg-success-soft p-6 sm:p-8">
+        <p className="font-display text-2xl font-black text-success-dark">Falta confirmar seu WhatsApp</p>
+        <p className="mt-2 text-success-dark">
           Abra o WhatsApp e envie a mensagem de confirmação sem alterar o código. Só então seu cadastro será concluído. O link vale por 30 minutos.
         </p>
-        <p className="mt-3 text-sm text-green-900/60">
+        <p className="mt-3 text-sm text-success-dark">
           Enquanto isso, use o gerador de orçamento em PDF grátis e mande orçamentos profissionais pros seus clientes.
         </p>
-        <a href={resultado.verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-4 inline-block rounded-xl bg-green-700 px-6 py-3 font-display font-bold text-white hover:bg-green-800">
+        <a href={resultado.verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-4 inline-block rounded-xl bg-success px-6 py-3 font-display font-bold text-white hover:bg-success-dark">
           Confirmar no WhatsApp
         </a>
       </div>
@@ -131,6 +131,7 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, p
         <label className="block text-sm font-semibold">Seu WhatsApp com DDD
         <input
           type="tel"
+          inputMode="tel"
           autoComplete="tel"
           aria-label="Seu WhatsApp com DDD"
           placeholder="Seu WhatsApp com DDD"
@@ -165,24 +166,27 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, p
         </select>
         </label>
       </div>
-      <label className="mt-4 flex cursor-pointer items-start gap-3 py-2 text-sm text-paper/90">
-        <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0" />
+      <label className="mt-4 flex min-h-12 cursor-pointer items-start gap-3 py-2 text-sm text-paper/90">
+        <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} className="mt-0.5 h-6 w-6 shrink-0" />
         <span>Li e aceito os <a className="underline" href="/termos">termos</a> e a <a className="underline" href="/politica-de-privacidade">política de privacidade</a>. Cadastrar-se é grátis e não inicia cobrança.</span>
       </label>
-      <label className="mt-2 flex cursor-pointer items-start gap-3 py-2 text-sm text-paper/90">
-        <input type="checkbox" checked={recebePedidos} onChange={e => setRecebePedidos(e.target.checked)} className="mt-0.5 h-5 w-5 shrink-0" />
+      <label className="mt-2 flex min-h-12 cursor-pointer items-start gap-3 py-2 text-sm text-paper/90">
+        <input type="checkbox" checked={recebePedidos} onChange={e => setRecebePedidos(e.target.checked)} className="mt-0.5 h-6 w-6 shrink-0" />
         <span>Quero receber contatos de clientes da minha cidade pelo WhatsApp: os primeiros {proposta.gratisLimite} grátis; depois, só se eu aceitar pagar. (Opcional — você pode ligar ou desligar quando quiser.)</span>
       </label>
+      {/* F06: o botão fica sempre com cor cheia; quando os termos não estão aceitos usa aria-disabled e
+          o clique mostra o erro inline (enviar() valida), em vez de parecer "apagado" e sem explicação. */}
       <button
         aria-describedby="cadastro-proximo-passo"
         onClick={enviar}
-        disabled={enviando || !consent}
-        className="mt-4 w-full rounded-xl bg-accent px-6 py-3.5 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#9A3412] transition hover:translate-y-0.5 hover:shadow-none disabled:opacity-60"
+        disabled={enviando}
+        aria-disabled={enviando || !consent}
+        className="mt-4 w-full rounded-xl bg-accent px-6 py-3.5 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#9A3412] transition hover:translate-y-0.5 hover:shadow-none"
       >
         {enviando ? "Criando seu perfil…" : "Criar meu perfil grátis"}
       </button>
       <p id="cadastro-proximo-passo" role="status" className="mt-3 text-sm text-paper/80">{!consent ? "Para continuar, leia e aceite os termos acima." : "Após enviar, você precisará confirmar este mesmo número no WhatsApp."}</p>
-      {erro && <p role="alert" className="mt-3 text-sm text-red-300">{erro}</p>}
+      {erro && <p role="alert" className="mt-3 text-sm text-danger-on-dark">{erro}</p>}
       <p className="mt-3 text-sm text-paper/80">
         Sua cidade não aparece? <a href="/contato" className="underline">Fale com o atendimento</a>. Selecione somente uma cidade onde você realmente atende.
       </p>

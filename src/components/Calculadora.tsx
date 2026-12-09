@@ -44,6 +44,8 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
   // medidas, cidade se conhecida) e só pede WhatsApp + cidade (se faltar) + o aceite v2. Nada de refazer form.
   const [ctaAtivo, setCtaAtivo] = useState(false);
   const capturaRef = useRef<HTMLDivElement>(null);
+  const resultadoRef = useRef<HTMLDivElement>(null);
+  const statusRef = useRef<HTMLParagraphElement>(null);
 
   const cidadesDaUF = useMemo(() => cidades.filter((c) => c.uf === ufSel), [cidades, ufSel]);
   const ufData = ufs.find((u) => u.uf === ufSel) ?? ufs[0];
@@ -61,6 +63,12 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
     setResultado(r);
     setCalculando(false);
     setCtaAtivo(false);
+    // F22: traz o resultado inteiro para a tela e leva o foco ao preço (role=status), para o usuário
+    // perceber que o cálculo mudou. scroll-mt no container desconta a altura do cabeçalho fixo.
+    requestAnimationFrame(() => {
+      resultadoRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+      statusRef.current?.focus();
+    });
     fetch("/api/evento", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -88,10 +96,11 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
       <div className="rounded-2xl border border-ink/10 bg-white p-6 shadow-[0_2px_0_0_rgba(28,25,23,0.06)] sm:p-8">
         <div className="grid gap-5 sm:grid-cols-2">
           <label className="block">
-            <span className={labelCls}>Estado</span>
+            <span className={labelCls}>Onde é a obra? (estado)</span>
             <select className={inputCls} value={ufSel} onChange={(e) => { setUfSel(e.target.value); setCidadeSel(""); setResultado(null); }}>
               {ufs.map((u) => <option key={u.uf} value={u.uf}>{u.nome}</option>)}
             </select>
+            <span className="mt-2 block text-xs text-ink-soft">O cálculo usa a referência do estado escolhido. Troque se a obra for em outro estado.</span>
           </label>
           <label className="block">
             <span className={labelCls}>Cidade <span className="font-normal text-ink-soft">(opcional)</span></span>
@@ -134,12 +143,12 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
         >
           Calcular {servico.nome.toLowerCase()}
         </button>
-        {erro && <p role="alert" className="mt-3 text-red-700">{erro}</p>}
+        {erro && <p role="alert" className="mt-3 text-danger">{erro}</p>}
       </div>
 
       {resultado && (
-        <div className="rounded-2xl border-2 border-accent/30 bg-accent-soft p-6 sm:p-8">
-          <p role="status" className="text-sm font-semibold uppercase tracking-wide text-accent-dark">Estimativa para {territorio.nome} — referência de {ufData.nome}</p>
+        <div ref={resultadoRef} className="scroll-mt-24 rounded-2xl border-2 border-accent/30 bg-accent-soft p-6 sm:p-8">
+          <p ref={statusRef} tabIndex={-1} role="status" className="text-sm font-semibold uppercase tracking-wide text-accent-dark outline-none">Estimativa para {territorio.nome} — referência de {ufData.nome}</p>
           <p className="mt-2 font-display text-3xl font-black text-ink sm:text-4xl">
             {brlFmt(resultado.totalMin)} <span className="text-ink-soft">a</span> {brlFmt(resultado.totalMax)}
           </p>
@@ -154,6 +163,16 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
               <p className="text-xs text-ink-soft">{brlFmt(resultado.maoDeObraM2)}/m² × {resultado.areaEfetiva.toFixed(0)} m²</p>
             </div>
           </div>
+          {/* F02: o pedido ao pedreiro é o CTA primário e vem LOGO abaixo do preço — antes dos afiliados
+              e das listas longas. Leva ao formulário (abaixo) com o cálculo já embutido; o aceite e a
+              escolha da cidade (se faltar) são atos afirmativos feitos lá, com a caixa nascendo desmarcada. */}
+          <button
+            onClick={pedirOrcamentoCta}
+            className="mt-6 w-full rounded-xl bg-success px-6 py-4 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#166534] transition hover:translate-y-0.5 hover:shadow-none"
+          >
+            Pedir orçamento a um pedreiro com este cálculo
+          </button>
+          <p className="mt-2 text-center text-xs text-ink-soft">Seu cálculo já vai junto. No formulário você confirma o WhatsApp, escolhe a cidade (se faltar) e autoriza o compartilhamento. Sem garantia de contratação.</p>
           {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDoServico(resultado)} afiliados={afiliados} calculadora={servico.slug} />}
           <details className="mt-4 rounded-xl bg-white p-4">
             <summary className="cursor-pointer text-sm font-semibold text-accent-dark">Ver lista de materiais ({resultado.materiais.length} itens)</summary>
@@ -176,14 +195,7 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
             </ul>
             <Link href="/metodologia" className="mt-3 inline-block text-sm font-semibold text-accent-dark underline">Metodologia completa</Link>
           </details>
-          <button
-            onClick={pedirOrcamentoCta}
-            className="mt-6 w-full rounded-xl border-2 border-green-700 bg-green-700 px-6 py-4 font-display text-lg font-bold text-white shadow-[0_4px_0_0_#14532d] transition hover:translate-y-0.5 hover:shadow-none"
-          >
-            Pedir orçamento a um pedreiro com este cálculo
-          </button>
-          <p className="mt-2 text-center text-xs text-ink-soft">Seu cálculo já vai junto. Você só confirma o WhatsApp. Sem garantia de contratação.</p>
-          <div ref={capturaRef}>
+          <div ref={capturaRef} className="scroll-mt-24">
             <WhatsappCapture
               servico={servico}
               territorio={territorio}

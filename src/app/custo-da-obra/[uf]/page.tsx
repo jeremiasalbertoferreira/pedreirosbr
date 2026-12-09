@@ -96,60 +96,60 @@ export default async function CustoDaObraPage({ params }: { params: Promise<{ uf
       />
 
       <div data-answer-block>
-        <h1 className="text-3xl font-extrabold text-neutral-900">
+        <h1 className="text-3xl font-extrabold text-ink">
           Quanto custa o m² da construção em {s.nome} ({s.uf})?
         </h1>
-        <p className="mt-3 text-lg text-neutral-700">
+        <p className="mt-3 text-lg text-ink-soft">
           O custo médio do m² de construção em <strong>{s.nome}</strong> é de <strong>{reaisM2(s.valor)}/m²</strong>,
           segundo o <strong>SINAPI/IBGE</strong> ({SINAPI_MES_REFERENCIA}). Isso é <strong>{comp.texto}</strong>{" "}
           ({REF_NOME}: {reaisM2(REFERENCIA)}/m²).
         </p>
-        <p className="mt-3 rounded-xl border border-orange-200 bg-orange-50 p-4 text-sm leading-relaxed text-neutral-800">
+        <p className="mt-3 rounded-xl border border-line bg-accent-soft p-4 text-sm leading-relaxed text-ink">
           Importante: este é um valor de <strong>referência de custo de construção</strong> (obra nova),
           divulgado pelo IBGE por unidade da federação — <strong>não é um orçamento</strong> da sua obra nem uma
           cotação de reforma. O preço real depende do projeto, do acabamento e da mão de obra contratada.{" "}
-          <a href={SINAPI_FONTE.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-orange-800 underline">
+          <a href={SINAPI_FONTE.url} target="_blank" rel="noopener noreferrer" className="font-semibold text-accent-dark underline">
             Fonte: {SINAPI_FONTE.nome}
           </a>.
         </p>
       </div>
 
-      <section className="overflow-hidden rounded-xl border border-orange-200 bg-white">
+      <section className="overflow-hidden rounded-xl border border-line bg-white">
         <table className="w-full text-left text-sm">
           <tbody>
             <tr className="bg-white">
-              <th scope="row" className="px-4 py-3 font-medium text-neutral-800">Custo médio do m² em {s.nome}</th>
-              <td className="px-4 py-3 text-neutral-700">{reaisM2(s.valor)}/m²</td>
+              <th scope="row" className="px-4 py-3 font-medium text-ink">Custo médio do m² em {s.nome}</th>
+              <td className="px-4 py-3 text-ink-soft">{reaisM2(s.valor)}/m²</td>
             </tr>
-            <tr className="bg-orange-50">
-              <th scope="row" className="px-4 py-3 font-medium text-neutral-800">{REF_NOME_CURTO}</th>
-              <td className="px-4 py-3 text-neutral-700">{reaisM2(REFERENCIA)}/m²</td>
+            <tr className="bg-accent-soft">
+              <th scope="row" className="px-4 py-3 font-medium text-ink">{REF_NOME_CURTO}</th>
+              <td className="px-4 py-3 text-ink-soft">{reaisM2(REFERENCIA)}/m²</td>
             </tr>
             <tr className="bg-white">
-              <th scope="row" className="px-4 py-3 font-medium text-neutral-800">Posição de {s.uf} entre as 27 UFs (mais caro → mais barato)</th>
-              <td className="px-4 py-3 text-neutral-700">{posicao}ª</td>
+              <th scope="row" className="px-4 py-3 font-medium text-ink">Posição de {s.uf} entre as 27 UFs (mais caro → mais barato)</th>
+              <td className="px-4 py-3 text-ink-soft">{posicao}ª</td>
             </tr>
-            <tr className="bg-orange-50">
-              <th scope="row" className="px-4 py-3 font-medium text-neutral-800">Mês de referência</th>
-              <td className="px-4 py-3 text-neutral-700">{SINAPI_MES_REFERENCIA}</td>
+            <tr className="bg-accent-soft">
+              <th scope="row" className="px-4 py-3 font-medium text-ink">Mês de referência</th>
+              <td className="px-4 py-3 text-ink-soft">{SINAPI_MES_REFERENCIA}</td>
             </tr>
           </tbody>
         </table>
-        <p className="bg-orange-50 px-4 py-3 text-sm text-neutral-700">
+        <p className="bg-accent-soft px-4 py-3 text-sm text-ink-soft">
           O SINAPI mede o custo de construção de obra nova por m². Reformas, acabamentos e a mão de obra de cada
           serviço variam. Para estimar um serviço específico, use as calculadoras abaixo.
         </p>
       </section>
 
       <section>
-        <h2 className="text-2xl font-extrabold text-neutral-900">Calcule sua obra em {s.nome}</h2>
-        <p className="mt-1 text-neutral-600">
+        <h2 className="text-2xl font-extrabold text-ink">Calcule sua obra em {s.nome}</h2>
+        <p className="mt-1 text-ink-soft">
           As calculadoras usam a referência de {ufData.nome} e saem na hora, com a metodologia explicada. Elas
           estimam o serviço; o SINAPI acima é só o custo de construção de referência da UF.
         </p>
         <div className="mt-4 flex flex-wrap gap-2">
           {calculadoras.map((c) => (
-            <Link key={c.slug} href={`/calculadoras/${c.slug}`} className="rounded-full border border-orange-200 bg-white px-4 py-2 text-sm hover:border-orange-400">
+            <Link key={c.slug} href={`/calculadoras/${c.slug}`} className="rounded-full border border-line bg-white px-4 py-2 text-sm hover:border-accent/40">
               {c.nome}
             </Link>
           ))}
@@ -158,13 +158,13 @@ export default async function CustoDaObraPage({ params }: { params: Promise<{ uf
 
       {cidadesLinks.length > 0 && (
         <section>
-          <h2 className="mb-1 text-2xl font-extrabold text-neutral-900">{oficio.nomePlural} em cidades de {ufData.nome}</h2>
-          <p className="mb-3 text-sm text-neutral-600">
+          <h2 className="mb-1 text-2xl font-extrabold text-ink">{oficio.nomePlural} em cidades de {ufData.nome}</h2>
+          <p className="mb-3 text-sm text-ink-soft">
             Veja a referência por cidade e, quando houver, os profissionais com perfil publicado.
           </p>
           <div className="flex flex-wrap gap-2">
             {cidadesLinks.map((c) => (
-              <Link key={c.slug} href={`/pedreiro-em/${c.slug}`} className="rounded-full border border-orange-200 bg-white px-4 py-2 text-sm hover:border-orange-400">
+              <Link key={c.slug} href={`/pedreiro-em/${c.slug}`} className="rounded-full border border-line bg-white px-4 py-2 text-sm hover:border-accent/40">
                 {c.nome}
               </Link>
             ))}
@@ -174,22 +174,22 @@ export default async function CustoDaObraPage({ params }: { params: Promise<{ uf
 
       {maiorCidade && (
         <section id="pedido" className="rounded-xl bg-white p-6">
-          <h2 className="text-lg font-bold text-neutral-900">Precisa de um {oficio.nome.toLowerCase()} em {s.nome}?</h2>
-          <p className="mt-2 text-sm leading-relaxed text-neutral-700">
+          <h2 className="text-lg font-bold text-ink">Precisa de um {oficio.nome.toLowerCase()} em {s.nome}?</h2>
+          <p className="mt-2 text-sm leading-relaxed text-ink-soft">
             Calcule sua obra e, se quiser, autorize o envio do seu contato a um {oficio.nome.toLowerCase()} ativo na
             sua cidade. Sem custo para você e sem garantia de quantidade de propostas: um profissional por pedido.
           </p>
-          <Link href={`/pedreiro-em/${maiorCidade.slug}#calcular`} className="mt-4 inline-block rounded-lg bg-orange-700 px-5 py-3 font-semibold text-white hover:bg-orange-800">
+          <Link href={`/pedreiro-em/${maiorCidade.slug}#calcular`} className="mt-4 inline-block rounded-lg bg-accent px-5 py-3 font-semibold text-white hover:bg-accent-dark">
             Calcular e pedir orçamento
           </Link>
         </section>
       )}
 
       <section>
-        <h2 className="mb-3 text-lg font-bold text-neutral-900">Custo da obra em outros estados</h2>
+        <h2 className="mb-3 text-lg font-bold text-ink">Custo da obra em outros estados</h2>
         <div className="flex flex-wrap gap-2">
           {UFS.filter((u) => u.uf !== s.uf).map((u) => (
-            <Link key={u.uf} href={`/custo-da-obra/${u.uf.toLowerCase()}`} className="rounded-full border border-orange-200 bg-white px-3 py-1.5 text-sm hover:border-orange-400">
+            <Link key={u.uf} href={`/custo-da-obra/${u.uf.toLowerCase()}`} className="rounded-full border border-line bg-white px-3 py-1.5 text-sm hover:border-accent/40">
               {u.nome}
             </Link>
           ))}

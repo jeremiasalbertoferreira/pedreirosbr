@@ -72,12 +72,12 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
 
   if (enviado) {
     return (
-      <div className="mt-5 rounded-xl border-2 border-green-600/30 bg-green-50 p-5">
-        <p className="font-display text-lg font-bold text-green-800">Confirme para receber o resultado</p>
-        <p className="mt-1 text-sm text-green-800/80">
+      <div className="mt-5 rounded-xl border-2 border-success/30 bg-success-soft p-5">
+        <p className="font-display text-lg font-bold text-success-dark">Confirme para receber o resultado</p>
+        <p className="mt-1 text-sm text-success-dark">
           Abra o WhatsApp e envie a mensagem de confirmação, sem alterar o texto. Você recebe a simulação na hora{querOrcamentos ? " e a mensagem já leva a sua autorização de contato (\"AUTORIZO CONTATO\"): respondemos dizendo se há profissional ativo na sua cidade" : ""}. O link vale por 30 minutos.
         </p>
-        <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-green-700 px-4 py-3 font-bold text-white">Confirmar e receber no WhatsApp</a>
+        <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-success px-4 py-3 font-bold text-white">Confirmar e receber no WhatsApp</a>
       </div>
     );
   }
@@ -103,7 +103,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
         <button
           onClick={enviar}
           disabled={enviando}
-          className="rounded-xl bg-green-700 px-6 py-3 font-display font-bold text-white shadow-[0_3px_0_0_#14532d] transition hover:translate-y-0.5 hover:shadow-none disabled:opacity-60"
+          className="rounded-xl bg-success px-6 py-3 font-display font-bold text-white shadow-[0_3px_0_0_#166534] transition hover:translate-y-0.5 hover:shadow-none disabled:opacity-60"
         >
           {enviando ? "Enviando…" : "Receber no WhatsApp"}
         </button>
@@ -137,7 +137,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
       </label>
       {territorio.slug.startsWith("uf-") && <p className="mt-2 text-xs text-paper/80">Escolha sua cidade acima para poder solicitar contato do profissional, quando disponível.</p>}
       <p className="mt-3 text-xs text-paper/80">Ao confirmar no WhatsApp, você solicita esta simulação. Compartilhamos seu telefone com um profissional da cidade ou de uma cidade próxima da região somente se marcar a opção acima. <a className="underline" href="/politica-de-privacidade">Privacidade</a>.</p>
-      {erro && <p role="alert" className="mt-3 text-sm text-red-300">{erro}</p>}
+      {erro && <p role="alert" className="mt-3 text-sm text-danger-on-dark">{erro}</p>}
     </div>
   );
 }

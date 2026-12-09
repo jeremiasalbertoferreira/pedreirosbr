@@ -101,28 +101,28 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
 
       {/* Bloco de resposta extraível — responde a pergunta em 2 frases */}
       <div data-answer-block>
-        <h1 className="text-3xl font-extrabold text-neutral-900">
+        <h1 className="text-3xl font-extrabold text-ink">
           Quanto custa um {oficio.nome.toLowerCase()} em {c.nome} ({c.uf})?
         </h1>
-        <p className="mt-3 text-lg text-neutral-700">
+        <p className="mt-3 text-lg text-ink-soft">
           Para planejar uma obra em <strong>{c.nome}</strong>, a simulação usa a referência estadual
           de <strong>{uf.nome}</strong>: diária estimada entre <strong>R$ {diariaMin} e R$ {diariaMax}</strong>.
           Por serviço: reboco ≈{" "}
           <strong>{brlFmt(reboco.maoDeObraM2)}/m²</strong>, muro ≈ <strong>{brlFmt(muro.maoDeObraM2)}/m²</strong> e
           pintura ≈ <strong>{brlFmt(pintura.maoDeObraM2)}/m²</strong> de mão de obra.
         </p>
-        <a href="#calcular" className="mt-4 inline-block rounded-lg bg-orange-700 px-5 py-3 font-semibold text-white hover:bg-orange-800">
+        <a href="#calcular" className="mt-4 inline-block rounded-lg bg-accent px-5 py-3 font-semibold text-white hover:bg-accent-dark">
           Calcular minha obra em {c.nome}
         </a>
-        <p className="mt-3 rounded-xl border border-orange-200 bg-orange-50 p-4 text-sm leading-relaxed text-neutral-800">
+        <p className="mt-3 rounded-xl border border-line bg-accent-soft p-4 text-sm leading-relaxed text-ink">
           Não é uma pesquisa de preços de {c.nome}. Todas as cidades de {uf.nome} usam os mesmos fatores internos.
-          O preço contratado pode ser diferente. <Link href="/metodologia" className="font-semibold text-orange-800 underline">Veja a metodologia e as limitações</Link>.
+          O preço contratado pode ser diferente. <Link href="/metodologia" className="font-semibold text-accent-dark underline">Veja a metodologia e as limitações</Link>.
         </p>
       </div>
 
-      <section className="overflow-hidden rounded-xl border border-orange-200 bg-white">
+      <section className="overflow-hidden rounded-xl border border-line bg-white">
         <table className="w-full text-left text-sm">
-          <thead className="bg-orange-700 text-white">
+          <thead className="bg-accent text-white">
             <tr>
               <th scope="col" className="px-4 py-3">Serviço</th>
               <th scope="col" className="px-4 py-3">Estimativa estadual ({c.uf})</th>
@@ -130,24 +130,24 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
           </thead>
           <tbody>
             {tabela.map((t, i) => (
-              <tr key={i} className={i % 2 ? "bg-orange-50" : "bg-white"}>
-                <td className="px-4 py-3 font-medium text-neutral-800">
-                  {t.slug ? <Link href={`/calculadoras/${t.slug}`} className="text-orange-700 underline">{t.servico}</Link> : t.servico}
+              <tr key={i} className={i % 2 ? "bg-accent-soft" : "bg-white"}>
+                <td className="px-4 py-3 font-medium text-ink">
+                  {t.slug ? <Link href={`/calculadoras/${t.slug}`} className="text-accent-dark underline">{t.servico}</Link> : t.servico}
                 </td>
-                <td className="px-4 py-3 text-neutral-700">{t.preco}</td>
+                <td className="px-4 py-3 text-ink-soft">{t.preco}</td>
               </tr>
             ))}
           </tbody>
         </table>
-        <p className="bg-orange-50 px-4 py-3 text-sm text-neutral-700">
+        <p className="bg-accent-soft px-4 py-3 text-sm text-ink-soft">
           Valores calculados com bases internas de mão de obra e multiplicador estadual de {uf.multiplicadorMaoDeObra.toLocaleString("pt-BR")}.
           Sem cotação em tempo real ou competência de pesquisa municipal. Materiais não estão incluídos nesta tabela.
         </p>
       </section>
 
       <section id="calcular" className="scroll-mt-24">
-        <h2 className="text-2xl font-extrabold text-neutral-900">Calcule sua obra em {c.nome}</h2>
-        <p className="mt-1 text-neutral-600">
+        <h2 className="text-2xl font-extrabold text-ink">Calcule sua obra em {c.nome}</h2>
+        <p className="mt-1 text-ink-soft">
           Escolha o serviço e informe as medidas. O resultado sai na hora, com a referência de {uf.nome}. Se quiser, receba uma cópia
           no WhatsApp e autorize o contato do {oficio.nome.toLowerCase()} ativo em {c.nome} no PedreirosBR. Se ainda não houver um, você é avisado na hora e o pedido fica disponível por 7 dias.
         </p>
@@ -156,10 +156,34 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
         </div>
       </section>
 
+      {perfisCidade.length === 0 && (
+        <section aria-labelledby="sem-perfis-titulo" className="scroll-mt-24 rounded-xl border border-line bg-accent-soft p-5 sm:p-6">
+          <h2 id="sem-perfis-titulo" className="text-xl font-bold text-ink">Ainda não temos pedreiro com perfil publicado em {c.nome}</h2>
+          <p className="mt-2 text-ink-soft">
+            Faça o cálculo acima e, se você autorizar, guardamos seu pedido: avisamos no seu WhatsApp quando um
+            profissional de {c.nome} ou da região publicar o perfil. O pedido vale por 7 dias. Não há garantia de atendimento.
+          </p>
+          <a href="#calcular" className="mt-3 inline-block rounded-xl bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-dark">
+            Calcular e deixar meu pedido
+          </a>
+          {proximasEmPorte.length > 0 && (
+            <p className="mt-4 text-sm text-ink-soft">
+              Cidades próximas em {uf.nome}:{" "}
+              {proximasEmPorte.slice(0, 4).map((v, i) => (
+                <span key={v.slug}>
+                  {i > 0 ? " · " : ""}
+                  <Link href={`/pedreiro-em/${v.slug}`} className="font-semibold text-accent-dark underline">{v.nome}</Link>
+                </span>
+              ))}
+            </p>
+          )}
+        </section>
+      )}
+
       {perfisCidade.length > 0 && (
         <section aria-labelledby="perfis-cidade-titulo" className="scroll-mt-24">
-          <h2 id="perfis-cidade-titulo" className="text-2xl font-extrabold text-neutral-900">Pedreiros em {c.nome}</h2>
-          <p className="mt-1 text-neutral-600">
+          <h2 id="perfis-cidade-titulo" className="text-2xl font-extrabold text-ink">Pedreiros em {c.nome}</h2>
+          <p className="mt-1 text-ink-soft">
             {totalPerfisCidade === 1
               ? "1 pedreiro com perfil publicado nesta cidade."
               : `${totalPerfisCidade} pedreiros com perfil publicado nesta cidade${totalPerfisCidade > perfisCidade.length ? ` (mostrando ${perfisCidade.length})` : ""}.`}
@@ -167,36 +191,36 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
           </p>
           <ul className="mt-4 grid gap-3 sm:grid-cols-2">
             {perfisCidade.map((perfil) => (
-              <li key={perfil.slug} className="rounded-xl border border-orange-200 bg-white p-4">
+              <li key={perfil.slug} className="rounded-xl border border-line bg-white p-4">
                 <div className="flex items-center justify-between gap-2">
-                  <Link href={`/pedreiro/${perfil.slug}`} className="font-display text-lg font-bold text-orange-800 underline">
+                  <Link href={`/pedreiro/${perfil.slug}`} className="font-display text-lg font-bold text-accent-dark underline">
                     {perfil.nome}
                   </Link>
                   {perfil.disponivel && (
-                    <span className="shrink-0 rounded-full bg-green-100 px-2.5 py-1 text-xs font-semibold text-green-800">Disponibilidade informada</span>
+                    <span className="shrink-0 rounded-full bg-success-soft px-2.5 py-1 text-xs font-semibold text-success-dark">Disponibilidade informada</span>
                   )}
                 </div>
                 {(perfil.oficios.length > 0 || perfil.servicos.length > 0) && (
-                  <p className="mt-1 text-sm text-neutral-600">{[...perfil.oficios, ...perfil.servicos].slice(0, 4).join(" · ")}</p>
+                  <p className="mt-1 text-sm text-ink-soft">{[...perfil.oficios, ...perfil.servicos].slice(0, 4).join(" · ")}</p>
                 )}
-                <Link href={`/pedreiro/${perfil.slug}/orcamento`} className="mt-3 inline-block rounded-lg bg-orange-700 px-4 py-2 text-sm font-semibold text-white hover:bg-orange-800">
+                <Link href={`/pedreiro/${perfil.slug}/orcamento`} className="mt-3 inline-block rounded-lg bg-accent px-4 py-2 text-sm font-semibold text-white hover:bg-accent-dark">
                   Pedir orçamento
                 </Link>
               </li>
             ))}
           </ul>
-          <p className="mt-3 text-xs text-neutral-500">
+          <p className="mt-3 text-xs text-ink-soft">
             Perfis publicados pelos próprios profissionais. Preço, prazo e execução são combinados com cada um; o PedreirosBR não verifica experiência nem avalia o trabalho.
           </p>
         </section>
       )}
 
       <section id="para-profissionais" className="scroll-mt-24">
-        <h2 className="text-2xl font-extrabold text-neutral-900">É {oficio.nome.toLowerCase()} em {c.nome}?</h2>
-        <p className="mt-1 text-neutral-600">
+        <h2 className="text-2xl font-extrabold text-ink">É {oficio.nome.toLowerCase()} em {c.nome}?</h2>
+        <p className="mt-1 text-ink-soft">
           Crie seu perfil aqui mesmo, de graça, e escolha receber os contatos de clientes de {c.nome} pelo WhatsApp.
           {" "}{fraseCobrancaCurta()} Antes de qualquer cobrança você recebe o preço e só paga se aceitar.
-          {" "}Sem garantia de quantidade de pedidos. <Link href="/para-pedreiros" className="font-semibold text-orange-800 underline">Como funciona</Link>.
+          {" "}Sem garantia de quantidade de pedidos. <Link href="/para-pedreiros" className="font-semibold text-accent-dark underline">Como funciona</Link>.
         </p>
         <div className="mt-5">
           <CadastroProfissional ufs={[uf]} cidades={cidadesDaUF} ufInicial={uf.uf} cidadeInicial={c.slug} proposta={propostaFormulario()} />
@@ -204,8 +228,8 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
       </section>
 
       <section className="rounded-xl bg-white p-6">
-        <h2 className="text-lg font-bold text-neutral-900">{c.nome} em números</h2>
-        <p className="mt-2 text-sm leading-relaxed text-neutral-700">
+        <h2 className="text-lg font-bold text-ink">{c.nome} em números</h2>
+        <p className="mt-2 text-sm leading-relaxed text-ink-soft">
           {c.nome} tem cerca de {c.populacao.toLocaleString("pt-BR")} habitantes (estimativa do IBGE para 2024, código IBGE {c.ibge}).
           Entre as {porPopulacao.length} cidades de {uf.nome} com 40 mil habitantes ou mais que o PedreirosBR lista, é a {posicao + 1}ª em população.
           {proximasEmPorte.length > 0 && " Cidades do estado de porte mais próximo:"}
@@ -214,14 +238,14 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
           <ul className="mt-3 flex flex-wrap gap-2 text-sm">
             {proximasEmPorte.map((v) => (
               <li key={v.slug}>
-                <Link href={`/pedreiro-em/${v.slug}`} className="rounded-full border border-orange-200 bg-paper px-3 py-1.5 hover:border-orange-400">
+                <Link href={`/pedreiro-em/${v.slug}`} className="rounded-full border border-line bg-paper px-3 py-1.5 hover:border-accent/40">
                   {v.nome} ({v.populacao.toLocaleString("pt-BR")} hab.)
                 </Link>
               </li>
             ))}
           </ul>
         )}
-        <p className="mt-3 text-sm text-neutral-600">
+        <p className="mt-3 text-sm text-ink-soft">
           Para medir a obra, use as calculadoras de <Link href="/calculadoras/metros-quadrados" className="underline">metros quadrados</Link>,{" "}
           <Link href="/calculadoras/tijolos-e-blocos" className="underline">tijolos e blocos</Link> e{" "}
           <Link href="/calculadoras/concreto" className="underline">concreto</Link>: elas não dependem de preço, só das medidas.
@@ -230,10 +254,10 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
 
       {vizinhas.length > 0 && (
         <section>
-          <h2 className="mb-3 text-lg font-bold text-neutral-900">{oficio.nome} em outras cidades de {uf.nome}</h2>
+          <h2 className="mb-3 text-lg font-bold text-ink">{oficio.nome} em outras cidades de {uf.nome}</h2>
           <div className="flex flex-wrap gap-2">
             {vizinhas.map((v) => (
-              <Link key={v.slug} href={`/pedreiro-em/${v.slug}`} className="rounded-full border border-orange-200 bg-white px-4 py-2 text-sm hover:border-orange-400">
+              <Link key={v.slug} href={`/pedreiro-em/${v.slug}`} className="rounded-full border border-line bg-white px-4 py-2 text-sm hover:border-accent/40">
                 {v.nome}
               </Link>
             ))}

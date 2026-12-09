@@ -23,7 +23,8 @@
     "test:ferramentas": "node --test tests/ferramentas.test.cjs",
     "test:escopo": "node --test tests/escopo.test.cjs",
     "test:creditos": "node --test tests/creditos.test.cjs",
-    "test:celulas": "node --test tests/celulas.test.cjs"
+    "test:celulas": "node --test tests/celulas.test.cjs",
+    "test:ux": "node --test tests/ux.test.cjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",
