@@ -11,6 +11,17 @@
   --color-accent: #C2410C;
   --color-accent-dark: #9A3412;
   --color-accent-soft: #FFF1E7;
+
+  /* Contraste (WCAG AA) — tokens semânticos para substituir cores Tailwind soltas e opacidades em texto.
+     Documentado em docs/UX.md (fase 14, a partir da auditoria F07/F15). */
+  --color-accent-on-dark: #FB923C; /* laranja claro para texto sobre fundo escuro (ink): ≈ 7:1 */
+  --color-success: #15803D;        /* WhatsApp/confirmação (substitui green-700) */
+  --color-success-dark: #166534;   /* sombra/hover do botão de sucesso */
+  --color-success-soft: #F0FDF4;   /* fundo claro de sucesso */
+  --color-danger: #B91C1C;         /* erro/remover (substitui red-600/700) */
+  --color-danger-soft: #FEF2F2;    /* fundo claro de erro */
+  --color-warning-soft: #FFF7ED;   /* fundo de atenção (substitui orange-50) */
+  --color-line: rgba(28, 25, 23, 0.12); /* borda padrão (substitui border-orange-200/300/400) */
 }
 
 html {
@@ -30,6 +41,16 @@ body {
   background: var(--color-paper);
   color: var(--color-ink);
   font-family: var(--font-sans);
+  /* Corpo legível para público de baixa letramento digital (fase 14, F14): base 16 px, entrelinha folgada. */
+  font-size: 1rem;
+  line-height: 1.6;
+  /* Reserva de espaço para o banner de cookies fixo quando ele estiver no rodapé em telas pequenas (F01). */
+  padding-bottom: var(--altura-banner-cookies, 0px);
+}
+
+@media (min-width: 640px) {
+  /* No desktop o banner fica no canto, flutuando: não precisa empurrar o conteúdo (F01/F20). */
+  body { padding-bottom: 0; }
 }
 
 /* textura sutil de papel/obra no fundo — barata, sem imagem */

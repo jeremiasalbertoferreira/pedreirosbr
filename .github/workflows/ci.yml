@@ -105,6 +105,8 @@ jobs:
         run: npm run test:celulas
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes de aparência e usabilidade (viewport, alt, 404 pt-BR, banner, contraste — fase 14)
+        run: npm run test:ux
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica
