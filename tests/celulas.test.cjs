@@ -41,6 +41,11 @@ async function limparBanco() {
   await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
   await prisma.creditoMovimento.deleteMany();
+  // Billing tem FK ON DELETE RESTRICT para Professional: apagar a cadeia antes dos profissionais
+  // (o banco de teste é compartilhado; outras suites podem ter deixado assinaturas/faturas/notas).
+  await prisma.notaFiscal.deleteMany();
+  await prisma.billingPayment.deleteMany();
+  await prisma.billingSubscription.deleteMany();
   await prisma.professional.deleteMany();
   await prisma.systemState.deleteMany();
   indexacao._limparCacheIndexacao();
