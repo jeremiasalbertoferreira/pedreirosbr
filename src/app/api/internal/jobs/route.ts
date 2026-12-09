@@ -14,6 +14,7 @@ import { rodarRetencaoLgpdSeDevido } from "../../../../lib/retencao";
 import { carregarQualidadeWhatsapp, monitorarQualidadeWhatsappSeDevido } from "../../../../lib/metricas/whatsapp-qualidade";
 import { perguntarFechamentosDevidos } from "../../../../lib/metricas/fechamento";
 import { processarAlertasSeDevido } from "../../../../lib/metricas/alertas";
+import { atualizarCelulasSeDevido } from "../../../../lib/celulas/worker";
 
 /** Limite de segurança de pedidos distribuídos por execução do worker. */
 function maxDistribuicaoPorExecucao(): number {
@@ -79,6 +80,9 @@ export async function POST(req: NextRequest) {
     await perguntarFechamentosDevidos(prisma);
     // 3) Alertas automáticos do painel ("kills"), 1x/dia, só na mudança de estado.
     await processarAlertasSeDevido(prisma);
+    // Fase 13 — máquina de estados das células cidade × ofício (1x/dia): recalcula estados de dados reais
+    // e grava o histórico das transições. Nunca quebra o worker (engole erros internamente).
+    await atualizarCelulasSeDevido(prisma);
     // Mensagens já enviadas/entregues podem carregar o telefone do cliente (payload/recipient): apaga as
     // terminais antigas para a cópia não sobreviver indefinidamente. Ativas (PENDING/SENDING) ficam; REVIEW
     // fica por mais tempo (precisa de conferência) e depois também sai.

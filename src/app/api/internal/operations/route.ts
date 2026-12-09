@@ -7,6 +7,7 @@ import { definirDisjuntor, estadoDisjuntor } from "../../../../lib/disjuntor";
 import { normalizarWhatsApp } from "../../../../lib/public-request";
 import { ajusteOperador } from "../../../../lib/creditos";
 import { EXPERIMENTOS, estadoExperimento } from "../../../../lib/experimentos";
+import { definirNoindexForcado, estadoNoindexForcado } from "../../../../lib/seo/indexacao";
 
 /** Diagnóstico somente leitura. Nunca retorna CPF, telefone, conteúdo ou segredos. */
 export async function GET(req: NextRequest) {
@@ -38,6 +39,8 @@ export async function GET(req: NextRequest) {
     const notasPendentes = await prisma.notaFiscal.findMany({ where: { estado: { in: ["PENDENTE_CONFIG", "PENDENTE", "ERRO"] } },
       select: { id: true, origem: true, estado: true, valorCentavos: true, erro: true, createdAt: true }, take: 50, orderBy: { createdAt: "asc" } });
     const disjuntor = await estadoDisjuntor(prisma);
+    // Disjuntor SEO (fase 13): cidades em noindex forçado pelo operador.
+    const noindexForcado = await estadoNoindexForcado(prisma).catch(() => []);
     // Experimentos (fase 12): estado on/off e holdout de cada experimento registrado. Padrão desligado.
     const experimentos = await Promise.all(Object.values(EXPERIMENTOS).map(async def => {
       const e = await estadoExperimento(prisma, def.chave);
@@ -83,6 +86,7 @@ export async function GET(req: NextRequest) {
       // Disjuntor da cobrança (fase 6): estado atual e se o env de pausa dura está ligado.
       cobrancaDisjuntor: { pausado: !!disjuntor?.pausado || process.env.COBRANCA_DISJUNTOR_PAUSADA === "true",
         porEstado: disjuntor, envForcaPausa: process.env.COBRANCA_DISJUNTOR_PAUSADA === "true" },
+      seoNoindexForcado: noindexForcado,
       safeguards: { billingEnabled: process.env.ASAAS_BILLING_ENABLED === "true",
         financialMessagesEnabled: process.env.WHATSAPP_BILLING_TEMPLATES_ENABLED === "true",
         overduePolicyConfigured: process.env.ASAAS_OVERDUE_POLICY === "pause_cancel_after_7_days",
@@ -119,8 +123,22 @@ export async function POST(req: NextRequest) {
   if (!isJob && !isOwner) return NextResponse.json({ ok: false }, { status: 403, headers });
   // Ações sensíveis do dono: exigem o token do dono quando ele existe; senão, caem no token do worker.
   const donoAutorizado = ownerTok ? isOwner : isJob;
-  let body: { acao?: unknown; operador?: unknown; professionalId?: unknown; delta?: unknown; motivo?: unknown; chave?: unknown; percentualHoldout?: unknown };
+  let body: { acao?: unknown; operador?: unknown; professionalId?: unknown; delta?: unknown; motivo?: unknown; chave?: unknown; percentualHoldout?: unknown; cidades?: unknown };
   try { body = await req.json(); } catch { return NextResponse.json({ ok: false, error: "payload_invalido" }, { status: 400, headers }); }
+
+  // Disjuntor SEO (fase 13): define a lista de cidades em noindex forçado. body: { cidades: string[] }.
+  // Lista vazia limpa o disjuntor. Só slugs de cidade válidos são guardados. Ação do dono.
+  if (body?.acao === "seo_noindex_forcado") {
+    if (!donoAutorizado) return NextResponse.json({ ok: false, error: "requer_token_do_dono" }, { status: 403, headers });
+    if (!Array.isArray(body.cidades) || !body.cidades.every((x) => typeof x === "string")) {
+      return NextResponse.json({ ok: false, error: "cidades_invalidas" }, { status: 400, headers });
+    }
+    const por = typeof body.operador === "string" && body.operador.trim() ? body.operador.trim() : "operador";
+    try {
+      const lista = await definirNoindexForcado(prisma, body.cidades as string[], por);
+      return NextResponse.json({ ok: true, seoNoindexForcado: lista }, { headers });
+    } catch { return NextResponse.json({ ok: false }, { status: 503, headers }); }
+  }
 
   // Ajuste manual de créditos (fase 12): ±N, com motivo obrigatório; nunca deixa o saldo negativo.
   if (body?.acao === "ajuste_credito") {

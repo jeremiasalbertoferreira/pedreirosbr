@@ -9,6 +9,7 @@ import { estadoDisjuntor } from "../../../lib/disjuntor";
 import { estadoQualidadeWhatsapp } from "../../../lib/metricas/whatsapp-qualidade";
 import { getCidade } from "../../../lib/data/cidades";
 import { reaisDeCentavos } from "../../../lib/proposta";
+import { getOficioAtivo } from "../../../oficios";
 
 // Página de uso logado do operador: sempre dinâmica, nunca indexada.
 export const dynamic = "force-dynamic";
@@ -38,12 +39,15 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const dias = JANELAS.includes(Number(sp.dias) as (typeof JANELAS)[number]) ? Number(sp.dias) : 30;
 
-  const [resumo, disjuntor, qualidade, ativos] = await Promise.all([
+  const [resumo, disjuntor, qualidade, ativos, celulas] = await Promise.all([
     resumoPainel(prisma, dias),
     estadoDisjuntor(prisma),
     estadoQualidadeWhatsapp(prisma),
     alertasAtivos(prisma),
+    // Estado da célula cidade × ofício (fase 13): mapa slug → estado, para a coluna do painel.
+    prisma.celula.findMany({ where: { oficio: getOficioAtivo().slug }, select: { territorySlug: true, estado: true } }).catch(() => []),
   ]);
+  const estadoCelula = new Map(celulas.map((c) => [c.territorySlug, c.estado]));
   // Textos dos alertas ativos (recalcula a avaliação só para o texto; leitura, sem efeitos).
   const avaliacao = await avaliarAlertas(prisma).catch(() => []);
   const textoAlerta = new Map(avaliacao.map(a => [a.chave, a.texto]));
@@ -137,22 +141,25 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
           <thead className="bg-neutral-50">
             <tr>
               <th className={th}>Cidade</th>
+              <th className={th}>Estado</th>
               {cols.map((c) => <th key={c.k} className={th}>{c.t}</th>)}
             </tr>
           </thead>
           <tbody className="divide-y divide-neutral-100">
             <tr className="bg-orange-50 font-semibold">
               <td className={td}>Total</td>
+              <td className={td}>—</td>
               {cols.map((c) => <td key={c.k} className={td}>{cell(resumo.total, c)}</td>)}
             </tr>
             {resumo.cidades.map((m) => (
               <tr key={m.cidade}>
                 <td className={td}>{nomeCidade(m.cidade)}</td>
+                <td className={td}>{estadoCelula.get(m.cidade) ?? "FECHADA"}</td>
                 {cols.map((c) => <td key={c.k} className={td}>{cell(m, c)}</td>)}
               </tr>
             ))}
             {resumo.cidades.length === 0 && (
-              <tr><td className={td} colSpan={cols.length + 1}>Sem eventos na janela.</td></tr>
+              <tr><td className={td} colSpan={cols.length + 2}>Sem eventos na janela.</td></tr>
             )}
           </tbody>
         </table>
