@@ -120,6 +120,10 @@ model Lead {
   // a retenção LGPD do pedido (src/lib/retencao.ts).
   escopo LeadScope?
   fotos  LeadFoto[]
+  // Captação sob demanda (fase 15): candidatos locais buscados no Google Places quando o pedido caiu numa
+  // cidade sem profissional apto. FK opcional ON DELETE SET NULL — se o pedido for removido, o candidato
+  // continua existindo (é um profissional potencial da cidade, não um dado do cliente).
+  candidatosCaptacao CandidatoCaptacao[]
 
   @@index([territorySlug, createdAt])
 }
@@ -343,7 +347,7 @@ model TerritorySeat {
 model OutboundMessage {
   key String @id
   recipient String
-  kind String // TEXT | LEAD | INVITE | BILLING | OFERTA | ALERT | ALERT_FOTO | LEAD_FOTO
+  kind String // TEXT | LEAD | INVITE | BILLING | OFERTA | ALERT | ALERT_FOTO | LEAD_FOTO | CAPTACAO
   payload Json
   state String @default("PENDING") // PENDING | SENDING | SENT | DELIVERED | REVIEW
   messageId String? @unique
@@ -541,6 +545,55 @@ model CelulaEvento {
   criadoEm  DateTime @default(now())
 
   @@index([celulaId, criadoEm])
+}
+
+/// Captação sob demanda (fase 15): candidato local (pedreiro/empreiteiro) sugerido ao OPERADOR quando um
+/// pedido caiu numa cidade sem profissional apto. Buscado na Google Places API (New). NUNCA recebe mensagem
+/// automática: o operador decide chamar pelo link wa.me. Sem dado pessoal do CLIENTE — só o profissional
+/// potencial (nome comercial, telefone público do negócio, nota/avaliações). `telefone` é a forma canônica
+/// nacional (DDD + número, com 9 dos celulares), a mesma de Professional.whatsapp, para deduplicar/cruzar.
+model CandidatoCaptacao {
+  id            String   @id @default(cuid())
+  placeId       String   // id estável do Google Places (pode ser guardado indefinidamente pelos termos)
+  nome          String
+  telefone      String   // normalizado (DDD + número); wa.me usa 55 + telefone
+  nota          Float?
+  avaliacoes    Int      @default(0)
+  endereco      String?
+  mapsUri       String?
+  cidade        String
+  uf            String
+  territorySlug String
+  servico       String   // slug do serviço do pedido que disparou (chave de cache/unicidade)
+  // Código curto aleatório para o operador referenciar no WhatsApp (CONTATADO/RECUSOU <codigo>); nunca o id.
+  codigo        String   @unique
+  status        String   @default("sugerido") // sugerido | contatado | cadastrado | recusou
+  leadId        String?
+  lead          Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  @@unique([placeId, territorySlug, servico])
+  @@index([territorySlug, servico, status])
+  @@index([leadId, createdAt])
+  @@index([telefone])
+}
+
+/// Cache da busca do Places por (cidade/UF, serviço). Os termos do Google permitem cachear o conteúdo do
+/// Places por até 30 dias (CAPTACAO_CACHE_DIAS). Guarda os resultados JÁ NORMALIZADOS e quando a busca
+/// rodou; dentro do prazo, não chama a API de novo. As exclusões (profissional cadastrado, candidato
+/// recusou) e o ranking são aplicados na leitura, nunca cacheados.
+model CaptacaoBuscaCache {
+  id            String   @id @default(cuid())
+  territorySlug String
+  cidade        String
+  uf            String
+  servico       String
+  resultados    Json     // array de candidatos normalizados (placeId, nome, telefone, nota, avaliacoes, ...)
+  buscadoEm     DateTime @default(now())
+
+  @@unique([territorySlug, servico])
+  @@index([buscadoEm])
 }
 
 /// Sessão curta do painel do operador (/admin/painel, fase 7). Mesmo padrão do PerfilEditSession: só o

@@ -24,7 +24,9 @@
     "test:escopo": "node --test tests/escopo.test.cjs",
     "test:creditos": "node --test tests/creditos.test.cjs",
     "test:celulas": "node --test tests/celulas.test.cjs",
-    "test:ux": "node --test tests/ux.test.cjs"
+    "test:ux": "node --test tests/ux.test.cjs",
+    "test:captacao": "node --test tests/captacao.test.cjs",
+    "captacao:dry-run": "node scripts/captacao-dry-run.cjs"
   },
   "dependencies": {
     "@prisma/client": "^6.19.3",

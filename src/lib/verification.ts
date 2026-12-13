@@ -8,6 +8,7 @@ import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, rec
 import { distribuirLeadModeloNovo } from "./modelo-novo";
 import { registrarEventoNegocio, type EntradaEvento } from "./metricas/eventos";
 import { iniciarEscopo, escopoClienteHabilitado } from "./escopo";
+import { marcarCandidatoCadastrado } from "./captacao";
 
 /**
  * A autorização de repasse viaja na própria mensagem que a pessoa envia.
@@ -38,6 +39,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
   // Escopo do cliente (fase 11): iniciado APÓS o commit (como a distribuição), sem segurar a transação do
   // negócio. Só para pedido autorizado e com a flag ligada; iniciarEscopo revalida e é idempotente.
   let iniciarEscopoDepois: string | null = null;
+  // Captação (fase 15): telefone do profissional que acabou de confirmar — se bater com um candidato
+  // sugerido, marca-o como "cadastrado" (best-effort, fora da transação do negócio).
+  let marcarCadastradoDepois: string | null = null;
   // Eventos do funil (fase 7): coletados dentro da transação e gravados DEPOIS do commit — nunca
   // seguram nem derrubam a transação do negócio.
   const eventos: EntradaEvento[] = [];
@@ -92,6 +96,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           ...(existing && ["recusado", "expirado"].includes(existing.status) ? { status: "capturado", createdAt: new Date() } : {}),
           ...(existing && existing.territorySlug !== data.territorySlug ? { createdAt: new Date(), status: "capturado" } : {}),
         } });
+        marcarCadastradoDepois = whatsapp;
         const proposta = descricaoPropostaPedreiro();
         // Oferta do Pro (fase 10): só entra quando a cobrança está ATIVA (ofertaProTexto devolve "" caso
         // contrário — pausada/implantação não oferece). Sem urgência falsa; o comando ASSINAR já existe.
@@ -179,5 +184,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
   if (distribuirDepois) await distribuirLeadModeloNovo(distribuirDepois).catch(() => {});
   // Escopo do cliente (fase 11): depois da distribuição, abre o fluxo de perguntas (idempotente, não lança).
   if (iniciarEscopoDepois) await iniciarEscopo(iniciarEscopoDepois).catch(() => {});
+  // Captação (fase 15): best-effort, nunca quebra o cadastro.
+  if (marcarCadastradoDepois) await marcarCandidatoCadastrado(marcarCadastradoDepois).catch(() => {});
   return true;
 }
