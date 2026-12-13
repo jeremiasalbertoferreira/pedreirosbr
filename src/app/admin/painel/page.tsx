@@ -50,8 +50,10 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
     prisma.celula.findMany({ where: { oficio: getOficioAtivo().slug }, select: { territorySlug: true, estado: true } }).catch(() => []),
     // Captação sob demanda (fase 15): candidatos locais ainda em aberto (sugerido/contatado). Ficam SEMPRE
     // visíveis aqui, mesmo quando a mensagem companheira ao operador foi recusada fora da janela de 24 h.
+    // Fase 16: `telefone: { not: "" }` exclui candidatos já limpos (conteúdo do Google removido após 30
+    // dias) ANTES do take — linhas limpas não ocupam vagas do top-300 nem escondem candidatos ativos.
     prisma.candidatoCaptacao.findMany({
-      where: { status: { in: ["sugerido", "contatado"] } },
+      where: { status: { in: ["sugerido", "contatado"] }, telefone: { not: "" } },
       orderBy: { updatedAt: "desc" }, take: 300, include: { lead: true },
     }).catch(() => []),
   ]);
@@ -63,6 +65,9 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
     !!l && !!l.verifiedAt && !!l.consentAt && !["REVOKED", "EXPIRED", "DELIVERED", "REVIEW", "DUPLICATE"].includes(l.deliveryState);
   const gruposCaptacao = new Map<string, { dados: DadosConvite; convite: string; itens: CandidatoItem[] }>();
   for (const c of candidatos) {
+    // Fase 16: candidato já limpo (conteúdo do Google removido após 30 dias) não tem telefone — não gera
+    // link wa.me vazio nem aparece no painel. Fica só no banco como place_id/status/datas (dedup/memória).
+    if (!c.telefone) continue;
     const chave = `${c.territorySlug}:${c.servico}`;
     if (!gruposCaptacao.has(chave)) {
       const doLead = leadElegivel(c.lead) ? dadosConviteDoLead(c.lead!) : null;
