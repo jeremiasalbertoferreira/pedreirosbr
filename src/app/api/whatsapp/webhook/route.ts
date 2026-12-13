@@ -27,6 +27,7 @@ import { canonicoWhatsApp, CONSENT_VERSION_PROFISSIONAL } from "../../../../lib/
 import { tratarComandoPerfil, tratarFotoRecebida, tratarAudioRecebido } from "../../../../lib/perfil-publico/comandos";
 import { tratarRespostaEscopo, tratarFotoEscopo, interromperEscopo } from "../../../../lib/escopo";
 import { tratarComandoModeracaoFoto } from "../../../../lib/perfil-publico/moderacao";
+import { tratarComandoCaptacao } from "../../../../lib/captacao/moderacao";
 import { responderFallbackNominal } from "../../../../lib/modelo-novo";
 import type { MidiaImagem, MidiaAudio } from "../../../../lib/whatsapp-payload";
 import { createHash } from "node:crypto";
@@ -348,6 +349,8 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   if (!comandoCancelamento && !comandoConfirmarAssinatura && await confirmarWhatsApp(de, texto)) return;
   // Moderação de fotos pelo operador (APROVAR/REMOVER FOTO), só do número OWNER_ALERT_WHATSAPP.
   if (await tratarComandoModeracaoFoto(de, texto, enviarMensagemTexto)) return;
+  // Captação sob demanda (fase 15): CONTATADO/RECUSOU <código> do operador marcam um candidato sugerido.
+  if (await tratarComandoCaptacao(de, texto, enviarMensagemTexto)) return;
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
   // A Meta pode identificar o mesmo celular sem o nono dígito; o cadastro guarda a forma canônica.
   const zap = canonicoWhatsApp(nacional);

@@ -14,6 +14,7 @@ import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
 import { detalhesEscopoParaProfissional, enfileirarFotosParaProfissional, escopoInterrompido } from "./escopo";
+import { enfileirarCaptacao, processarCaptacao } from "./captacao";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -95,6 +96,15 @@ export async function processarOutbox() {
     // Trava da oferta antiga: convite de vaga por cidade pendente não é enviado com a flag desligada.
     if (job.kind === "INVITE" && !ofertaVagaCidadeHabilitada()) {
       await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+      continue;
+    }
+    // Captação sob demanda (fase 15): job assíncrono fora do caminho do pedido. Busca candidatos locais no
+    // Google Places e, se houver, enfileira uma mensagem companheira ao operador. FAIL-SAFE: processarCaptacao
+    // nunca lança. Mantemos o job (estado SENT) para a idempotência do enfileiramento (skipDuplicates).
+    if (job.kind === "CAPTACAO") {
+      await processarCaptacao(String(payload.leadId ?? ""));
+      await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "SENT" } });
+      processed++;
       continue;
     }
     let billingCity = "";
@@ -317,6 +327,10 @@ export async function processarOutbox() {
         else if (entrega.ofertaEnviadaEm) linha = "Oferta paga enviada a um profissional; aguardando QUERO ESTE/pagamento.";
         else linha = "Oferta paga a um profissional pendente de envio.";
         resumoOperador = `${payload.summary} — ${linha}`;
+        // Captação sob demanda (fase 15): pedido autorizado SEM profissional apto (sem entrega/oferta a
+        // ninguém). Enfileira um job assíncrono (idempotente por leadId) para buscar candidatos locais e
+        // sugerir ao operador. NÃO espera nem afeta este aviso ao operador, que sai exatamente como hoje.
+        if (!entrega) await enfileirarCaptacao(lead.id, operador);
       }
     }
     const result = job.kind === "BILLING" ? await enviarAvisoFinanceiro(job.recipient, payload.action, billingCity)

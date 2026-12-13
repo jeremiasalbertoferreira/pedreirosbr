@@ -1,0 +1,70 @@
+{
+  "places": [
+    {
+      "id": "place-silva",
+      "displayName": { "text": "Construções Silva", "languageCode": "pt-BR" },
+      "nationalPhoneNumber": "(62) 99141-5939",
+      "internationalPhoneNumber": "+55 62 99141-5939",
+      "rating": 4.8,
+      "userRatingCount": 213,
+      "formattedAddress": "Av. Exemplo, 100 - Setor Central, Goiânia - GO",
+      "googleMapsUri": "https://maps.google.com/?cid=1",
+      "businessStatus": "OPERATIONAL"
+    },
+    {
+      "id": "place-goias",
+      "displayName": { "text": "Empreiteira Goiás", "languageCode": "pt-BR" },
+      "nationalPhoneNumber": "(62) 98888-7777",
+      "rating": 4.5,
+      "userRatingCount": 87,
+      "formattedAddress": "Rua Modelo, 50 - Setor Bueno, Goiânia - GO",
+      "googleMapsUri": "https://maps.google.com/?cid=2",
+      "businessStatus": "OPERATIONAL"
+    },
+    {
+      "id": "place-joao",
+      "displayName": { "text": "Pedreiro João", "languageCode": "pt-BR" },
+      "nationalPhoneNumber": "(62) 3250-1234",
+      "rating": 4.6,
+      "userRatingCount": 40,
+      "formattedAddress": "Rua Fixa, 10 - Setor Oeste, Goiânia - GO",
+      "googleMapsUri": "https://maps.google.com/?cid=3",
+      "businessStatus": "OPERATIONAL"
+    },
+    {
+      "id": "place-centro",
+      "displayName": { "text": "Reformas Centro", "languageCode": "pt-BR" },
+      "nationalPhoneNumber": "(62) 99999-0000",
+      "rating": 4.2,
+      "userRatingCount": 310,
+      "formattedAddress": "Av. Central, 900 - Centro, Goiânia - GO",
+      "googleMapsUri": "https://maps.google.com/?cid=4",
+      "businessStatus": "OPERATIONAL"
+    },
+    {
+      "id": "place-norte",
+      "displayName": { "text": "Construtora Norte", "languageCode": "pt-BR" },
+      "internationalPhoneNumber": "+55 62 99222-3333",
+      "rating": 4.4,
+      "userRatingCount": 150,
+      "formattedAddress": "Rua Norte, 70 - Setor Norte, Goiânia - GO",
+      "googleMapsUri": "https://maps.google.com/?cid=5",
+      "businessStatus": "OPERATIONAL"
+    },
+    {
+      "id": "place-fechada",
+      "displayName": { "text": "Obras Fechadas", "languageCode": "pt-BR" },
+      "nationalPhoneNumber": "(62) 99000-1111",
+      "rating": 5.0,
+      "userRatingCount": 10,
+      "businessStatus": "CLOSED_PERMANENTLY"
+    },
+    {
+      "id": "place-semtel",
+      "displayName": { "text": "Sem Telefone Ltda", "languageCode": "pt-BR" },
+      "rating": 4.9,
+      "userRatingCount": 500,
+      "businessStatus": "OPERATIONAL"
+    }
+  ]
+}

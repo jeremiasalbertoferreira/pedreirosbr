@@ -107,6 +107,10 @@ jobs:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Testes de aparência e usabilidade (viewport, alt, 404 pt-BR, banner, contraste — fase 14)
         run: npm run test:ux
+      - name: Testes da captação sob demanda (Places, ranking, cache, dedup, fail-safe, dry-run — fase 15)
+        run: npm run test:captacao
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

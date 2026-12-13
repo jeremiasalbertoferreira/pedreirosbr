@@ -10,6 +10,8 @@ import { estadoQualidadeWhatsapp } from "../../../lib/metricas/whatsapp-qualidad
 import { getCidade } from "../../../lib/data/cidades";
 import { reaisDeCentavos } from "../../../lib/proposta";
 import { getOficioAtivo } from "../../../oficios";
+import { dadosConviteDoLead } from "../../../lib/captacao";
+import { textoConvite, linkWaMe, type DadosConvite } from "../../../lib/captacao/convite";
 
 // Página de uso logado do operador: sempre dinâmica, nunca indexada.
 export const dynamic = "force-dynamic";
@@ -39,14 +41,33 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const dias = JANELAS.includes(Number(sp.dias) as (typeof JANELAS)[number]) ? Number(sp.dias) : 30;
 
-  const [resumo, disjuntor, qualidade, ativos, celulas] = await Promise.all([
+  const [resumo, disjuntor, qualidade, ativos, celulas, candidatos] = await Promise.all([
     resumoPainel(prisma, dias),
     estadoDisjuntor(prisma),
     estadoQualidadeWhatsapp(prisma),
     alertasAtivos(prisma),
     // Estado da célula cidade × ofício (fase 13): mapa slug → estado, para a coluna do painel.
     prisma.celula.findMany({ where: { oficio: getOficioAtivo().slug }, select: { territorySlug: true, estado: true } }).catch(() => []),
+    // Captação sob demanda (fase 15): candidatos locais ainda em aberto (sugerido/contatado). Ficam SEMPRE
+    // visíveis aqui, mesmo quando a mensagem companheira ao operador foi recusada fora da janela de 24 h.
+    prisma.candidatoCaptacao.findMany({
+      where: { status: { in: ["sugerido", "contatado"] } },
+      orderBy: { createdAt: "desc" }, take: 60, include: { lead: true },
+    }).catch(() => []),
   ]);
+  // Agrupa os candidatos por pedido (ou por cidade×serviço quando o pedido já saiu). Cada grupo reconstrói
+  // o mesmo convite e os mesmos links wa.me da mensagem companheira.
+  type CandidatoItem = (typeof candidatos)[number];
+  const gruposCaptacao = new Map<string, { dados: DadosConvite; convite: string; itens: CandidatoItem[] }>();
+  for (const c of candidatos) {
+    const chave = c.leadId ?? `${c.territorySlug}:${c.servico}`;
+    if (!gruposCaptacao.has(chave)) {
+      const doLead = c.lead ? dadosConviteDoLead(c.lead) : null;
+      const dados: DadosConvite = doLead ?? { servico: c.servico, cidade: c.cidade, uf: c.uf };
+      gruposCaptacao.set(chave, { dados, convite: textoConvite(dados), itens: [] });
+    }
+    gruposCaptacao.get(chave)!.itens.push(c);
+  }
   const estadoCelula = new Map(celulas.map((c) => [c.territorySlug, c.estado]));
   // Textos dos alertas ativos (recalcula a avaliação só para o texto; leitura, sem efeitos).
   const avaliacao = await avaliarAlertas(prisma).catch(() => []);
@@ -132,6 +153,42 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
               <li key={m.name}>{m.name}: {m.status} ({m.category})</li>
             ))}
           </ul>
+        </section>
+      )}
+
+      {gruposCaptacao.size > 0 && (
+        <section className="rounded-xl border border-line bg-white p-4">
+          <h2 className="font-bold text-ink">Captação — candidatos locais sugeridos</h2>
+          <p className="mt-1 text-sm text-ink-soft">
+            Pedidos sem profissional na cidade. Você decide chamar — toque no link para abrir a conversa com a mensagem pronta.
+            Nada é enviado automaticamente. Para marcar pelo WhatsApp: CONTATADO &lt;código&gt; ou RECUSOU &lt;código&gt;.
+          </p>
+          <div className="mt-3 space-y-4">
+            {[...gruposCaptacao.values()].map((g, gi) => (
+              <div key={gi} className="rounded-lg border border-line p-3">
+                <p className="text-sm font-semibold text-ink">
+                  {g.dados.servico} em {g.dados.cidade}/{g.dados.uf}
+                  {g.dados.tamanho ? ` · ${g.dados.tamanho}` : ""}
+                  {g.dados.faixaMinCentavos != null && g.dados.faixaMaxCentavos != null
+                    ? ` · ${reaisDeCentavos(g.dados.faixaMinCentavos)}–${reaisDeCentavos(g.dados.faixaMaxCentavos)}`
+                    : ""}
+                </p>
+                <ul className="mt-2 space-y-1 text-sm">
+                  {g.itens.map((c) => (
+                    <li key={c.codigo} className="flex flex-wrap items-center gap-2">
+                      <span className="font-medium text-ink">{c.nome}</span>
+                      <span className="text-ink-soft">
+                        {c.nota != null ? `nota ${c.nota.toLocaleString("pt-BR", { maximumFractionDigits: 1 })}` : "sem nota"}
+                        {c.avaliacoes > 0 ? ` (${c.avaliacoes})` : ""} · {c.status}
+                      </span>
+                      <code className="rounded bg-paper-deep px-1 text-xs text-ink-soft">{c.codigo}</code>
+                      <a className="font-semibold text-accent underline" href={linkWaMe(c.telefone, g.convite)} target="_blank" rel="noreferrer">Abrir no WhatsApp</a>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            ))}
+          </div>
         </section>
       )}
 

@@ -1,0 +1,98 @@
+/**
+ * Captação sob demanda (fase 15) — texto do convite ao candidato, link wa.me e a MENSAGEM COMPANHEIRA
+ * ao operador. O convite é honesto e curto: sem "exclusivo", sem "vaga da cidade", sem garantia de
+ * contratação/quantidade, sem NENHUM dado pessoal do cliente (nome, telefone, endereço). A oferta de
+ * cobrança é escolhida pelo modelo (CAPTACAO_MODELO_COBRANCA) e só muda o TEXTO — nunca a cobrança real.
+ */
+import { reaisDeCentavos, pedidosGratisLimite, textoPrecoPorCliente, textoAssinaturaMensal } from "../proposta";
+import { captacaoModeloCobranca, type ModeloCobranca, CAPTACAO_MAX_CANDIDATOS } from "./config";
+import type { CandidatoBruto } from "./places";
+
+/** Dados do pedido que alimentam o convite. Tudo opcional menos cidade/UF/serviço; partes ausentes somem. */
+export interface DadosConvite {
+  servico: string; // nome legível, ex.: "Construção de muro"
+  cidade: string;
+  uf: string;
+  tamanho?: string; // ex.: "84 m²"
+  faixaMinCentavos?: number;
+  faixaMaxCentavos?: number;
+}
+
+/** Sufixo da oferta (verdadeiro com o comportamento atual). Vem do modelo de cobrança escolhido. */
+export function ofertaConvite(modelo: ModeloCobranca = captacaoModeloCobranca()): string {
+  switch (modelo) {
+    case "per_lead":
+      return `você só paga ${textoPrecoPorCliente()} por contato de cliente se aceitar, sem mensalidade.`;
+    case "subscription":
+      return `para receber os contatos há uma assinatura mensal de ${textoAssinaturaMensal()}, que você cancela quando quiser.`;
+    case "percentage":
+      return "combinamos com você a forma de pagamento pelos contatos de clientes, sem cobrar nada adiantado.";
+    case "first_lead_free":
+    default: {
+      const n = pedidosGratisLimite();
+      return `os primeiros ${n} contatos de clientes saem sem custo.`;
+    }
+  }
+}
+
+/** Parte entre parênteses do convite (tamanho e/ou faixa). Omite o que faltar; "" se não houver nada. */
+function trechoPorte(d: DadosConvite): string {
+  const partes: string[] = [];
+  if (d.tamanho && d.tamanho.trim()) partes.push(d.tamanho.trim());
+  if (typeof d.faixaMinCentavos === "number" && typeof d.faixaMaxCentavos === "number") {
+    partes.push(`estimado entre ${reaisDeCentavos(d.faixaMinCentavos)} e ${reaisDeCentavos(d.faixaMaxCentavos)}`);
+  }
+  return partes.length ? ` (${partes.join(", ")})` : "";
+}
+
+/** Texto do convite (pt-BR curto, honesto). Gerado a partir da proposta; sem número fixo nem PII do cliente. */
+export function textoConvite(d: DadosConvite, modelo?: ModeloCobranca): string {
+  return (
+    `Olá! Tudo bem? Sou do PedreirosBR. Entrou um pedido de orçamento de ${d.servico} em ${d.cidade}/${d.uf}` +
+    `${trechoPorte(d)} e estamos procurando profissional na cidade. Você atende esse tipo de serviço? ` +
+    `O cadastro é gratuito em pedreirosbr.com.br e ${ofertaConvite(modelo)}`
+  );
+}
+
+/** Link wa.me pronto, com o convite já codificado (encodeURIComponent). telefone = DDD + número. */
+export function linkWaMe(telefone: string, convite: string): string {
+  return `https://wa.me/55${telefone}?text=${encodeURIComponent(convite)}`;
+}
+
+/** Linha legível de nota/avaliações de um candidato. */
+function linhaNota(c: CandidatoBruto): string {
+  if (c.nota == null) return c.avaliacoes > 0 ? `${c.avaliacoes} avaliações` : "sem nota";
+  const nota = c.nota.toLocaleString("pt-BR", { maximumFractionDigits: 1 });
+  return c.avaliacoes > 0 ? `nota ${nota} (${c.avaliacoes} avaliações)` : `nota ${nota}`;
+}
+
+/** Candidato já persistido (tem código do operador) + o telefone para o link. */
+export interface CandidatoMensagem extends CandidatoBruto {
+  codigo: string;
+}
+
+const LIMITE_MENSAGEM = 3_900;
+
+/**
+ * Mensagem companheira ao operador: cabeçalho legível (pedido, cidade/UF, tamanho, faixa — sem telefone do
+ * cliente) + até 5 candidatos com nome, nota/avaliações, link wa.me e o código para marcar contatado/recusou.
+ * Se passar de ~3.900 caracteres, corta candidatos do fim; o cabeçalho NUNCA é cortado.
+ */
+export function mensagemOperador(d: DadosConvite, candidatos: CandidatoMensagem[], modelo?: ModeloCobranca): string {
+  const convite = textoConvite(d, modelo);
+  const cabecalho = [
+    "PedreirosBR — operador: pedido sem profissional na cidade.",
+    `Pedido: ${d.servico} em ${d.cidade}/${d.uf}${trechoPorte(d)}.`,
+    `Encontrei candidatos locais (Google). VOCÊ decide chamar — toque no link para abrir a conversa com a mensagem pronta. Nada foi enviado a ninguém.`,
+  ].join("\n");
+  const rodape = "Depois de falar, marque aqui: CONTATADO <código> ou RECUSOU <código>.";
+  const blocos = candidatos.slice(0, CAPTACAO_MAX_CANDIDATOS).map((c, i) =>
+    `${i + 1}. ${c.nome} — ${linhaNota(c)} [${c.codigo}]\n${linkWaMe(c.telefone, convite)}`,
+  );
+  // Monta cortando candidatos do fim enquanto estourar o limite; cabeçalho e rodapé sempre ficam.
+  let usados = blocos.length;
+  const montar = (n: number) => [cabecalho, "", ...blocos.slice(0, n), "", rodape].join("\n").trim();
+  while (usados > 0 && montar(usados).length > LIMITE_MENSAGEM) usados--;
+  if (usados === 0) return [cabecalho, "", rodape].join("\n").trim();
+  return montar(usados);
+}
