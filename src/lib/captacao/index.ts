@@ -89,22 +89,27 @@ export async function enfileirarCaptacao(leadId: string, operador: string): Prom
   }
 }
 
-/** Lê o cache da busca (dentro do prazo). Devolve os candidatos normalizados, ou null (miss/expirado). */
-async function lerCache(territorySlug: string, servicoSlug: string): Promise<CandidatoBruto[] | null> {
+/**
+ * Lê o cache da busca (dentro do prazo). Devolve os candidatos normalizados E o instante da busca original
+ * (base de `conteudoObtidoEm`: dado reaproveitado do cache mantém a data da busca original), ou null
+ * (miss/expirado). O teto do cache é 30 dias (fase 16), independentemente de CAPTACAO_CACHE_DIAS maior.
+ */
+async function lerCache(territorySlug: string, servicoSlug: string): Promise<{ candidatos: CandidatoBruto[]; buscadoEm: Date } | null> {
   const cache = await prisma.captacaoBuscaCache.findUnique({ where: { territorySlug_servico: { territorySlug, servico: servicoSlug } } });
   if (!cache) return null;
-  const limite = Date.now() - captacaoCacheDias() * 86400000;
+  const limite = Date.now() - Math.min(captacaoCacheDias(), 30) * 86400000;
   if (cache.buscadoEm.getTime() < limite) return null;
-  return Array.isArray(cache.resultados) ? (cache.resultados as unknown as CandidatoBruto[]) : [];
+  const candidatos = Array.isArray(cache.resultados) ? (cache.resultados as unknown as CandidatoBruto[]) : [];
+  return { candidatos, buscadoEm: cache.buscadoEm };
 }
 
 /** Grava/atualiza o cache da busca (resultados normalizados + instante). Best-effort. */
-async function gravarCache(d: { territorySlug: string; servicoSlug: string; cidade: string; uf: string }, resultados: CandidatoBruto[]): Promise<void> {
+async function gravarCache(d: { territorySlug: string; servicoSlug: string; cidade: string; uf: string }, resultados: CandidatoBruto[], buscadoEm: Date): Promise<void> {
   const dados = resultados as unknown as object[];
   await prisma.captacaoBuscaCache.upsert({
     where: { territorySlug_servico: { territorySlug: d.territorySlug, servico: d.servicoSlug } },
-    create: { territorySlug: d.territorySlug, servico: d.servicoSlug, cidade: d.cidade, uf: d.uf, resultados: dados, buscadoEm: new Date() },
-    update: { cidade: d.cidade, uf: d.uf, resultados: dados, buscadoEm: new Date() },
+    create: { territorySlug: d.territorySlug, servico: d.servicoSlug, cidade: d.cidade, uf: d.uf, resultados: dados, buscadoEm },
+    update: { cidade: d.cidade, uf: d.uf, resultados: dados, buscadoEm },
   }).catch(() => {});
 }
 
@@ -141,12 +146,21 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
     // Cache (até 30 dias) ou Places. Só cacheia resultado VÁLIDO (mesmo vazio): uma FALHA (429/5xx/timeout/
     // JSON inválido) não vira cache negativo — tenta de novo na próxima. As exclusões e o ranking são
     // SEMPRE recalculados (profissionais e recusas mudam no tempo), nunca cacheados.
-    let normalizados = await lerCache(dados.territorySlug, dados.servicoSlug);
-    if (normalizados === null) {
+    // `conteudoObtidoEm`: quando o conteúdo do Google desta rodada foi obtido. Busca fresca = agora; cache =
+    // a data da busca original (fase 16, base da janela de 30 dias da limpeza — ver limparCaptacaoAntiga).
+    const cacheHit = await lerCache(dados.territorySlug, dados.servicoSlug);
+    let normalizados: CandidatoBruto[];
+    let conteudoObtidoEm: Date;
+    if (cacheHit === null) {
+      const agora = new Date();
       const res = await buscarPlaces({ servico: dados.servico, cidade: dados.cidade, uf: dados.uf });
       if (!res.ok) return { motivo: "sem_candidatos", candidatos: 0 };
       normalizados = res.candidatos;
-      await gravarCache(dados, normalizados);
+      conteudoObtidoEm = agora;
+      await gravarCache(dados, normalizados, agora);
+    } else {
+      normalizados = cacheHit.candidatos;
+      conteudoObtidoEm = cacheHit.buscadoEm;
     }
     if (!normalizados.length) return { motivo: "sem_candidatos", candidatos: 0 };
 
@@ -173,11 +187,12 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
           placeId: c.placeId, nome: c.nome, telefone: c.telefone, nota: c.nota, avaliacoes: c.avaliacoes,
           endereco: c.endereco, mapsUri: c.mapsUri, cidade: dados.cidade, uf: dados.uf,
           territorySlug: dados.territorySlug, servico: dados.servicoSlug, leadId,
-          codigo: randomBytes(4).toString("hex"),
+          codigo: randomBytes(4).toString("hex"), conteudoObtidoEm,
         },
         // Reexecução: atualiza os dados do negócio (inclusive o telefone, se o Places mudou), para o painel
-        // e a mensagem usarem o MESMO número. status/código/leadId originais são preservados.
-        update: { nome: c.nome, telefone: c.telefone, nota: c.nota, avaliacoes: c.avaliacoes, endereco: c.endereco, mapsUri: c.mapsUri },
+        // e a mensagem usarem o MESMO número. `conteudoObtidoEm` reinicia a janela de 30 dias quando o
+        // conteúdo vem de uma busca nova (e a mantém quando vem do cache). status/código/leadId preservados.
+        update: { nome: c.nome, telefone: c.telefone, nota: c.nota, avaliacoes: c.avaliacoes, endereco: c.endereco, mapsUri: c.mapsUri, conteudoObtidoEm },
       });
       persistidos.push({ ...c, codigo: row.codigo });
     }
@@ -245,18 +260,55 @@ export async function captacaoAindaValida(leadId: string): Promise<boolean> {
   }
 }
 
+/** Retenção do conteúdo do Google na captação (fase 16): 30 dias. Teto fixo, não configurável para cima. */
+export const CAPTACAO_RETENCAO_DIAS = 30;
+
 /**
- * Limpeza periódica (worker): remove o cache expirado (já não é lido) e candidatos apenas SUGERIDOS,
- * nunca tocados pelo operador, com mais de 90 dias. Preserva contatado/cadastrado/recusou (decisão do
- * operador / memória de deduplicação). Best-effort, nunca lança. Mantém a base enxuta sem reter conteúdo
- * do Places além do necessário.
+ * Valores de "apagado" para o conteúdo derivado do Google numa linha de candidato (fase 16). A linha
+ * CONTINUA existindo (place_id, status, datas e as chaves do PEDIDO — territorySlug/servico/cidade/uf),
+ * mas sem NENHUM dado do Google: nada de nome, telefone, nota, avaliações, endereço ou mapsUri.
+ */
+const CONTEUDO_GOOGLE_APAGADO = { nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null } as const;
+
+/**
+ * Limpeza periódica (worker) — RETENÇÃO fase 16. Idempotente, em lotes via updateMany, NUNCA lança:
+ *
+ * 1. Cache (`CaptacaoBuscaCache`) com mais de 30 dias é apagado (teto fixo; CAPTACAO_CACHE_DIAS maior não
+ *    estende além de 30).
+ * 2. Candidatos que NÃO viraram cadastro (sugerido/contatado/recusou) perdem TODO o conteúdo do Google
+ *    quando ele foi obtido há mais de 30 dias — contado por `conteudoObtidoEm`, ou por `createdAt` nas
+ *    linhas antigas (anteriores à fase 16) sem essa data. Fica só place_id/status/datas/chaves do pedido.
+ * 3. Candidatos `cadastrado` que ainda tenham sobrado conteúdo do Google são limpos de imediato (os dados
+ *    passam a vir do cadastro do profissional, via professionalId — ver marcarCandidatoCadastrado).
+ *
+ * O guarda `telefone: { not: "" }` evita reescrever linhas já limpas (idempotência) e faz a contagem
+ * refletir só o que foi limpo AGORA. A dedup do recusou segue funcionando por place_id depois da limpeza.
  */
 export async function limparCaptacaoAntiga(agora: Date = new Date()): Promise<void> {
   try {
-    const cacheLimite = new Date(agora.getTime() - captacaoCacheDias() * 86400000);
+    const cacheDias = Math.min(captacaoCacheDias(), CAPTACAO_RETENCAO_DIAS);
+    const cacheLimite = new Date(agora.getTime() - cacheDias * 86400000);
     await prisma.captacaoBuscaCache.deleteMany({ where: { buscadoEm: { lt: cacheLimite } } });
-    const sugeridoLimite = new Date(agora.getTime() - 90 * 86400000);
-    await prisma.candidatoCaptacao.deleteMany({ where: { status: "sugerido", updatedAt: { lt: sugeridoLimite } } });
+
+    const limite = new Date(agora.getTime() - CAPTACAO_RETENCAO_DIAS * 86400000);
+    const naoCadastrado = ["sugerido", "contatado", "recusou"];
+    // (2a) obtenção conhecida (conteudoObtidoEm) há mais de 30 dias. `lt` já exclui linhas com data nula.
+    const porObtido = await prisma.candidatoCaptacao.updateMany({
+      where: { status: { in: naoCadastrado }, telefone: { not: "" }, conteudoObtidoEm: { lt: limite } },
+      data: { ...CONTEUDO_GOOGLE_APAGADO },
+    });
+    // (2b) linhas antigas sem conteudoObtidoEm: conservador, conta a partir de createdAt.
+    const porCreated = await prisma.candidatoCaptacao.updateMany({
+      where: { status: { in: naoCadastrado }, telefone: { not: "" }, conteudoObtidoEm: null, createdAt: { lt: limite } },
+      data: { ...CONTEUDO_GOOGLE_APAGADO },
+    });
+    // (3) cadastrados com conteúdo residual do Google: limpa já (independe dos 30 dias).
+    const cadastrados = await prisma.candidatoCaptacao.updateMany({
+      where: { status: "cadastrado", telefone: { not: "" } },
+      data: { ...CONTEUDO_GOOGLE_APAGADO },
+    });
+    const limpos = porObtido.count + porCreated.count + cadastrados.count;
+    if (limpos > 0) console.log(`[captacao] retenção: conteúdo do Google removido de ${limpos} candidato(s)`);
   } catch {
     console.error("[captacao] limpeza periódica falhou");
   }
@@ -265,13 +317,18 @@ export async function limparCaptacaoAntiga(agora: Date = new Date()): Promise<vo
 /**
  * Quando um profissional se cadastra/confirma com telefone igual ao de um candidato, marca o candidato
  * como "cadastrado" (best-effort). `whatsapp` é a forma canônica nacional (a mesma de CandidatoCaptacao).
- * Nunca lança — jamais atrapalha o cadastro.
+ *
+ * Fase 16: ao vincular, a linha passa a guardar SÓ o vínculo com o cadastro (professionalId) — os dados
+ * do profissional vêm do cadastro dele, não do Google — e o conteúdo do Google é REMOVIDO de imediato
+ * (best-effort; a limpeza do worker cobre o que sobrar). O vínculo por `telefone` ainda achou a linha: a
+ * busca pelo telefone roda ANTES da escrita que o apaga. Nunca lança — jamais atrapalha o cadastro.
  */
 export async function marcarCandidatoCadastrado(whatsapp: string): Promise<void> {
   try {
+    const prof = await prisma.professional.findUnique({ where: { whatsapp }, select: { id: true } });
     await prisma.candidatoCaptacao.updateMany({
       where: { telefone: whatsapp, status: { in: ["sugerido", "contatado"] } },
-      data: { status: "cadastrado" },
+      data: { status: "cadastrado", ...(prof ? { professionalId: prof.id } : {}), ...CONTEUDO_GOOGLE_APAGADO },
     });
   } catch {
     console.error("[captacao] não foi possível marcar candidato como cadastrado");

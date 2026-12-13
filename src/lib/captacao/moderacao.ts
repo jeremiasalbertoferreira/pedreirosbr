@@ -42,13 +42,17 @@ export async function tratarComandoCaptacao(
   if (!alvo) {
     resposta = `Não encontrei candidato com o código ${comando.codigo}.`;
   } else if (alvo.status === "cadastrado") {
-    resposta = `${alvo.nome} já se cadastrou no PedreirosBR; nada a marcar.`;
+    // Fase 16: o nome do Google já pode ter sido removido (cadastrado só guarda o vínculo ao cadastro).
+    const rotulo = alvo.nome || `O candidato ${comando.codigo}`;
+    resposta = `${rotulo} já se cadastrou no PedreirosBR; nada a marcar.`;
   } else {
     const novoStatus = comando.acao === "contatado" ? "contatado" : "recusou";
     await prisma.candidatoCaptacao.update({ where: { codigo: comando.codigo }, data: { status: novoStatus } });
+    // Fase 16: candidato já limpo (conteúdo do Google removido após 30 dias) mostra rótulo neutro, sem quebrar.
+    const rotulo = alvo.nome || `candidato ${comando.codigo}`;
     resposta = novoStatus === "contatado"
-      ? `Anotado: ${alvo.nome} marcado como contatado.`
-      : `Anotado: ${alvo.nome} marcado como recusou — não vou sugerir de novo.`;
+      ? `Anotado: ${rotulo} marcado como contatado.`
+      : `Anotado: ${rotulo} marcado como recusou — não vou sugerir de novo.`;
   }
   try {
     await responder(de, resposta);

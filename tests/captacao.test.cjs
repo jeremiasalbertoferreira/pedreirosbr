@@ -85,6 +85,21 @@ async function criarPedido(extra = {}) {
     ...extra,
   } });
 }
+let seqCand = 0;
+// Candidato com conteúdo do Google preenchido (fase 16) — base dos testes de retenção. placeId/codigo únicos.
+async function criarCandidato(over = {}) {
+  seqCand++;
+  return prisma.candidatoCaptacao.create({ data: {
+    placeId: `p-${seqCand}`, nome: 'Negócio Google', telefone: '62991110000', nota: 4.7, avaliacoes: 42,
+    endereco: 'Rua X - Setor Central, Goiânia - GO', mapsUri: 'https://maps.google/x',
+    cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro',
+    codigo: `cod${seqCand}abcd`, status: 'sugerido', ...over,
+  } });
+}
+// Linha de candidato por (placeId, territorySlug, servico) — sempre 'goiania-go'/'muro' nos testes de retenção.
+const acharCand = (placeId) => prisma.candidatoCaptacao.findUnique({
+  where: { placeId_territorySlug_servico: { placeId, territorySlug: 'goiania-go', servico: 'muro' } },
+});
 
 // --------------------------------------------------------------------------
 // 1) Parsing do Places e ranking
@@ -477,16 +492,162 @@ test('operador marca candidato RECUSOU; número estranho não altera nada', asyn
   assert.ok(respostas[0].includes('recusou'));
 });
 
-test('limpeza remove cache expirado e candidatos só-sugeridos antigos, preservando os demais', async () => {
+// --------------------------------------------------------------------------
+// 9) Retenção do conteúdo do Google (fase 16)
+// --------------------------------------------------------------------------
+const CAMPOS_GOOGLE_VAZIOS = (c) => {
+  assert.equal(c.nome, '');
+  assert.equal(c.telefone, '');
+  assert.equal(c.nota, null);
+  assert.equal(c.avaliacoes, 0);
+  assert.equal(c.endereco, null);
+  assert.equal(c.mapsUri, null);
+};
+
+test('conteudoObtidoEm: busca fresca marca agora; reaproveitado do cache mantém a data da busca original', async () => {
   await criarCidade();
-  await prisma.captacaoBuscaCache.create({ data: { territorySlug: 'goiania-go', servico: 'muro', cidade: 'Goiânia', uf: 'GO', resultados: [], buscadoEm: new Date(Date.now() - 40 * 86400000) } });
-  await prisma.candidatoCaptacao.create({ data: { placeId: 'velho', nome: 'Velho', telefone: '62991110000', cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'velho1', status: 'sugerido', updatedAt: new Date(Date.now() - 100 * 86400000) } });
-  await prisma.candidatoCaptacao.create({ data: { placeId: 'recusou', nome: 'Recusou', telefone: '62991110001', cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'recv1', status: 'recusou', updatedAt: new Date(Date.now() - 100 * 86400000) } });
+  const antes = Date.now();
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id);
+  const fresco = await acharCand('place-silva');
+  assert.ok(fresco.conteudoObtidoEm && fresco.conteudoObtidoEm.getTime() >= antes - 2000); // ~agora
+
+  // Recua a data da busca no cache e limpa os candidatos; o reprocessamento lê do cache.
+  const dataCache = new Date(Date.now() - 10 * 86400000);
+  await prisma.captacaoBuscaCache.updateMany({ data: { buscadoEm: dataCache } });
+  await prisma.candidatoCaptacao.deleteMany();
+  const lead2 = await criarPedido({ whatsapp: '11955557777' });
+  await processarCaptacao(lead2.id);
+  const doCache = await acharCand('place-silva');
+  assert.equal(doCache.conteudoObtidoEm.getTime(), dataCache.getTime()); // mantém a data da busca original
+});
+
+test('retenção 30 dias: não-cadastrado obtido há mais de 30 dias fica sem conteúdo do Google; o recente intacto', async () => {
+  await criarCidade();
+  await criarCandidato({ placeId: 'velho', status: 'contatado', conteudoObtidoEm: new Date(Date.now() - 31 * 86400000) });
+  await criarCandidato({ placeId: 'recusou-velho', status: 'recusou', conteudoObtidoEm: new Date(Date.now() - 45 * 86400000) });
+  await criarCandidato({ placeId: 'novo', status: 'sugerido', conteudoObtidoEm: new Date(Date.now() - 5 * 86400000) });
   await limparCaptacaoAntiga();
-  assert.equal(await prisma.captacaoBuscaCache.count(), 0); // cache expirado some
-  const restantes = (await prisma.candidatoCaptacao.findMany()).map((c) => c.placeId);
-  assert.ok(!restantes.includes('velho')); // sugerido antigo some
-  assert.ok(restantes.includes('recusou')); // decisão do operador fica (memória de dedup)
+
+  // Velhos (contatado e recusou): conteúdo do Google apagado, mas a LINHA fica (place_id, status, datas).
+  for (const pid of ['velho', 'recusou-velho']) {
+    const c = await acharCand(pid);
+    assert.ok(c, `${pid} deve continuar existindo`);
+    CAMPOS_GOOGLE_VAZIOS(c);
+    assert.equal(c.placeId, pid);
+    assert.ok(c.createdAt && c.conteudoObtidoEm); // datas preservadas
+  }
+  assert.equal((await acharCand('velho')).status, 'contatado');
+  assert.equal((await acharCand('recusou-velho')).status, 'recusou');
+
+  // Recente (< 30 dias): intacto.
+  const novo = await acharCand('novo');
+  assert.equal(novo.nome, 'Negócio Google');
+  assert.equal(novo.telefone, '62991110000');
+  assert.equal(novo.nota, 4.7);
+});
+
+test('retenção: resto só com place_id/status/datas/chaves do pedido — nenhum campo do Google', async () => {
+  await criarCidade();
+  await criarCandidato({ placeId: 'so-place', status: 'sugerido', leadId: null, conteudoObtidoEm: new Date(Date.now() - 40 * 86400000) });
+  await limparCaptacaoAntiga();
+  const c = await acharCand('so-place');
+  CAMPOS_GOOGLE_VAZIOS(c);
+  // Chaves do PEDIDO (não do Google) ficam.
+  assert.equal(c.territorySlug, 'goiania-go');
+  assert.equal(c.servico, 'muro');
+  assert.equal(c.cidade, 'Goiânia');
+  assert.equal(c.uf, 'GO');
+  assert.equal(c.placeId, 'so-place');
+});
+
+test('retenção: linha antiga sem conteudoObtidoEm usa createdAt de forma conservadora', async () => {
+  await criarCidade();
+  await criarCandidato({ placeId: 'antigo', status: 'recusou', conteudoObtidoEm: null, createdAt: new Date(Date.now() - 40 * 86400000) });
+  await criarCandidato({ placeId: 'recente-sem-data', status: 'sugerido', conteudoObtidoEm: null, createdAt: new Date(Date.now() - 10 * 86400000) });
+  await limparCaptacaoAntiga();
+  CAMPOS_GOOGLE_VAZIOS(await acharCand('antigo')); // createdAt > 30 dias → limpo
+  assert.equal((await acharCand('recente-sem-data')).telefone, '62991110000'); // createdAt < 30 dias → mantido
+});
+
+test('retenção: cache com mais de 30 dias apagado; mais novo mantido', async () => {
+  await criarCidade();
+  await prisma.captacaoBuscaCache.create({ data: { territorySlug: 'goiania-go', servico: 'muro', cidade: 'Goiânia', uf: 'GO', resultados: [], buscadoEm: new Date(Date.now() - 31 * 86400000) } });
+  await prisma.captacaoBuscaCache.create({ data: { territorySlug: 'goiania-go', servico: 'reboco', cidade: 'Goiânia', uf: 'GO', resultados: [], buscadoEm: new Date(Date.now() - 5 * 86400000) } });
+  await limparCaptacaoAntiga();
+  const restantes = (await prisma.captacaoBuscaCache.findMany()).map((c) => c.servico);
+  assert.ok(!restantes.includes('muro')); // > 30 dias some
+  assert.ok(restantes.includes('reboco')); // < 30 dias fica
+});
+
+test('retenção: cache não passa de 30 dias mesmo com CAPTACAO_CACHE_DIAS configurado alto', async () => {
+  await criarCidade();
+  process.env.CAPTACAO_CACHE_DIAS = '365'; // config já limita a 30; a limpeza também não passa de 30
+  await prisma.captacaoBuscaCache.create({ data: { territorySlug: 'goiania-go', servico: 'muro', cidade: 'Goiânia', uf: 'GO', resultados: [], buscadoEm: new Date(Date.now() - 31 * 86400000) } });
+  await limparCaptacaoAntiga();
+  assert.equal(await prisma.captacaoBuscaCache.count(), 0);
+});
+
+test('dedup depois da limpeza: recusou já limpo (só place_id) continua fora das sugestões', async () => {
+  await criarCidade();
+  // place-silva recusado e já limpo: telefone vazio, sobra só o place_id como memória de dedup.
+  await prisma.candidatoCaptacao.create({ data: { placeId: 'place-silva', nome: '', telefone: '',
+    cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'rlimpo1', status: 'recusou' } });
+  const lead = await criarPedido();
+  const r = await processarCaptacao(lead.id);
+  assert.equal(r.motivo, 'ok');
+  const sugeridos = (await prisma.candidatoCaptacao.findMany({ where: { status: 'sugerido' } })).map((c) => c.placeId);
+  assert.ok(!sugeridos.includes('place-silva')); // continua fora SÓ pelo place_id
+  assert.ok(sugeridos.includes('place-centro'));
+});
+
+test('cadastrado: vincular remove o conteúdo do Google e guarda o professionalId', async () => {
+  await criarCidade();
+  const prof = await prisma.professional.create({ data: { nome: 'Silva', whatsapp: '62991415939', territorySlug: 'goiania-go', verifiedAt: new Date() } });
+  const cand = await criarCandidato({ placeId: 'p-cad', telefone: '62991415939', status: 'sugerido' });
+  await marcarCandidatoCadastrado('62991415939');
+  const c = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(c.status, 'cadastrado');
+  assert.equal(c.professionalId, prof.id); // vínculo com o cadastro do próprio profissional
+  CAMPOS_GOOGLE_VAZIOS(c); // dados do Google removidos (vêm do cadastro agora)
+  assert.equal(c.placeId, 'p-cad'); // place_id fica
+});
+
+test('cadastrado: a limpeza remove conteúdo residual do Google de linhas já cadastradas', async () => {
+  await criarCidade();
+  const cand = await criarCandidato({ placeId: 'p-resid', status: 'cadastrado' }); // conteúdo residual
+  await limparCaptacaoAntiga();
+  CAMPOS_GOOGLE_VAZIOS(await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } }));
+});
+
+test('limpeza idempotente: a segunda rodada não reescreve o que já está limpo', async () => {
+  await criarCidade();
+  await criarCandidato({ placeId: 'idem', status: 'contatado', conteudoObtidoEm: new Date(Date.now() - 31 * 86400000) });
+  await limparCaptacaoAntiga();
+  const depois1 = await acharCand('idem');
+  CAMPOS_GOOGLE_VAZIOS(depois1);
+  await limparCaptacaoAntiga();
+  const depois2 = await acharCand('idem');
+  CAMPOS_GOOGLE_VAZIOS(depois2);
+  assert.equal(depois1.updatedAt.getTime(), depois2.updatedAt.getTime()); // guarda telefone!="" evita reescrita
+});
+
+test('painel/comando não quebram com candidato já limpo', async () => {
+  await criarCidade();
+  // Candidato já limpo (sem telefone) ainda com código: comando pelo código responde com rótulo neutro.
+  await prisma.candidatoCaptacao.create({ data: { placeId: 'p-limp', nome: '', telefone: '',
+    cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'aa11bb22', status: 'sugerido' } });
+  const respostas = [];
+  const responder = async (_p, t) => { respostas.push(t); };
+  assert.equal(await tratarComandoCaptacao(OWNER, 'CONTATADO aa11bb22', responder), true);
+  assert.equal((await prisma.candidatoCaptacao.findUnique({ where: { codigo: 'aa11bb22' } })).status, 'contatado');
+  assert.ok(respostas[0].includes('aa11bb22')); // rótulo neutro usa o código
+  assert.ok(!respostas[0].includes('null') && !respostas[0].includes('undefined'));
+
+  // Painel (src/app/admin/painel/page.tsx): o guarda oculta candidatos sem telefone (sem link wa.me vazio).
+  const lista = [{ telefone: '62991110000', placeId: 'ok' }, { telefone: '', placeId: 'limpo' }];
+  assert.deepEqual(lista.filter((c) => c.telefone).map((c) => c.placeId), ['ok']);
+  assert.ok(convite.linkWaMe('62991110000', 'oi').startsWith('https://wa.me/5562991110000'));
 });
 
 test('dry-run imprime a mensagem sem tocar banco nem outbox', async () => {

@@ -32,7 +32,8 @@ simplesmente não acontece — o pedido e o aviso não são afetados.
 - Contato próprio (`/ir`): nem gera aviso ao operador, então nunca capta.
 - Pedido expirado/revogado/anonimizado/duplicado, ou que **já teve entrega/oferta** a um profissional.
 - Telefones de **profissionais já cadastrados** (comparando normalizado) e candidatos já marcados
-  **recusou** (por `place_id` ou telefone). Negócios fechados, sem telefone ou telefone inválido também.
+  **recusou** (por `place_id` ou telefone enquanto houver telefone; **só por `place_id` depois da limpeza
+  de 30 dias** — ver "Termos do Google e retenção"). Negócios fechados, sem telefone ou telefone inválido também.
 
 ### O convite ao candidato
 
@@ -113,22 +114,42 @@ npm run captacao:dry-run -- --cidade "Goiânia" --uf GO --servico "construção 
 
 `--faixa` é em reais (`min-max`). Partes ausentes (`--tamanho`/`--faixa`) são omitidas no convite.
 
-## Termos do Google e retenção
+## Termos do Google e retenção (fase 16)
 
-Os Termos de Serviço da Google Maps Platform permitem **guardar o `place_id` indefinidamente** e
-**cachear temporariamente conteúdo do Places** (limite usual de 30 dias para conteúdo armazenado). O
-`CAPTACAO_CACHE_DIAS` (≤ 30) governa o cache da busca; passado o prazo, o registro não é lido e é
-removido pela limpeza do worker. **Antes de ativar em produção, confirme a licença aplicável do Places
-para o uso pretendido** (ex.: persistir nome/telefone/avaliações/endereço do negócio).
+Os Termos de Serviço da Google Maps Platform permitem **guardar o `place_id` indefinidamente**, mas
+**limitam o cache de conteúdo do Places** (nome, telefone, nota, avaliações, endereço, `mapsUri`). A
+política de retenção abaixo mantém o conteúdo do Google **no máximo 30 dias**.
 
-Retenção das tabelas (limpeza diária no worker, `limparCaptacaoAntiga`):
-- `CaptacaoBuscaCache`: apagado quando passa de `CAPTACAO_CACHE_DIAS`.
-- `CandidatoCaptacao` com status `sugerido` nunca tocado: apagado após 90 dias.
-- `contatado`, `cadastrado` e `recusou` são preservados — são decisões do operador e a memória de
-  deduplicação (um `recusou` não volta a ser sugerido). O `place_id` pode ficar indefinidamente.
+**Política (limpeza diária do worker, `limparCaptacaoAntiga`, idempotente e best-effort):**
+
+1. **Candidatos que NÃO viraram cadastro** (`sugerido`, `contatado`, `recusou`): **todo** o conteúdo
+   derivado do Google (nome, telefone, nota, avaliações, endereço, `mapsUri`) é **apagado em até 30 dias**
+   a partir de quando foi obtido do Places (`CandidatoCaptacao.conteudoObtidoEm`). Se a mesma linha for
+   reatualizada por uma busca nova, a janela reinicia a partir dessa obtenção; **dado reaproveitado do
+   cache mantém a data da busca original do cache**. Linhas anteriores à fase 16 (sem `conteudoObtidoEm`)
+   são tratadas de forma conservadora pela `createdAt`. Depois da limpeza fica **só** `place_id`, `status`,
+   as datas e as chaves do **pedido** (`territorySlug`, `servico`, `cidade`/`uf`) — **nada de nome nem
+   telefone**. Campo apagado = string vazia (nome/telefone), `null` (nota/endereço/`mapsUri`) ou `0`
+   (avaliações).
+2. **Cache** (`CaptacaoBuscaCache`): entradas com mais de **30 dias** são apagadas. `CAPTACAO_CACHE_DIAS`
+   tem teto de 30; valor maior é tratado como 30.
+3. **Candidatos `cadastrado`**: a linha guarda **só o vínculo** com o cadastro do próprio profissional
+   (`professionalId`). Os dados do profissional vêm do cadastro dele, **não do Google**. O conteúdo do
+   Google é removido **assim que o candidato é vinculado** (em `marcarCandidatoCadastrado`, best-effort) e
+   a limpeza também remove o que sobrar — **independentemente dos 30 dias**.
+
+**Deduplicação depois da limpeza:** um `recusou` não volta a ser sugerido — a exclusão por `place_id`
+continua funcionando mesmo com o telefone já apagado. Antes da fase 16 a dedup do candidato recusou usava
+`place_id` **ou** telefone; **depois da limpeza ela é só por `place_id`** (o telefone já não existe na
+linha). A exclusão de telefones de **profissionais já cadastrados** segue por comparação com a tabela
+`Professional` (dado do próprio cadastro, não do Google) e não é afetada pela limpeza.
 
 O cache guarda só os resultados normalizados e quando a busca rodou; as exclusões (profissional
 cadastrado, candidato recusou, telefone do próprio cliente) e o ranking são sempre recalculados na leitura.
+
+**Painel e comandos do operador:** um candidato já limpo não quebra o painel nem gera link `wa.me` vazio —
+a linha some do painel (fica só no banco como `place_id`/status/datas) e os comandos `CONTATADO`/`RECUSOU`
+pelo código respondem com um rótulo neutro quando o nome já foi removido.
 
 ## Testes
 

@@ -63,6 +63,9 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
     !!l && !!l.verifiedAt && !!l.consentAt && !["REVOKED", "EXPIRED", "DELIVERED", "REVIEW", "DUPLICATE"].includes(l.deliveryState);
   const gruposCaptacao = new Map<string, { dados: DadosConvite; convite: string; itens: CandidatoItem[] }>();
   for (const c of candidatos) {
+    // Fase 16: candidato já limpo (conteúdo do Google removido após 30 dias) não tem telefone — não gera
+    // link wa.me vazio nem aparece no painel. Fica só no banco como place_id/status/datas (dedup/memória).
+    if (!c.telefone) continue;
     const chave = `${c.territorySlug}:${c.servico}`;
     if (!gruposCaptacao.has(chave)) {
       const doLead = leadElegivel(c.lead) ? dadosConviteDoLead(c.lead!) : null;

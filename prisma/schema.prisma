@@ -268,6 +268,9 @@ model Professional {
   fotos                       ProfilePhoto[]
   entregas                    LeadDelivery[]
   creditoMovimentos           CreditoMovimento[]
+  // Captação sob demanda (fase 16): candidatos locais que viraram este cadastro (vínculo explícito; o
+  // conteúdo do Google da linha do candidato é removido ao vincular — os dados passam a vir daqui).
+  candidatosCaptacao          CandidatoCaptacao[]
 }
 
 /// Foto de obra do portfólio do perfil (fase 2). Bytes JÁ PROCESSADOS (WebP, sem EXIF/GPS).
@@ -552,11 +555,18 @@ model CelulaEvento {
 /// automática: o operador decide chamar pelo link wa.me. Sem dado pessoal do CLIENTE — só o profissional
 /// potencial (nome comercial, telefone público do negócio, nota/avaliações). `telefone` é a forma canônica
 /// nacional (DDD + número, com 9 dos celulares), a mesma de Professional.whatsapp, para deduplicar/cruzar.
+///
+/// RETENÇÃO (fase 16): o conteúdo derivado do Google (nome, telefone, nota, avaliacoes, endereco, mapsUri)
+/// é efêmero. A limpeza do worker (`limparCaptacaoAntiga`) o REMOVE em até 30 dias a partir de
+/// `conteudoObtidoEm` (ou de `createdAt` nas linhas antigas sem essa data), deixando só place_id, status,
+/// datas e as chaves do PEDIDO (territorySlug/servico/cidade/uf). Campo removido = string vazia (nome/
+/// telefone), null (nota/endereco/mapsUri) ou 0 (avaliacoes). Depois da limpeza a dedup do recusou é só por
+/// place_id. Candidato `cadastrado` perde o conteúdo do Google ao ser vinculado e guarda só o `professionalId`.
 model CandidatoCaptacao {
   id            String   @id @default(cuid())
   placeId       String   // id estável do Google Places (pode ser guardado indefinidamente pelos termos)
-  nome          String
-  telefone      String   // normalizado (DDD + número); wa.me usa 55 + telefone
+  nome          String   // conteúdo do Google; "" depois da limpeza (fase 16)
+  telefone      String   // normalizado (DDD + número); wa.me usa 55 + telefone; "" depois da limpeza
   nota          Float?
   avaliacoes    Int      @default(0)
   endereco      String?
@@ -570,6 +580,14 @@ model CandidatoCaptacao {
   status        String   @default("sugerido") // sugerido | contatado | cadastrado | recusou
   leadId        String?
   lead          Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
+  // Fase 16: instante em que o conteúdo do Google desta linha foi obtido do Places (busca fresca = agora;
+  // dado reaproveitado do cache = a data da busca original do cache). Base da janela de 30 dias da limpeza.
+  // Nulo nas linhas anteriores à fase 16 → a limpeza as trata de forma conservadora por `createdAt`.
+  conteudoObtidoEm DateTime?
+  // Fase 16: vínculo explícito com o cadastro quando o candidato vira profissional (status `cadastrado`).
+  // A partir daí os dados vêm do cadastro (Professional), não do Google; o conteúdo do Google é removido.
+  professionalId String?
+  professional   Professional? @relation(fields: [professionalId], references: [id], onDelete: SetNull)
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
@@ -577,6 +595,7 @@ model CandidatoCaptacao {
   @@index([territorySlug, servico, status])
   @@index([leadId, createdAt])
   @@index([telefone])
+  @@index([status, conteudoObtidoEm])
 }
 
 /// Cache da busca do Places por (cidade/UF, serviço). Os termos do Google permitem cachear o conteúdo do

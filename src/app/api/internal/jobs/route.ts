@@ -60,8 +60,9 @@ export async function POST(req: NextRequest) {
     // Captação sob demanda (fase 15): drena os jobs CAPTACAO (busca no Places, até 8 s cada) SÓ aqui, no
     // worker — nunca no webhook. A mensagem companheira enfileirada sai no próximo passo do outbox.
     await processarCaptacoesPendentes();
-    // Retenção da captação: cache expirado e candidatos só-sugeridos antigos saem (sem reter conteúdo do
-    // Places além do necessário). Preserva contatado/cadastrado/recusou.
+    // Retenção da captação (fase 16): cache > 30 dias apagado; conteúdo do Google de candidatos não
+    // cadastrados removido 30 dias após obtido (fica só place_id/status/datas/chaves do pedido); candidatos
+    // já cadastrados ficam só com o vínculo ao cadastro. Idempotente, best-effort, nunca quebra o worker.
     await limparCaptacaoAntiga();
     await prisma.requestLimit.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     await prisma.verificationRequest.deleteMany({ where: { expiresAt: { lt: new Date(Date.now() - 86400000) } } });
