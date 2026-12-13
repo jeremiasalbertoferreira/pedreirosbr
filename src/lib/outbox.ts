@@ -14,7 +14,7 @@ import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
 import { detalhesEscopoParaProfissional, enfileirarFotosParaProfissional, escopoInterrompido } from "./escopo";
-import { enfileirarCaptacao, captacaoAtiva, captacaoAindaValida } from "./captacao";
+import { enfileirarCaptacao, captacaoAtiva, captacaoAindaValida, CAPTACAO_RETENCAO_DIAS } from "./captacao";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -103,7 +103,10 @@ export async function processarOutbox() {
     // atendido/cancelado entre a busca e o envio). Se não, descarta o job — nunca sugere pedido já resolvido.
     if (job.kind === "TEXT" && job.key.startsWith("captacao-msg:")) {
       const leadIdCap = job.key.split(":")[2];
-      if (leadIdCap && !(await captacaoAindaValida(leadIdCap))) {
+      // Fase 16: a companheira carrega nomes/telefones do Places. `createdAt` = data de obtenção do conteúdo;
+      // se já passou de 30 dias, o conteúdo está vencido pela retenção — descarta sem enviar.
+      const vencida = Date.now() - job.createdAt.getTime() > CAPTACAO_RETENCAO_DIAS * 86400000;
+      if (vencida || (leadIdCap && !(await captacaoAindaValida(leadIdCap)))) {
         await prisma.outboundMessage.delete({ where: { key: job.key } });
         continue;
       }

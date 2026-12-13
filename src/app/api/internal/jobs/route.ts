@@ -32,6 +32,12 @@ export async function POST(req: NextRequest) {
     // Qualidade do WhatsApp (fase 7): recarrega o estado de suspensão de mensagens não transacionais
     // (RED/flag) antes de qualquer envio iniciado pela empresa (D+14, convites) nesta execução.
     await carregarQualidadeWhatsapp(prisma);
+    // Retenção da captação (fase 16): roda CEDO, antes das etapas que podem abortar a execução (distribuição,
+    // outbox, Places) — assim a remoção do conteúdo do Google não fica refém de uma falha anterior. Apaga
+    // cache > 30 dias, o conteúdo do Google de candidatos não cadastrados 30 dias após obtido (fica só
+    // place_id/status/datas/chaves do pedido), deixa os cadastrados só com o vínculo ao cadastro e remove as
+    // mensagens companheiras vencidas. Idempotente, em lotes, cada etapa isolada; nunca quebra o worker.
+    await limparCaptacaoAntiga();
     await processarInadimplencia();
     // Modelo novo: libera ofertas paradas (24 h) e cancela ofertas de pedidos já vencidos (7 dias).
     await expirarOfertasPagas();
@@ -60,10 +66,6 @@ export async function POST(req: NextRequest) {
     // Captação sob demanda (fase 15): drena os jobs CAPTACAO (busca no Places, até 8 s cada) SÓ aqui, no
     // worker — nunca no webhook. A mensagem companheira enfileirada sai no próximo passo do outbox.
     await processarCaptacoesPendentes();
-    // Retenção da captação (fase 16): cache > 30 dias apagado; conteúdo do Google de candidatos não
-    // cadastrados removido 30 dias após obtido (fica só place_id/status/datas/chaves do pedido); candidatos
-    // já cadastrados ficam só com o vínculo ao cadastro. Idempotente, best-effort, nunca quebra o worker.
-    await limparCaptacaoAntiga();
     await prisma.requestLimit.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     await prisma.verificationRequest.deleteMany({ where: { expiresAt: { lt: new Date(Date.now() - 86400000) } } });
     // Sessões do painel do operador (fase 7) expiradas: sem utilidade, apaga.

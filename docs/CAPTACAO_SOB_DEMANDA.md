@@ -24,8 +24,10 @@ simplesmente não acontece — o pedido e o aviso não são afetados.
    enfileirada (texto livre), com os links `wa.me`. No envio, a companheira é **revalidada**: se o pedido
    já foi atendido/cancelado nesse meio-tempo, ela é descartada (não sugere pedido resolvido).
 4. Fora da janela de 24 h a Meta pode recusar texto livre: a mensagem vai para `REVIEW` (sem
-   retentativa infinita), mas os candidatos ficam **sempre visíveis no painel do operador**
-   (`/admin/painel`), agrupados por cidade × serviço, com os mesmos links `wa.me`.
+   retentativa infinita), mas os candidatos **em aberto com contato ainda disponível** ficam visíveis no
+   painel do operador (`/admin/painel`), agrupados por cidade × serviço, com os mesmos links `wa.me`.
+   Candidatos já limpos pela retenção (conteúdo do Google removido após 30 dias) são ocultados — ver
+   "Termos do Google e retenção".
 
 ### Quem fica de fora da busca
 
@@ -130,13 +132,23 @@ política de retenção abaixo mantém o conteúdo do Google **no máximo 30 dia
    são tratadas de forma conservadora pela `createdAt`. Depois da limpeza fica **só** `place_id`, `status`,
    as datas e as chaves do **pedido** (`territorySlug`, `servico`, `cidade`/`uf`) — **nada de nome nem
    telefone**. Campo apagado = string vazia (nome/telefone), `null` (nota/endereço/`mapsUri`) ou `0`
-   (avaliações).
+   (avaliações). O `leadId` (ponteiro para o pedido do cliente) também é **desvinculado** na limpeza.
 2. **Cache** (`CaptacaoBuscaCache`): entradas com mais de **30 dias** são apagadas. `CAPTACAO_CACHE_DIAS`
    tem teto de 30; valor maior é tratado como 30.
 3. **Candidatos `cadastrado`**: a linha guarda **só o vínculo** com o cadastro do próprio profissional
    (`professionalId`). Os dados do profissional vêm do cadastro dele, **não do Google**. O conteúdo do
    Google é removido **assim que o candidato é vinculado** (em `marcarCandidatoCadastrado`, best-effort) e
-   a limpeza também remove o que sobrar — **independentemente dos 30 dias**.
+   a limpeza também remove o que sobrar — **independentemente dos 30 dias**. Linhas `cadastrado` legadas
+   (fase 15, sem `professionalId`) têm o vínculo resolvido pelo telefone **antes** de o telefone ser apagado.
+4. **Mensagem companheira ao operador** (`OutboundMessage` `captacao-msg:…`): carrega nomes/telefones do
+   Places. É apagada **em qualquer estado** 30 dias após a **obtenção** do conteúdo — seu `createdAt` é
+   gravado como `conteudoObtidoEm`, então a retenção conta pela obtenção, não pelo envio. Além disso, o
+   envio de uma companheira já vencida é **descartado** no outbox (nunca enviado).
+
+A limpeza roda **cedo no worker** (antes da distribuição, do outbox e das buscas no Places), em **lotes
+limitados**, com **cada etapa isolada** (uma falha numa etapa não impede as outras) e **nunca lança**. O
+prazo é "em até 30 dias": como o worker roda periodicamente, o conteúdo é removido no primeiro ciclo a
+partir dos 30 dias.
 
 **Deduplicação depois da limpeza:** um `recusou` não volta a ser sugerido — a exclusão por `place_id`
 continua funcionando mesmo com o telefone já apagado. Antes da fase 16 a dedup do candidato recusou usava

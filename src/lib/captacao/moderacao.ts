@@ -3,8 +3,9 @@
  * SÓ do número OWNER_ALERT_WHATSAPP. Sem rotas públicas novas.
  *
  * Comandos: CONTATADO <código> (operador já falou com o candidato) e RECUSOU <código> (o candidato não
- * quer / não serve — fica de fora das próximas sugestões, por place_id e telefone). O código é o curto,
- * aleatório, que vai na mensagem companheira (nunca o id interno).
+ * quer / não serve — fica de fora das próximas sugestões, por place_id e telefone enquanto houver telefone;
+ * SÓ por place_id depois da limpeza de 30 dias, fase 16). O código é o curto, aleatório, que vai na mensagem
+ * companheira (nunca o id interno). CONTATADO nunca desfaz uma recusa: a recusa é memória de deduplicação.
  */
 import { prisma } from "../db";
 import { normalizarWhatsApp } from "../public-request";
@@ -45,9 +46,18 @@ export async function tratarComandoCaptacao(
     // Fase 16: o nome do Google já pode ter sido removido (cadastrado só guarda o vínculo ao cadastro).
     const rotulo = alvo.nome || `O candidato ${comando.codigo}`;
     resposta = `${rotulo} já se cadastrou no PedreirosBR; nada a marcar.`;
+  } else if (comando.acao === "contatado" && alvo.status === "recusou") {
+    // CONTATADO NÃO desfaz uma recusa: ela é a memória de deduplicação (por place_id, mesmo após a limpeza).
+    // Sem isso, trocar recusou→contatado faria o place_id voltar a ser sugerido, contrariando o próprio operador.
+    const rotulo = alvo.nome || `O candidato ${comando.codigo}`;
+    resposta = `${rotulo} está marcado como recusou — mantive a recusa (não vou sugerir de novo).`;
   } else {
     const novoStatus = comando.acao === "contatado" ? "contatado" : "recusou";
-    await prisma.candidatoCaptacao.update({ where: { codigo: comando.codigo }, data: { status: novoStatus } });
+    // Escrita condicionada ao status atual (defesa contra corrida): CONTATADO só promove linha em aberto.
+    await prisma.candidatoCaptacao.updateMany({
+      where: { codigo: comando.codigo, ...(novoStatus === "contatado" ? { status: { in: ["sugerido", "contatado"] } } : {}) },
+      data: { status: novoStatus },
+    });
     // Fase 16: candidato já limpo (conteúdo do Google removido após 30 dias) mostra rótulo neutro, sem quebrar.
     const rotulo = alvo.nome || `candidato ${comando.codigo}`;
     resposta = novoStatus === "contatado"

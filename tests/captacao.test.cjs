@@ -643,11 +643,108 @@ test('painel/comando não quebram com candidato já limpo', async () => {
   assert.equal((await prisma.candidatoCaptacao.findUnique({ where: { codigo: 'aa11bb22' } })).status, 'contatado');
   assert.ok(respostas[0].includes('aa11bb22')); // rótulo neutro usa o código
   assert.ok(!respostas[0].includes('null') && !respostas[0].includes('undefined'));
+});
 
-  // Painel (src/app/admin/painel/page.tsx): o guarda oculta candidatos sem telefone (sem link wa.me vazio).
-  const lista = [{ telefone: '62991110000', placeId: 'ok' }, { telefone: '', placeId: 'limpo' }];
-  assert.deepEqual(lista.filter((c) => c.telefone).map((c) => c.placeId), ['ok']);
+test('painel: a MESMA consulta do painel exclui candidatos limpos (telefone vazio) antes do limite', async () => {
+  await criarCidade();
+  await criarCandidato({ placeId: 'ativo', status: 'sugerido', telefone: '62991110000' });
+  await prisma.candidatoCaptacao.create({ data: { placeId: 'limpo', nome: '', telefone: '',
+    cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'limpo999', status: 'sugerido' } });
+  // Consulta idêntica à de src/app/admin/painel/page.tsx (filtro no banco, antes do take).
+  const vis = (await prisma.candidatoCaptacao.findMany({
+    where: { status: { in: ['sugerido', 'contatado'] }, telefone: { not: '' } }, select: { placeId: true },
+  })).map((c) => c.placeId);
+  assert.ok(vis.includes('ativo'));
+  assert.ok(!vis.includes('limpo')); // linha limpa não ocupa vaga do painel
   assert.ok(convite.linkWaMe('62991110000', 'oi').startsWith('https://wa.me/5562991110000'));
+});
+
+test('CONTATADO não reabre uma recusa (nem após a limpeza); o place_id segue fora das sugestões', async () => {
+  await criarCidade();
+  // place-silva recusado e já limpo (só place_id resta).
+  await prisma.candidatoCaptacao.create({ data: { placeId: 'place-silva', nome: '', telefone: '',
+    cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'aa11bb33', status: 'recusou' } });
+  const respostas = [];
+  const responder = async (_p, t) => { respostas.push(t); };
+  assert.equal(await tratarComandoCaptacao(OWNER, 'CONTATADO aa11bb33', responder), true);
+  assert.equal((await prisma.candidatoCaptacao.findUnique({ where: { codigo: 'aa11bb33' } })).status, 'recusou'); // manteve recusou
+  assert.ok(/recus/i.test(respostas[0]));
+  // Nova captação: place-silva continua fora pelo place_id.
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id);
+  const sugeridos = (await prisma.candidatoCaptacao.findMany({ where: { status: 'sugerido' } })).map((c) => c.placeId);
+  assert.ok(!sugeridos.includes('place-silva'));
+});
+
+test('busca NÃO repovoa candidato já cadastrado quando o Places devolve o mesmo place_id com telefone diferente', async () => {
+  await criarCidade();
+  // place-silva já cadastrado, com telefone diferente do que o FIXTURE devolve (62991415939).
+  const cand = await prisma.candidatoCaptacao.create({ data: { placeId: 'place-silva', nome: '', telefone: '62900000000',
+    cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'cadsilva1', status: 'cadastrado' } });
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id);
+  const row = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(row.status, 'cadastrado'); // status preservado
+  assert.equal(row.telefone, '62900000000'); // NÃO repovoado com o telefone do Places
+  const sugeridos = (await prisma.candidatoCaptacao.findMany({ where: { status: 'sugerido' } })).map((c) => c.placeId);
+  assert.ok(!sugeridos.includes('place-silva')); // nem re-sugerido
+});
+
+test('cadastrado legado (sem professionalId) é vinculado pelo telefone ANTES de a limpeza apagá-lo', async () => {
+  await criarCidade();
+  const prof = await prisma.professional.create({ data: { nome: 'Silva', whatsapp: '62991415939', territorySlug: 'goiania-go', verifiedAt: new Date() } });
+  const cand = await criarCandidato({ placeId: 'p-legado', status: 'cadastrado', telefone: '62991415939', professionalId: null });
+  await limparCaptacaoAntiga();
+  const row = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(row.professionalId, prof.id); // vínculo resolvido pelo telefone
+  CAMPOS_GOOGLE_VAZIOS(row); // e só então o conteúdo do Google foi removido
+});
+
+test('retenção: leadId é desvinculado ao limpar o candidato (não é chave de retenção)', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  const cand = await criarCandidato({ placeId: 'p-lead', status: 'sugerido', leadId: lead.id, conteudoObtidoEm: new Date(Date.now() - 31 * 86400000) });
+  await limparCaptacaoAntiga();
+  const row = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(row.leadId, null);
+  CAMPOS_GOOGLE_VAZIOS(row);
+});
+
+test('retenção: mensagem companheira vencida (30 dias desde a obtenção) é apagada em QUALQUER estado', async () => {
+  await criarCidade();
+  const velha = new Date(Date.now() - 31 * 86400000);
+  await prisma.outboundMessage.create({ data: { key: 'captacao-msg:lead:vencida', recipient: OWNER_NAC, kind: 'TEXT', payload: { text: 'Construções Silva 62991415939' }, state: 'REVIEW', createdAt: velha } });
+  await prisma.outboundMessage.create({ data: { key: 'captacao-msg:lead:recente', recipient: OWNER_NAC, kind: 'TEXT', payload: { text: 'recente' }, state: 'SENT', createdAt: new Date(Date.now() - 5 * 86400000) } });
+  await limparCaptacaoAntiga();
+  assert.equal(await prisma.outboundMessage.findUnique({ where: { key: 'captacao-msg:lead:vencida' } }), null); // REVIEW vencida some
+  assert.ok(await prisma.outboundMessage.findUnique({ where: { key: 'captacao-msg:lead:recente' } })); // recente fica
+});
+
+test('outbox descarta a companheira vencida SEM enviar', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await prisma.outboundMessage.create({ data: { key: `captacao-msg:lead:${lead.id}`, recipient: OWNER_NAC, kind: 'TEXT',
+    payload: { text: 'Construções Silva 62991415939' }, state: 'PENDING', createdAt: new Date(Date.now() - 31 * 86400000) } });
+  await processarOutbox();
+  assert.equal(await prisma.outboundMessage.findUnique({ where: { key: `captacao-msg:lead:${lead.id}` } }), null); // descartada
+  assert.equal(calls.filter((c) => c.host === 'graph.facebook.com').length, 0); // nada enviado
+});
+
+test('companheira: createdAt = data de obtenção do conteúdo (expira pela obtenção, não pelo envio)', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id); // busca fresca: createdAt ~ agora
+  const fresca = await prisma.outboundMessage.findUnique({ where: { key: `captacao-msg:lead:${lead.id}` } });
+  assert.ok(Date.now() - fresca.createdAt.getTime() < 5000);
+  // Reaproveitando o cache recuado 29 dias, a companheira nasce com createdAt de 29 dias atrás.
+  const dataCache = new Date(Date.now() - 29 * 86400000);
+  await prisma.captacaoBuscaCache.updateMany({ data: { buscadoEm: dataCache } });
+  await prisma.candidatoCaptacao.deleteMany();
+  await prisma.outboundMessage.deleteMany();
+  const lead2 = await criarPedido({ whatsapp: '11955558888' });
+  await processarCaptacao(lead2.id);
+  const doCache = await prisma.outboundMessage.findUnique({ where: { key: `captacao-msg:lead:${lead2.id}` } });
+  assert.equal(doCache.createdAt.getTime(), dataCache.getTime()); // obtenção original
 });
 
 test('dry-run imprime a mensagem sem tocar banco nem outbox', async () => {
