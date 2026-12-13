@@ -14,7 +14,7 @@ import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
 import { detalhesEscopoParaProfissional, enfileirarFotosParaProfissional, escopoInterrompido } from "./escopo";
-import { enfileirarCaptacao, processarCaptacao } from "./captacao";
+import { enfileirarCaptacao, captacaoAtiva, captacaoAindaValida } from "./captacao";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -62,6 +62,7 @@ export async function processarOutbox() {
     SELECT * FROM "OutboundMessage"
     WHERE state = 'PENDING' AND "nextAttemptAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::timestamp(3)
       AND (kind <> 'BILLING' OR ${avisosFinanceirosHabilitados()})
+      AND kind <> 'CAPTACAO'
     ORDER BY CASE WHEN kind IN ('OFERTA', 'LEAD') THEN 0 ELSE 1 END, "createdAt" ASC LIMIT 10
   `;
   let processed = 0;
@@ -98,14 +99,14 @@ export async function processarOutbox() {
       await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
       continue;
     }
-    // Captação sob demanda (fase 15): job assíncrono fora do caminho do pedido. Busca candidatos locais no
-    // Google Places e, se houver, enfileira uma mensagem companheira ao operador. FAIL-SAFE: processarCaptacao
-    // nunca lança. Mantemos o job (estado SENT) para a idempotência do enfileiramento (skipDuplicates).
-    if (job.kind === "CAPTACAO") {
-      await processarCaptacao(String(payload.leadId ?? ""));
-      await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "SENT" } });
-      processed++;
-      continue;
+    // Mensagem companheira da captação: revalida no envio que o pedido ainda está sem profissional (não foi
+    // atendido/cancelado entre a busca e o envio). Se não, descarta o job — nunca sugere pedido já resolvido.
+    if (job.kind === "TEXT" && job.key.startsWith("captacao-msg:")) {
+      const leadIdCap = job.key.split(":")[2];
+      if (leadIdCap && !(await captacaoAindaValida(leadIdCap))) {
+        await prisma.outboundMessage.delete({ where: { key: job.key } });
+        continue;
+      }
     }
     let billingCity = "";
     if (job.kind === "BILLING") {
@@ -328,9 +329,10 @@ export async function processarOutbox() {
         else linha = "Oferta paga a um profissional pendente de envio.";
         resumoOperador = `${payload.summary} — ${linha}`;
         // Captação sob demanda (fase 15): pedido autorizado SEM profissional apto (sem entrega/oferta a
-        // ninguém). Enfileira um job assíncrono (idempotente por leadId) para buscar candidatos locais e
-        // sugerir ao operador. NÃO espera nem afeta este aviso ao operador, que sai exatamente como hoje.
-        if (!entrega) await enfileirarCaptacao(lead.id, operador);
+        // ninguém). Só enfileira quando o recurso está ATIVO (flag + chave): sem a chave, nada acontece —
+        // nenhuma linha de outbox. O job é assíncrono (worker) e idempotente por leadId; NÃO espera nem
+        // afeta este aviso ao operador, que sai exatamente como hoje.
+        if (!entrega && captacaoAtiva()) await enfileirarCaptacao(lead.id, operador);
       }
     }
     const result = job.kind === "BILLING" ? await enviarAvisoFinanceiro(job.recipient, payload.action, billingCity)

@@ -22,7 +22,7 @@ require.extensions['.ts'] = (module, filename) => {
 const { prisma } = require('../src/lib/db.ts');
 const places = require('../src/lib/captacao/places.ts');
 const convite = require('../src/lib/captacao/convite.ts');
-const { processarCaptacao, dadosConviteDoLead, marcarCandidatoCadastrado } = require('../src/lib/captacao/index.ts');
+const { processarCaptacao, processarCaptacoesPendentes, captacaoAindaValida, dadosConviteDoLead, marcarCandidatoCadastrado, limparCaptacaoAntiga } = require('../src/lib/captacao/index.ts');
 const { lerComandoCaptacao, tratarComandoCaptacao } = require('../src/lib/captacao/moderacao.ts');
 const { processarOutbox } = require('../src/lib/outbox.ts');
 
@@ -144,13 +144,30 @@ test('ranking entrega no máximo 5', () => {
 // --------------------------------------------------------------------------
 // 2) Normalização de telefone e codificação do link wa.me
 // --------------------------------------------------------------------------
-test('normalização de telefone BR (celular, fixo, DDI, inválido)', () => {
+test('normalização de telefone BR (celular, fixo, DDI, inválido, DDD inexistente, celular sem 9)', () => {
   assert.deepEqual(places.normalizarTelefoneBR('(62) 99141-5939'), { telefone: '62991415939', celular: true });
   assert.deepEqual(places.normalizarTelefoneBR('+55 62 99141-5939'), { telefone: '62991415939', celular: true });
   assert.deepEqual(places.normalizarTelefoneBR('(62) 3250-1234'), { telefone: '6232501234', celular: false });
   assert.equal(places.normalizarTelefoneBR('123'), null);
   assert.equal(places.normalizarTelefoneBR(''), null);
   assert.equal(places.normalizarTelefoneBR(undefined), null);
+  assert.equal(places.normalizarTelefoneBR('(10) 99999-9999'), null); // DDD 10 não existe
+  assert.equal(places.normalizarTelefoneBR('(20) 3250-1234'), null); // DDD 20 não existe
+  assert.equal(places.normalizarTelefoneBR('62812345678'), null); // 11 dígitos mas assinante não começa em 9
+});
+
+test('filtrarPorLocalidade descarta negócio de outro município', () => {
+  const base = (over) => ({ placeId: over.placeId, nome: 'x', telefone: '62991415939', celular: true, nota: 4.5, avaliacoes: 5, endereco: over.endereco, mapsUri: null });
+  const lista = [
+    base({ placeId: 'go', endereco: 'Rua A, 1 - Setor Central, Goiânia - GO' }),
+    base({ placeId: 'sp', endereco: 'Av. Paulista, 1000 - São Paulo - SP' }),
+    base({ placeId: 'sem-end', endereco: null }), // sem endereço: mantém (operador decide)
+  ];
+  const r = places.filtrarPorLocalidade(lista, 'Goiânia', 'GO');
+  const ids = r.map((c) => c.placeId);
+  assert.ok(ids.includes('go'));
+  assert.ok(ids.includes('sem-end'));
+  assert.ok(!ids.includes('sp'));
 });
 
 test('link wa.me codifica acentos, R$, m² e parênteses', () => {
@@ -176,11 +193,20 @@ test('convite não promete exclusividade/quantidade e omite partes ausentes', ()
   assert.ok(semPorte.includes('pedreirosbr.com.br'));
 });
 
-test('texto da oferta muda conforme o modelo de cobrança (first_lead_free padrão)', () => {
-  assert.match(convite.ofertaConvite('first_lead_free'), /sem custo/);
-  assert.match(convite.ofertaConvite('per_lead'), /por contato/);
-  assert.match(convite.ofertaConvite('subscription'), /assinatura mensal/);
-  assert.match(convite.ofertaConvite('percentage'), /forma de pagamento/);
+test('oferta: sem cobrança ativa, o convite diz só o grátis (verdade atual)', () => {
+  const env = {}; // implantação: nada é cobrado
+  for (const m of ['first_lead_free', 'per_lead', 'subscription', 'percentage']) {
+    assert.match(convite.ofertaConvite(m, env), /sem custo/);
+  }
+});
+test('oferta: com cobrança ativa, o modelo escolhe a ênfase sem prometer o que não existe', () => {
+  const env = { ASAAS_BILLING_ENABLED: 'true', ASAAS_API_KEY: 'k', ASAAS_ENV: 'sandbox' };
+  assert.match(convite.ofertaConvite('per_lead', env), /a partir de .* por contato/); // porte pode subir o preço
+  assert.match(convite.ofertaConvite('subscription', env), /assinar por/);
+  assert.match(convite.ofertaConvite('subscription', env), /sem custo/); // continua honesto sobre os grátis
+  assert.match(convite.ofertaConvite('percentage', env), /sem custo/); // sem fluxo real → cai na verdade (grátis)
+  assert.match(convite.ofertaConvite('first_lead_free', env), /sem custo/);
+  assert.ok(!/exclusiv|vaga|garant/i.test(convite.ofertaConvite('subscription', env)));
 });
 
 // --------------------------------------------------------------------------
@@ -208,9 +234,18 @@ test('ponta a ponta Goiânia: candidatos gravados e mensagem companheira sem tel
   assert.ok(texto.includes('R$ 12.008'));
   // Nunca o telefone do cliente.
   assert.ok(!texto.includes('11987654321'));
-  // Até 5 links wa.me.
-  const links = texto.match(/https:\/\/wa\.me\//g) || [];
+  // Até 5 links wa.me — e cada convite, DECODIFICADO, tem os dados e NUNCA o telefone do cliente.
+  const links = [...texto.matchAll(/https:\/\/wa\.me\/55(\d+)\?text=([^\s]+)/g)];
   assert.ok(links.length >= 1 && links.length <= 5);
+  for (const [, numero, encoded] of links) {
+    const convidado = decodeURIComponent(encoded);
+    assert.ok(convidado.includes('Goiânia/GO'));
+    assert.ok(convidado.includes('84 m²'));
+    assert.ok(convidado.includes('R$ 9.398') && convidado.includes('R$ 12.008'));
+    assert.ok(!convidado.includes('11987654321')); // nunca o telefone do cliente
+    assert.ok(!/exclusiv|vaga/i.test(convidado));
+    assert.ok(cands.some((c) => c.telefone === numero)); // o número é de um candidato gravado
+  }
 
   // Nenhuma mensagem para candidato: nenhum destinatário é telefone de candidato.
   const todos = await prisma.outboundMessage.findMany();
@@ -279,6 +314,50 @@ test('cadastro de profissional marca candidato correspondente como cadastrado', 
   assert.equal((await prisma.candidatoCaptacao.findFirst()).status, 'cadastrado');
 });
 
+test('exclui o próprio telefone do cliente caso apareça nos resultados do Places', async () => {
+  await criarCidade();
+  const lead = await criarPedido({ whatsapp: '62991415939' }); // = telefone do place-silva
+  await processarCaptacao(lead.id);
+  const ids = (await prisma.candidatoCaptacao.findMany()).map((c) => c.placeId);
+  assert.ok(!ids.includes('place-silva'));
+});
+
+test('falha no Places não vira cache negativo: a próxima tentativa chama de novo', async () => {
+  await criarCidade();
+  placesMode = '500';
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id);
+  assert.equal(await prisma.captacaoBuscaCache.count(), 0); // falha não cacheia
+  placesMode = '';
+  const lead2 = await criarPedido({ whatsapp: '11955551111' });
+  assert.equal((await processarCaptacao(lead2.id)).motivo, 'ok');
+  assert.equal(await prisma.captacaoBuscaCache.count(), 1);
+});
+
+test('pedido nominal ainda restrito e contato próprio não geram captação', async () => {
+  await criarCidade();
+  const proprio = await criarPedido({ origem: 'link_pedreiro' });
+  assert.equal((await processarCaptacao(proprio.id)).motivo, 'pedido_nao_apto');
+  const nominal = await criarPedido({ whatsapp: '11955552222', preferredProfessionalId: 'algum-id', nominalFallback: null });
+  assert.equal((await processarCaptacao(nominal.id)).motivo, 'pedido_nao_apto');
+  assert.equal(calls.filter((c) => c.host === 'places.googleapis.com').length, 0); // nem buscou
+  const liberado = await criarPedido({ whatsapp: '11955553333', preferredProfessionalId: 'algum-id', nominalFallback: 'LIBERADO' });
+  assert.equal((await processarCaptacao(liberado.id)).motivo, 'ok'); // liberado volta a captar
+});
+
+test('companheira não é enviada se o pedido foi atendido entre a busca e o envio', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id);
+  const msgKey = `captacao-msg:lead:${lead.id}`;
+  assert.ok(await prisma.outboundMessage.findUnique({ where: { key: msgKey } }));
+  const pro = await prisma.professional.create({ data: { nome: 'Pro', whatsapp: '62999887766', territorySlug: 'goiania-go', verifiedAt: new Date() } });
+  await prisma.leadDelivery.create({ data: { leadId: lead.id, professionalId: pro.id, tipo: 'GRATIS', estado: 'ENTREGUE' } });
+  assert.equal(await captacaoAindaValida(lead.id), false);
+  await processarOutbox(); // descarta a companheira em vez de enviá-la
+  assert.equal(await prisma.outboundMessage.findUnique({ where: { key: msgKey } }), null);
+});
+
 // --------------------------------------------------------------------------
 // 6) Fail-safe: nada lança, nenhuma mensagem companheira é criada
 // --------------------------------------------------------------------------
@@ -317,27 +396,59 @@ test('pedido já atendido (com entrega) não gera captação', async () => {
 // --------------------------------------------------------------------------
 // 7) Aviso ao operador sai EXATAMENTE como hoje (via outbox), com captação falhando
 // --------------------------------------------------------------------------
-test('aviso ao operador (template aviso_operador, 4 parâmetros) inalterado com captação ativa e Places em falha', async () => {
+for (const modo of ['500', '429', 'timeout', 'empty']) {
+  test(`aviso ao operador (template aviso_operador, 4 parâmetros) inalterado com Places em ${modo}`, async () => {
+    await criarCidade();
+    const lead = await criarPedido();
+    placesMode = modo;
+    await prisma.outboundMessage.create({ data: { key: `alert:lead:${lead.id}`, recipient: OWNER, kind: 'ALERT',
+      payload: { leadId: lead.id, city: 'Goiânia/GO', summary: 'Construção de muro em Goiânia' } } });
+    await processarOutbox(); // envia o ALERT e enfileira o job CAPTACAO (NÃO processa o Places no webhook)
+    const envioAlerta = calls.find((c) => c.host === 'graph.facebook.com');
+    assert.ok(envioAlerta);
+    assert.equal(envioAlerta.body.type, 'template');
+    assert.equal(envioAlerta.body.template.name, 'aviso_operador');
+    // Os 4 parâmetros, inteiros: situação, resumo, telefone do cliente e ação.
+    const params = envioAlerta.body.template.components[0].parameters;
+    assert.equal(params.length, 4);
+    assert.ok(params.every((p) => p.type === 'text' && typeof p.text === 'string'));
+    assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `alert:lead:${lead.id}` } })).state, 'SENT');
+    // O webhook NÃO roda o Places: nenhuma chamada ao host do Places até aqui.
+    assert.equal(calls.filter((c) => c.host === 'places.googleapis.com').length, 0);
+    const jobCaptacao = await prisma.outboundMessage.findUnique({ where: { key: `captacao:lead:${lead.id}` } });
+    assert.ok(jobCaptacao && jobCaptacao.state === 'PENDING');
+
+    // Worker processa o job com Places em falha/vazio: não lança, sem mensagem companheira.
+    await processarCaptacoesPendentes();
+    assert.equal(await prisma.outboundMessage.count({ where: { key: `captacao-msg:lead:${lead.id}` } }), 0);
+    // O aviso ao operador continua único e enviado (não foi reenviado nem alterado).
+    assert.equal(calls.filter((c) => c.host === 'graph.facebook.com').length, 1);
+  });
+}
+
+test('webhook não dispara a busca do Places (sem atraso na resposta); worker drena o job', async () => {
   await criarCidade();
   const lead = await criarPedido();
-  placesMode = '500';
   await prisma.outboundMessage.create({ data: { key: `alert:lead:${lead.id}`, recipient: OWNER, kind: 'ALERT',
     payload: { leadId: lead.id, city: 'Goiânia/GO', summary: 'Construção de muro em Goiânia' } } });
-  await processarOutbox(); // envia o ALERT e enfileira o job CAPTACAO
-  const envioAlerta = calls.find((c) => c.host === 'graph.facebook.com');
-  assert.ok(envioAlerta);
-  assert.equal(envioAlerta.body.type, 'template');
-  assert.equal(envioAlerta.body.template.name, 'aviso_operador');
-  assert.equal(envioAlerta.body.template.components[0].parameters.length, 4);
-  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `alert:lead:${lead.id}` } })).state, 'SENT');
-  // O job de captação foi enfileirado.
-  assert.ok(await prisma.outboundMessage.findUnique({ where: { key: `captacao:lead:${lead.id}` } }));
-
-  // Processa o job de captação com Places em falha: não lança, sem mensagem companheira.
   await processarOutbox();
-  assert.equal(await prisma.outboundMessage.count({ where: { key: `captacao-msg:lead:${lead.id}` } }), 0);
-  // O aviso ao operador continua único e enviado (não foi reenviado nem alterado).
-  assert.equal(calls.filter((c) => c.host === 'graph.facebook.com').length, 1);
+  assert.equal(calls.filter((c) => c.host === 'places.googleapis.com').length, 0); // nada de Places no webhook
+  await processarCaptacoesPendentes(); // worker: aqui sim chama o Places e grava candidatos
+  assert.equal(calls.filter((c) => c.host === 'places.googleapis.com').length, 1);
+  assert.equal(await prisma.candidatoCaptacao.count(), 5);
+  // O job CAPTACAO foi concluído (SENT), não fica repetindo.
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `captacao:lead:${lead.id}` } })).state, 'SENT');
+});
+
+test('sem a chave, o aviso ao operador não enfileira job de captação algum', async () => {
+  await criarCidade();
+  delete process.env.GOOGLE_PLACES_API_KEY;
+  const lead = await criarPedido();
+  await prisma.outboundMessage.create({ data: { key: `alert:lead:${lead.id}`, recipient: OWNER, kind: 'ALERT',
+    payload: { leadId: lead.id, city: 'Goiânia/GO', summary: 'Construção de muro em Goiânia' } } });
+  await processarOutbox();
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'CAPTACAO' } }), 0);
+  assert.equal(calls.filter((c) => c.host === 'places.googleapis.com').length, 0);
 });
 
 // --------------------------------------------------------------------------
@@ -364,6 +475,18 @@ test('operador marca candidato RECUSOU; número estranho não altera nada', asyn
   assert.equal(await tratarComandoCaptacao(OWNER, 'RECUSOU abc12345', responder), true);
   assert.equal((await prisma.candidatoCaptacao.findFirst()).status, 'recusou');
   assert.ok(respostas[0].includes('recusou'));
+});
+
+test('limpeza remove cache expirado e candidatos só-sugeridos antigos, preservando os demais', async () => {
+  await criarCidade();
+  await prisma.captacaoBuscaCache.create({ data: { territorySlug: 'goiania-go', servico: 'muro', cidade: 'Goiânia', uf: 'GO', resultados: [], buscadoEm: new Date(Date.now() - 40 * 86400000) } });
+  await prisma.candidatoCaptacao.create({ data: { placeId: 'velho', nome: 'Velho', telefone: '62991110000', cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'velho1', status: 'sugerido', updatedAt: new Date(Date.now() - 100 * 86400000) } });
+  await prisma.candidatoCaptacao.create({ data: { placeId: 'recusou', nome: 'Recusou', telefone: '62991110001', cidade: 'Goiânia', uf: 'GO', territorySlug: 'goiania-go', servico: 'muro', codigo: 'recv1', status: 'recusou', updatedAt: new Date(Date.now() - 100 * 86400000) } });
+  await limparCaptacaoAntiga();
+  assert.equal(await prisma.captacaoBuscaCache.count(), 0); // cache expirado some
+  const restantes = (await prisma.candidatoCaptacao.findMany()).map((c) => c.placeId);
+  assert.ok(!restantes.includes('velho')); // sugerido antigo some
+  assert.ok(restantes.includes('recusou')); // decisão do operador fica (memória de dedup)
 });
 
 test('dry-run imprime a mensagem sem tocar banco nem outbox', async () => {

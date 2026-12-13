@@ -13,15 +13,19 @@ simplesmente não acontece — o pedido e o aviso não são afetados.
 ## Como funciona
 
 1. O aviso ao operador de um pedido **sem entrega/oferta a nenhum profissional** enfileira um job
-   `CAPTACAO` (idempotente por `leadId`). O aviso ao operador **não espera** por isso.
-2. O worker (`/api/internal/jobs` → `processarOutbox`) processa o job: revalida que o pedido segue
-   vivo e sem profissional, busca candidatos (cache de 30 dias ou Places), normaliza telefones,
-   deduplica, exclui quem não deve aparecer e ranqueia os 5 melhores.
+   `CAPTACAO` (idempotente por `leadId`), **só quando o recurso está ativo** (flag + chave). O aviso ao
+   operador **não espera** por isso — a gravação do job é só um `INSERT` idempotente.
+2. **Só o worker** (`/api/internal/jobs` → `processarCaptacoesPendentes`) processa o job: a busca no
+   Places (até 8 s) **nunca** roda no caminho do webhook, então jamais atrasa a resposta ao cliente. O
+   worker revalida que o pedido segue vivo, não nominal-restrito, não `/ir` e sem profissional; busca
+   candidatos (cache ou Places), normaliza telefones, deduplica, exclui quem não deve aparecer e ranqueia
+   os 5 melhores.
 3. Os candidatos são gravados em `CandidatoCaptacao` e uma **mensagem companheira** ao operador é
-   enfileirada (texto livre), logo depois do aviso, com os links `wa.me`.
+   enfileirada (texto livre), com os links `wa.me`. No envio, a companheira é **revalidada**: se o pedido
+   já foi atendido/cancelado nesse meio-tempo, ela é descartada (não sugere pedido resolvido).
 4. Fora da janela de 24 h a Meta pode recusar texto livre: a mensagem vai para `REVIEW` (sem
    retentativa infinita), mas os candidatos ficam **sempre visíveis no painel do operador**
-   (`/admin/painel`), com os mesmos links.
+   (`/admin/painel`), agrupados por cidade × serviço, com os mesmos links `wa.me`.
 
 ### Quem fica de fora da busca
 
@@ -40,8 +44,14 @@ Texto curto e honesto, gerado a partir de `src/lib/proposta.ts`, **sem** dado pe
 > esse tipo de serviço? O cadastro é gratuito em pedreirosbr.com.br e os primeiros 10 contatos de clientes
 > saem sem custo.
 
-A última frase (a "oferta") muda conforme `CAPTACAO_MODELO_COBRANCA` (abaixo) e é só **texto/medição** —
-não muda cobrança, preço, distribuição nem Asaas.
+A última frase (a "oferta") é **sempre verdadeira com a cobrança efetiva**: enquanto a cobrança está em
+implantação ou pausada, o convite diz só o que vale (os primeiros contatos grátis, nada cobrado). Só com a
+cobrança **ativa** o `CAPTACAO_MODELO_COBRANCA` muda a ênfase: `per_lead` usa "a partir de R$ X por
+contato" (porque o preço por porte pode ser maior que o piso), `subscription` apresenta a assinatura como
+**opção** (mantendo os grátis), e `percentage` — que não tem fluxo real — cai na oferta verdadeira
+(grátis). É só **texto/medição**: não muda cobrança, preço, distribuição nem Asaas.
+
+O valor real do modelo usado é registrado como evento de negócio (`captacao_sugerida`, sem PII) para medição.
 
 ### Fluxo do operador
 
@@ -73,6 +83,21 @@ Sem chave, erro HTTP, timeout (8 s com `AbortController`), 429/cota ou JSON inv�
 (**sem** a chave e **sem** telefone do cliente) e segue. O aviso ao operador sai **exatamente como hoje**.
 Nada é lançado para o chamador. Nenhum teste chama o Google de verdade (o `fetch` é injetável/mocado).
 
+Uma **falha** (HTTP/timeout/rede/JSON inválido) **não vira cache negativo**: só uma resposta válida (ainda
+que vazia) é cacheada, então a próxima execução tenta de novo quando o provedor se recupera. A segunda
+chamada (máx. 2) só ocorre quando a primeira respondeu válida e vazia — nunca para repetir uma falha.
+
+## Cobertura e localidade
+
+A busca funciona para **qualquer cidade** cujo slug siga `<nome>-<uf>` (há um fallback quando a cidade não
+está na base principal), e o dry-run aceita cidade/UF arbitrários. A **captação do lado da entrada de
+pedidos** herda o catálogo de cidades já existente do produto — ampliar esse catálogo é tema de outra
+fase (fora do escopo da 15, que não altera o comportamento de produção além do pedido).
+
+Para não sugerir negócio de outro município, os resultados do Places são filtrados pela localidade (o
+endereço precisa conter o nome da cidade ou o token da UF); candidatos sem endereço informado são mantidos
+(o operador vê o restante e decide).
+
 ## Dry-run (sem efeito colateral)
 
 Imprime a mensagem companheira e os links, **sem** gravar no banco, enfileirar outbox ou enviar WhatsApp:
@@ -88,14 +113,30 @@ npm run captacao:dry-run -- --cidade "Goiânia" --uf GO --servico "construção 
 
 `--faixa` é em reais (`min-max`). Partes ausentes (`--tamanho`/`--faixa`) são omitidas no convite.
 
-## Termos do Google
+## Termos do Google e retenção
 
-Os termos do Places permitem **cachear o conteúdo do Places por até 30 dias**; o `place_id` pode ser
-guardado indefinidamente. O cache guarda só os resultados normalizados e quando a busca rodou; as
-exclusões (profissional cadastrado, recusou) e o ranking são sempre recalculados na leitura.
+Os Termos de Serviço da Google Maps Platform permitem **guardar o `place_id` indefinidamente** e
+**cachear temporariamente conteúdo do Places** (limite usual de 30 dias para conteúdo armazenado). O
+`CAPTACAO_CACHE_DIAS` (≤ 30) governa o cache da busca; passado o prazo, o registro não é lido e é
+removido pela limpeza do worker. **Antes de ativar em produção, confirme a licença aplicável do Places
+para o uso pretendido** (ex.: persistir nome/telefone/avaliações/endereço do negócio).
+
+Retenção das tabelas (limpeza diária no worker, `limparCaptacaoAntiga`):
+- `CaptacaoBuscaCache`: apagado quando passa de `CAPTACAO_CACHE_DIAS`.
+- `CandidatoCaptacao` com status `sugerido` nunca tocado: apagado após 90 dias.
+- `contatado`, `cadastrado` e `recusou` são preservados — são decisões do operador e a memória de
+  deduplicação (um `recusou` não volta a ser sugerido). O `place_id` pode ficar indefinidamente.
+
+O cache guarda só os resultados normalizados e quando a busca rodou; as exclusões (profissional
+cadastrado, candidato recusou, telefone do próprio cliente) e o ranking são sempre recalculados na leitura.
 
 ## Testes
 
-`npm run test:captacao` cobre: parsing/ranking do Places, normalização de telefone e codificação do
-`wa.me`, cache (hit/miss/expirado), deduplicação, fail-safe (sem chave/429/timeout/500), ponta a ponta
-de Goiânia, o aviso ao operador inalterado e o dry-run sem efeito colateral.
+`npm run test:captacao` cobre: parsing/ranking do Places; normalização de telefone (DDD válido, celular
+com 9, fixo, DDI, inválidos) e codificação do `wa.me` (links decodificados, sem telefone do cliente);
+filtro de localidade; cache (hit/miss/expirado e **falha não vira cache negativo**); deduplicação
+(profissional cadastrado, recusou, place_id, telefone do próprio cliente); fail-safe (sem chave,
+429/timeout/500/vazio) com o aviso ao operador (template `aviso_operador`, 4 parâmetros) **inalterado nos
+quatro modos**; a busca **só no worker** (webhook não chama o Places); pedido nominal/`/ir` sem captação;
+revalidação da companheira no envio; limpeza/retenção; ponta a ponta de Goiânia; e o dry-run sem efeito
+colateral.

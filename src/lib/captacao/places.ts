@@ -40,14 +40,33 @@ type FetchLike = (url: string, init: Record<string, unknown>) => Promise<{
   json: () => Promise<unknown>;
 }>;
 
+/** DDDs brasileiros válidos (Anatel). Qualquer outro prefixo de 2 dígitos é descartado. */
+const DDDS_VALIDOS = new Set([
+  "11", "12", "13", "14", "15", "16", "17", "18", "19",
+  "21", "22", "24", "27", "28",
+  "31", "32", "33", "34", "35", "37", "38",
+  "41", "42", "43", "44", "45", "46", "47", "48", "49",
+  "51", "53", "54", "55",
+  "61", "62", "63", "64", "65", "66", "67", "68", "69",
+  "71", "73", "74", "75", "77", "79",
+  "81", "82", "83", "84", "85", "86", "87", "88", "89",
+  "91", "92", "93", "94", "95", "96", "97", "98", "99",
+]);
+
 /**
  * Normaliza um telefone brasileiro para o formato do wa.me (nacional canônico: DDD + número; celulares
- * ganham o 9). Devolve null para inválidos/sem número. `celular` = 11 dígitos (DDD + 9 + 8).
+ * ganham o 9). Valida o DDD e exige que o celular (11 dígitos) comece o assinante em 9. Devolve null para
+ * inválidos/sem número/DDD inexistente. `celular` = 11 dígitos (DDD + 9 + 8); fixo = 10 dígitos.
  */
 export function normalizarTelefoneBR(raw: unknown): { telefone: string; celular: boolean } | null {
   const n = normalizarWhatsApp(raw);
   if (!n) return null;
-  return { telefone: n, celular: n.length === 11 };
+  if (!DDDS_VALIDOS.has(n.slice(0, 2))) return null;
+  if (n.length === 11) {
+    if (n[2] !== "9") return null; // celular brasileiro: o assinante começa em 9
+    return { telefone: n, celular: true };
+  }
+  return { telefone: n, celular: false }; // 10 dígitos → fixo
 }
 
 /** Texto da busca do Places: "pedreiro empreiteiro <serviço> em <Cidade> <UF>". */
@@ -133,8 +152,28 @@ export function rankear(
   return elegiveis.slice(0, CAPTACAO_MAX_CANDIDATOS);
 }
 
-/** Uma chamada ao Places. Devolve os candidatos normalizados, ou [] em qualquer falha (fail-safe). */
-async function chamarPlaces(textQuery: string, apiKey: string, fetchImpl: FetchLike): Promise<CandidatoBruto[]> {
+const semAcento = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+
+/**
+ * Mantém só candidatos cujo endereço confere com a localidade do pedido (nome da cidade OU o token da UF),
+ * para a busca textual não sugerir negócio de outro município. Candidato sem endereço informado é mantido
+ * (o operador vê o resto e decide). O texto do Places não garante a cidade; por isso filtramos aqui.
+ */
+export function filtrarPorLocalidade(candidatos: CandidatoBruto[], cidade: string, uf: string): CandidatoBruto[] {
+  const cid = semAcento(cidade);
+  const ufToken = new RegExp(`(^|[^a-z])${semAcento(uf)}([^a-z]|$)`);
+  return candidatos.filter((c) => {
+    if (!c.endereco) return true;
+    const e = semAcento(c.endereco);
+    return e.includes(cid) || ufToken.test(e);
+  });
+}
+
+/** Resultado de uma busca: `ok` distingue resposta válida (mesmo vazia) de FALHA (não cacheável). */
+export interface ResultadoBusca { ok: boolean; candidatos: CandidatoBruto[] }
+
+/** Uma chamada ao Places. ok=false em qualquer falha (HTTP/timeout/rede/JSON inválido) — nunca cacheável. */
+async function chamarPlaces(textQuery: string, apiKey: string, fetchImpl: FetchLike): Promise<ResultadoBusca> {
   try {
     const resp = await fetchImpl(PLACES_URL, {
       method: "POST",
@@ -149,29 +188,35 @@ async function chamarPlaces(textQuery: string, apiKey: string, fetchImpl: FetchL
     if (!resp.ok) {
       // 429/cota/5xx/4xx: só o status entra no log, nunca a chave nem dados do cliente.
       console.error("[captacao] Places respondeu", resp.status);
-      return [];
+      return { ok: false, candidatos: [] };
     }
-    const data = await resp.json().catch(() => null);
-    return parsePlaces(data);
+    let data: unknown;
+    try { data = await resp.json(); } catch { console.error("[captacao] Places devolveu JSON inválido"); return { ok: false, candidatos: [] }; }
+    return { ok: true, candidatos: parsePlaces(data) };
   } catch {
-    console.error("[captacao] Places indisponível (timeout/rede/JSON)");
-    return [];
+    console.error("[captacao] Places indisponível (timeout/rede)");
+    return { ok: false, candidatos: [] };
   }
 }
 
 /**
- * Busca candidatos no Places para (serviço, cidade, UF). Uma chamada; no máximo duas (a segunda, sem o
- * serviço no texto, só se a primeira vier vazia). Sem chave configurada → [] (recurso desligado). NUNCA
- * lança. O `fetchImpl` é injetável para teste; nenhum teste chama o Google de verdade.
+ * Busca candidatos no Places para (serviço, cidade, UF), já filtrados pela localidade. Uma chamada; no
+ * máximo duas (a segunda, sem o serviço no texto, só quando a primeira respondeu VÁLIDA e vazia — nunca
+ * para repetir uma falha). `ok=false` sinaliza falha (o chamador não deve cachear). Sem chave → ok:false.
+ * NUNCA lança. O `fetchImpl` é injetável para teste; nenhum teste chama o Google de verdade.
  */
 export async function buscarPlaces(
   input: { servico?: string; cidade: string; uf: string },
   fetchImpl: FetchLike = (globalThis.fetch as unknown as FetchLike),
-): Promise<CandidatoBruto[]> {
+): Promise<ResultadoBusca> {
   const apiKey = googlePlacesApiKey();
-  if (!apiKey || typeof fetchImpl !== "function") return [];
+  if (!apiKey || typeof fetchImpl !== "function") return { ok: false, candidatos: [] };
+  const filtrar = (r: ResultadoBusca): ResultadoBusca => ({ ok: r.ok, candidatos: filtrarPorLocalidade(r.candidatos, input.cidade, input.uf) });
   const primeira = await chamarPlaces(textoBusca(input.servico, input.cidade, input.uf), apiKey, fetchImpl);
-  if (primeira.length > 0 || !input.servico) return primeira;
-  // Primeira veio vazia: tenta uma vez sem o serviço no texto (ainda custo mínimo, máx. 2 chamadas).
-  return chamarPlaces(textoBusca(undefined, input.cidade, input.uf), apiKey, fetchImpl);
+  if (!primeira.ok) return primeira; // falha: não tenta de novo nem cacheia
+  if (primeira.candidatos.length > 0 || !input.servico) return filtrar(primeira);
+  // Primeira respondeu válida e vazia: tenta uma vez sem o serviço no texto (máx. 2 chamadas).
+  const segunda = await chamarPlaces(textoBusca(undefined, input.cidade, input.uf), apiKey, fetchImpl);
+  // Segunda falhou, mas a primeira foi válida e vazia → resultado válido vazio (cacheável).
+  return segunda.ok ? filtrar(segunda) : { ok: true, candidatos: [] };
 }

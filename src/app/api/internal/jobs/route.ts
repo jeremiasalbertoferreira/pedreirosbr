@@ -15,6 +15,7 @@ import { carregarQualidadeWhatsapp, monitorarQualidadeWhatsappSeDevido } from ".
 import { perguntarFechamentosDevidos } from "../../../../lib/metricas/fechamento";
 import { processarAlertasSeDevido } from "../../../../lib/metricas/alertas";
 import { atualizarCelulasSeDevido } from "../../../../lib/celulas/worker";
+import { processarCaptacoesPendentes, limparCaptacaoAntiga } from "../../../../lib/captacao";
 
 /** Limite de segurança de pedidos distribuídos por execução do worker. */
 function maxDistribuicaoPorExecucao(): number {
@@ -56,6 +57,12 @@ export async function POST(req: NextRequest) {
     const cities = await prisma.territory.findMany({ where: { assinaturaAtiva: true }, take: 100 });
     for (const city of cities) await notificarFilaCidade(city.slug);
     const result = await processarOutbox();
+    // Captação sob demanda (fase 15): drena os jobs CAPTACAO (busca no Places, até 8 s cada) SÓ aqui, no
+    // worker — nunca no webhook. A mensagem companheira enfileirada sai no próximo passo do outbox.
+    await processarCaptacoesPendentes();
+    // Retenção da captação: cache expirado e candidatos só-sugeridos antigos saem (sem reter conteúdo do
+    // Places além do necessário). Preserva contatado/cadastrado/recusou.
+    await limparCaptacaoAntiga();
     await prisma.requestLimit.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     await prisma.verificationRequest.deleteMany({ where: { expiresAt: { lt: new Date(Date.now() - 86400000) } } });
     // Sessões do painel do operador (fase 7) expiradas: sem utilidade, apaga.

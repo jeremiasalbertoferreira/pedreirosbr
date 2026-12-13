@@ -10,7 +10,7 @@ import { estadoQualidadeWhatsapp } from "../../../lib/metricas/whatsapp-qualidad
 import { getCidade } from "../../../lib/data/cidades";
 import { reaisDeCentavos } from "../../../lib/proposta";
 import { getOficioAtivo } from "../../../oficios";
-import { dadosConviteDoLead } from "../../../lib/captacao";
+import { dadosConviteDoLead, nomeServico } from "../../../lib/captacao";
 import { textoConvite, linkWaMe, type DadosConvite } from "../../../lib/captacao/convite";
 
 // Página de uso logado do operador: sempre dinâmica, nunca indexada.
@@ -52,18 +52,21 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
     // visíveis aqui, mesmo quando a mensagem companheira ao operador foi recusada fora da janela de 24 h.
     prisma.candidatoCaptacao.findMany({
       where: { status: { in: ["sugerido", "contatado"] } },
-      orderBy: { createdAt: "desc" }, take: 60, include: { lead: true },
+      orderBy: { updatedAt: "desc" }, take: 300, include: { lead: true },
     }).catch(() => []),
   ]);
-  // Agrupa os candidatos por pedido (ou por cidade×serviço quando o pedido já saiu). Cada grupo reconstrói
-  // o mesmo convite e os mesmos links wa.me da mensagem companheira.
+  // Agrupa os candidatos por cidade × serviço (os mesmos profissionais servem a qualquer pedido da cidade).
+  // O tamanho/faixa do convite vêm do pedido que disparou, só quando ele ainda está elegível — nunca um
+  // porte defasado de um pedido já atendido/cancelado. O serviço aparece com o nome legível, nunca o slug.
   type CandidatoItem = (typeof candidatos)[number];
+  const leadElegivel = (l: CandidatoItem["lead"]): boolean =>
+    !!l && !!l.verifiedAt && !!l.consentAt && !["REVOKED", "EXPIRED", "DELIVERED", "REVIEW", "DUPLICATE"].includes(l.deliveryState);
   const gruposCaptacao = new Map<string, { dados: DadosConvite; convite: string; itens: CandidatoItem[] }>();
   for (const c of candidatos) {
-    const chave = c.leadId ?? `${c.territorySlug}:${c.servico}`;
+    const chave = `${c.territorySlug}:${c.servico}`;
     if (!gruposCaptacao.has(chave)) {
-      const doLead = c.lead ? dadosConviteDoLead(c.lead) : null;
-      const dados: DadosConvite = doLead ?? { servico: c.servico, cidade: c.cidade, uf: c.uf };
+      const doLead = leadElegivel(c.lead) ? dadosConviteDoLead(c.lead!) : null;
+      const dados: DadosConvite = doLead ?? { servico: nomeServico(c.servico), cidade: c.cidade, uf: c.uf };
       gruposCaptacao.set(chave, { dados, convite: textoConvite(dados), itens: [] });
     }
     gruposCaptacao.get(chave)!.itens.push(c);

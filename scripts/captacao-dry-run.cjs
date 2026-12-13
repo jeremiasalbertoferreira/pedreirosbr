@@ -23,7 +23,7 @@ require.extensions[".ts"] = (module, filename) => {
 };
 
 // Só funções PURAS (sem banco): places (parse/busca/ranking) e convite (texto/links/mensagem).
-const { parsePlaces, rankear, buscarPlaces } = require("../src/lib/captacao/places.ts");
+const { parsePlaces, rankear, buscarPlaces, filtrarPorLocalidade } = require("../src/lib/captacao/places.ts");
 const { mensagemOperador, linkWaMe, textoConvite } = require("../src/lib/captacao/convite.ts");
 
 function parseArgs(argv) {
@@ -54,7 +54,9 @@ async function main() {
   let brutos;
   if (process.env.GOOGLE_PLACES_API_KEY) {
     console.log("[dry-run] usando a Google Places API (só leitura).");
-    brutos = await buscarPlaces({ servico, cidade, uf });
+    const r = await buscarPlaces({ servico, cidade, uf });
+    if (!r.ok) console.log("[dry-run] a busca falhou (rede/HTTP) — seguiria sem candidatos em produção.");
+    brutos = r.candidatos;
   } else {
     if (!args.fixture) {
       console.error("[dry-run] sem GOOGLE_PLACES_API_KEY: informe --fixture <arquivo.json> (ex.: tests/fixtures/places-goiania.json). Nenhuma chamada de rede foi feita.");
@@ -62,7 +64,7 @@ async function main() {
     }
     console.log("[dry-run] SEM GOOGLE_PLACES_API_KEY — lendo candidatos do fixture (nenhuma chamada de rede).");
     const raw = JSON.parse(fs.readFileSync(path.resolve(args.fixture), "utf8"));
-    brutos = parsePlaces(raw);
+    brutos = filtrarPorLocalidade(parsePlaces(raw), cidade, uf);
   }
 
   const melhores = rankear(brutos);

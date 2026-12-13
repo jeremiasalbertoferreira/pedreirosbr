@@ -4,9 +4,11 @@
  * contratação/quantidade, sem NENHUM dado pessoal do cliente (nome, telefone, endereço). A oferta de
  * cobrança é escolhida pelo modelo (CAPTACAO_MODELO_COBRANCA) e só muda o TEXTO — nunca a cobrança real.
  */
-import { reaisDeCentavos, pedidosGratisLimite, textoPrecoPorCliente, textoAssinaturaMensal } from "../proposta";
+import { reaisDeCentavos, pedidosGratisLimite, textoPrecoPorCliente, textoAssinaturaMensal, estadoCobranca } from "../proposta";
 import { captacaoModeloCobranca, type ModeloCobranca, CAPTACAO_MAX_CANDIDATOS } from "./config";
 import type { CandidatoBruto } from "./places";
+
+type Env = Record<string, string | undefined>;
 
 /** Dados do pedido que alimentam o convite. Tudo opcional menos cidade/UF/serviço; partes ausentes somem. */
 export interface DadosConvite {
@@ -18,20 +20,27 @@ export interface DadosConvite {
   faixaMaxCentavos?: number;
 }
 
-/** Sufixo da oferta (verdadeiro com o comportamento atual). Vem do modelo de cobrança escolhido. */
-export function ofertaConvite(modelo: ModeloCobranca = captacaoModeloCobranca()): string {
+/**
+ * Sufixo da oferta — SEMPRE verdadeiro com a cobrança EFETIVA (proposta.estadoCobranca). O modelo
+ * (CAPTACAO_MODELO_COBRANCA) só escolhe a ÊNFASE do texto, e só quando a cobrança está ATIVA. Enquanto a
+ * cobrança está em implantação ou pausada, nada é cobrado: o convite diz só a verdade (grátis). `percentage`
+ * não tem fluxo real de cobrança → cai na oferta verdadeira (grátis). `per_lead` usa "a partir de" porque o
+ * preço por porte (fase 12) pode ser maior que o piso. NÃO altera cobrança, preço, distribuição nem Asaas.
+ */
+export function ofertaConvite(modelo: ModeloCobranca = captacaoModeloCobranca(), env: Env = process.env): string {
+  const n = pedidosGratisLimite(env);
+  const gratis = `os primeiros ${n} contatos de clientes saem sem custo`;
+  // Sem cobrança ativa (implantação/pausada): a única verdade é o grátis; nada é cobrado por enquanto.
+  if (estadoCobranca(env) !== "ativa") return `${gratis}.`;
   switch (modelo) {
     case "per_lead":
-      return `você só paga ${textoPrecoPorCliente()} por contato de cliente se aceitar, sem mensalidade.`;
+      return `${gratis}; depois, a partir de ${textoPrecoPorCliente(env)} por contato, e só se você aceitar.`;
     case "subscription":
-      return `para receber os contatos há uma assinatura mensal de ${textoAssinaturaMensal()}, que você cancela quando quiser.`;
+      return `${gratis}; depois, você escolhe pagar por contato ou assinar por ${textoAssinaturaMensal(env)}/mês, cancelando quando quiser.`;
     case "percentage":
-      return "combinamos com você a forma de pagamento pelos contatos de clientes, sem cobrar nada adiantado.";
     case "first_lead_free":
-    default: {
-      const n = pedidosGratisLimite();
-      return `os primeiros ${n} contatos de clientes saem sem custo.`;
-    }
+    default:
+      return `${gratis}.`;
   }
 }
 

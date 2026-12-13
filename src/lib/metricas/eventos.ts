@@ -42,6 +42,8 @@ export const TIPOS_EVENTO = [
   "fechamento_respondido",
   // Experimentos (fase 12) — exposição a um braço, sem PII
   "experimento_exposicao",
+  // Captação sob demanda (fase 15) — candidatos locais sugeridos ao operador, sem PII
+  "captacao_sugerida",
   // Navegador (só com aceite de cookies)
   "calculo_concluido",
   "cta_pedido_clique",
@@ -64,6 +66,8 @@ const CHAVES_DADOS = new Set([
   "variante",      // braço atribuído (slug de catálogo)
   "holdout",       // booleano: no controle/holdout
   "porte",         // "pequeno" | "medio" | "grande"
+  "modelo",        // captação: modelo de cobrança do convite (catálogo)
+  "candidatos",    // captação: quantos candidatos sugeridos (número)
 ]);
 
 export function ehTipoEventoNavegador(tipo: unknown): tipo is TipoEventoNegocio {
