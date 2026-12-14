@@ -14,6 +14,7 @@
  */
 
 import { montarAvisoOperador, montarAvisoOperadorFoto, type SituacaoCidadeOperador } from "./aviso-operador";
+import { numeroRecrutamento, templateRecrutamento } from "./captacao/config";
 
 const GRAPH_VERSION = "v21.0";
 
@@ -75,13 +76,18 @@ interface TemplateParam {
   text: string;
 }
 
+/**
+ * Envio de modelo (template). `phoneId` é EXPLÍCITO: por padrão o número oficial
+ * (WHATSAPP_PHONE_NUMBER_ID), usado por todos os fluxos existentes. O recrutamento (fase 17) passa o
+ * número SEPARADO — nunca o oficial (ver enviarTemplateRecrutamento). Sem token/phoneId → no-op.
+ */
 async function enviarTemplate(
   para: string,
   templateNome: string,
-  parametros: TemplateParam[]
+  parametros: TemplateParam[],
+  phoneId: string | undefined = process.env.WHATSAPP_PHONE_NUMBER_ID,
 ): Promise<ResultadoEnvio> {
   const token = process.env.WHATSAPP_TOKEN;
-  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   if (!token || !phoneId) return { ok: false, motivo: "nao_configurado" };
 
   try {
@@ -145,9 +151,8 @@ export async function enviarResultadoCalculadora(
  * quando o usuário responde (ex.: pedreiro mandou "QUERO" no webhook).
  * Fora da janela, a Meta rejeita: nesses casos use sempre template.
  */
-export async function enviarMensagemTexto(zap: string, texto: string): Promise<ResultadoEnvio> {
+export async function enviarMensagemTexto(zap: string, texto: string, phoneId: string | undefined = process.env.WHATSAPP_PHONE_NUMBER_ID): Promise<ResultadoEnvio> {
   const token = process.env.WHATSAPP_TOKEN;
-  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
   if (!token || !phoneId) return { ok: false, motivo: "nao_configurado" };
 
   try {
@@ -251,6 +256,54 @@ export async function enviarPedidoDisponivel(zap: string, cidade: string, servic
     { type: "text", text: servico.slice(0, 200) },
     { type: "text", text: preco.slice(0, 40) },
     { type: "text", text: mensalidade.slice(0, 40) },
+  ]);
+}
+
+/**
+ * Lista ao operador dos candidatos locais (fase 17), pelo modelo UTILITY `captacao_candidatos_operador`
+ * (WHATSAPP_TEMPLATE_CAPTACAO_OPERADOR). Sai do número OFICIAL, para OWNER_ALERT_WHATSAPP. 4 parâmetros:
+ * {{1}} serviço, {{2}} Cidade/UF, {{3}} lista numa linha só, {{4}} link do painel. Funciona FORA da
+ * janela de 24 h (é modelo). Os parâmetros já vêm saneados pelo chamador (sem quebra de linha etc.).
+ */
+export async function enviarListaCaptacaoOperador(
+  zap: string, servico: string, cidadeUf: string, lista: string, painelUrl: string,
+): Promise<ResultadoEnvio> {
+  const template = (process.env.WHATSAPP_TEMPLATE_CAPTACAO_OPERADOR ?? "").trim() || "captacao_candidatos_operador";
+  return enviarTemplate(zap, template, [
+    { type: "text", text: servico },
+    { type: "text", text: cidadeUf },
+    { type: "text", text: lista },
+    { type: "text", text: painelUrl },
+  ]);
+}
+
+/**
+ * TRAVA INVIOLÁVEL (fase 17): o número de recrutamento (separado) é resolvido por numeroRecrutamento, que
+ * devolve undefined se faltar OU for igual ao oficial. Estas funções NUNCA usam WHATSAPP_PHONE_NUMBER_ID
+ * e não têm fallback: sem número válido, não enviam (motivo "recrutamento_sem_numero").
+ */
+export async function enviarTemplateRecrutamento(para: string, templateNome: string, parametros: TemplateParam[]): Promise<ResultadoEnvio> {
+  const phoneId = numeroRecrutamento();
+  if (!phoneId) return { ok: false, motivo: "recrutamento_sem_numero" };
+  return enviarTemplate(para, templateNome, parametros, phoneId);
+}
+
+export async function enviarMensagemTextoRecrutamento(para: string, texto: string): Promise<ResultadoEnvio> {
+  const phoneId = numeroRecrutamento();
+  if (!phoneId) return { ok: false, motivo: "recrutamento_sem_numero" };
+  return enviarMensagemTexto(para, texto, phoneId);
+}
+
+/**
+ * Convite ao candidato (fase 17) pelo modelo MARKETING `convite_profissional_captacao`
+ * (WHATSAPP_TEMPLATE_RECRUTAMENTO), SEMPRE pelo número de recrutamento. 2 parâmetros de corpo: {{1}}
+ * serviço, {{2}} Cidade/UF. Os dois botões (SIM/SAIR) e o rodapé são fixos do modelo, não vão como param.
+ * NUNCA inclui dado do cliente (telefone, nome, endereço).
+ */
+export async function enviarConviteRecrutamento(zap: string, servico: string, cidadeUf: string): Promise<ResultadoEnvio> {
+  return enviarTemplateRecrutamento(zap, templateRecrutamento(), [
+    { type: "text", text: servico },
+    { type: "text", text: cidadeUf },
   ]);
 }
 

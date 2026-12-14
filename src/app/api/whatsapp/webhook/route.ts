@@ -20,7 +20,9 @@ import { registrarEntrada } from "../../../../lib/contato-whatsapp";
 import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
-import { mensagensDoNumero, entradasDoNumero, type MensagemMeta, type EntradaMeta } from "../../../../lib/whatsapp-payload";
+import { mensagensDoNumero, entradasDoNumero, mensagensRecrutamento, type MensagemMeta, type EntradaMeta, type MensagemRecrutamento } from "../../../../lib/whatsapp-payload";
+import { numeroRecrutamento } from "../../../../lib/captacao/config";
+import { processarRespostaRecrutamento, registrarStatusRecrutamento } from "../../../../lib/captacao/recrutamento";
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
 import { canonicoWhatsApp, CONSENT_VERSION_PROFISSIONAL } from "../../../../lib/public-request";
@@ -84,12 +86,18 @@ export async function POST(req: NextRequest) {
   if (!assinaturaMetaValida(raw, req.headers.get("x-hub-signature-256"), secret)) {
     return NextResponse.json({ ok: false }, { status: 403 });
   }
+  // Número de recrutamento (fase 17): número SEPARADO na mesma WABA. Ausente/igual ao oficial → undefined
+  // (fluxo de recrutamento desligado). A assinatura (WHATSAPP_APP_SECRET) já validou os bytes para ambos.
+  const recruitId = numeroRecrutamento();
   let mensagens: MensagemMeta[];
   let entradas: EntradaMeta[];
+  let mensagensRecrut: MensagemRecrutamento[] = [];
   try {
     const parsed = JSON.parse(raw.toString("utf8"));
     mensagens = mensagensDoNumero(parsed, phoneId);
     entradas = entradasDoNumero(parsed, phoneId);
+    // Mensagens do número de recrutamento: fluxo ISOLADO (não passa pelos comandos do oficial).
+    if (recruitId) mensagensRecrut = mensagensRecrutamento(parsed, recruitId);
   } catch {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
@@ -97,7 +105,10 @@ export async function POST(req: NextRequest) {
     // Disjuntor da cobrança (fase 6): recarrega o estado antes de processar comandos que podem emitir
     // cobrança (QUERO ESTE / ASSINAR / CPF), para o cache refletir um toggle recente mesmo após restart.
     await carregarDisjuntor(prisma);
-    await registrarEntregas(JSON.parse(raw.toString("utf8")));
+    const parsedStatuses = JSON.parse(raw.toString("utf8"));
+    await registrarEntregas(parsedStatuses);
+    // Callbacks de status do número de RECRUTAMENTO (falha → job em REVIEW, sem retentar). Isolado do oficial.
+    await registrarStatusRecrutamento(parsedStatuses);
     // Janela de 24h: registramos a entrada de QUALQUER mensagem recebida (texto, imagem, áudio…),
     // só número e instante, nunca o conteúdo. Usamos o timestamp da Meta; sem timestamp válido não
     // atualizamos (não reabrimos a janela com o relógio de processamento). registrarEntrada só avança.
@@ -108,6 +119,10 @@ export async function POST(req: NextRequest) {
     // as respostas: comandos em texto e, na fase 2, imagem de foto (media id) tratada por processarResposta.
     for (const m of mensagens) {
       await processarUmaVez("whatsapp", m.id, () => processarResposta(m.from, m.text.body, m.type === "image" ? m.image : undefined, m.id, m.timestamp, m.type === "audio" ? m.audio : undefined));
+    }
+    // Fluxo de recrutamento (número separado): ISOLADO — nunca executa os comandos do número oficial.
+    for (const m of mensagensRecrut) {
+      await processarUmaVez("whatsapp-recrut", m.id, () => processarRespostaRecrutamento(m.from, m.texto));
     }
     await processarOutbox();
   } catch {

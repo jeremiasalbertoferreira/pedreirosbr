@@ -12,6 +12,7 @@ import { reaisDeCentavos } from "../../../lib/proposta";
 import { getOficioAtivo } from "../../../oficios";
 import { dadosConviteDoLead, nomeServico } from "../../../lib/captacao";
 import { textoConvite, linkWaMe, type DadosConvite } from "../../../lib/captacao/convite";
+import { estadoRecrutamento } from "../../../lib/captacao/recrutamento";
 
 // Página de uso logado do operador: sempre dinâmica, nunca indexada.
 export const dynamic = "force-dynamic";
@@ -41,7 +42,7 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const dias = JANELAS.includes(Number(sp.dias) as (typeof JANELAS)[number]) ? Number(sp.dias) : 30;
 
-  const [resumo, disjuntor, qualidade, ativos, celulas, candidatos] = await Promise.all([
+  const [resumo, disjuntor, qualidade, ativos, celulas, candidatos, recrutamento, recrutCands] = await Promise.all([
     resumoPainel(prisma, dias),
     estadoDisjuntor(prisma),
     estadoQualidadeWhatsapp(prisma),
@@ -55,6 +56,14 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
     prisma.candidatoCaptacao.findMany({
       where: { status: { in: ["sugerido", "contatado"] }, telefone: { not: "" } },
       orderBy: { updatedAt: "desc" }, take: 300, include: { lead: true },
+    }).catch(() => []),
+    // Recrutamento automático (fase 17): estado (ligado/desligado + motivo), convites hoje / teto.
+    estadoRecrutamento().catch(() => ({ ligado: false, motivo: "flag" as const, max: 0, hoje: 0 })),
+    // Candidatos que passaram pelo recrutamento (status novos), para a visão por candidato. Linhas limpas
+    // (sem conteúdo) ainda contam no status, mas sem nome: o rótulo cai para o código.
+    prisma.candidatoCaptacao.findMany({
+      where: { status: { in: ["convidado", "interessado", "saiu", "cadastrado"] } },
+      orderBy: { updatedAt: "desc" }, take: 50, select: { codigo: true, nome: true, status: true, cidade: true, uf: true },
     }).catch(() => []),
   ]);
   // Agrupa os candidatos por cidade × serviço (os mesmos profissionais servem a qualquer pedido da cidade).
@@ -169,7 +178,8 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
           <h2 className="font-bold text-ink">Captação — candidatos locais sugeridos</h2>
           <p className="mt-1 text-sm text-ink-soft">
             Pedidos sem profissional na cidade. Você decide chamar — toque no link para abrir a conversa com a mensagem pronta.
-            Nada é enviado automaticamente. Para marcar pelo WhatsApp: CONTATADO &lt;código&gt; ou RECUSOU &lt;código&gt;.
+            Esta lista não envia nada sozinha (o recrutamento automático, quando ligado, é separado — ver abaixo).
+            Para marcar pelo WhatsApp: CONTATADO &lt;código&gt; ou RECUSOU &lt;código&gt;.
           </p>
           <div className="mt-3 space-y-4">
             {[...gruposCaptacao.values()].map((g, gi) => (
@@ -199,6 +209,34 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
           </div>
         </section>
       )}
+
+      {/* Recrutamento automático (fase 17) */}
+      <section className="rounded-xl border border-line bg-white p-4">
+        <h2 className="font-bold text-ink">Recrutamento automático</h2>
+        <p className="mt-1 text-sm text-ink-soft">
+          Convite ao candidato por um número SEPARADO do oficial, atrás de flag. O oficial nunca contata candidato.
+        </p>
+        <div className="mt-2 flex flex-wrap gap-4 text-sm">
+          <span className={`font-bold ${recrutamento.ligado ? "text-success-dark" : "text-ink-soft"}`}>
+            {recrutamento.ligado
+              ? "Ligado"
+              : recrutamento.motivo === "recrutamento_sem_numero"
+                ? "Desligado — número de recrutamento ausente"
+                : "Desligado — flag CAPTACAO_RECRUTAMENTO_HABILITADO"}
+          </span>
+          <span className="text-ink-soft">Convites hoje: <strong className="text-ink">{recrutamento.hoje}</strong> / {recrutamento.max}</span>
+        </div>
+        {recrutCands.length > 0 && (
+          <ul className="mt-3 space-y-1 text-sm">
+            {recrutCands.map((c) => (
+              <li key={c.codigo} className="flex flex-wrap items-center gap-2">
+                <span className="font-medium text-ink">{c.nome || `candidato ${c.codigo}`}</span>
+                <span className="text-ink-soft">{c.cidade}/{c.uf} · {c.status}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
 
       {/* Tabela por cidade */}
       <section className="overflow-x-auto rounded-xl border border-line bg-white">

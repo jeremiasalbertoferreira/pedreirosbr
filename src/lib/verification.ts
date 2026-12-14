@@ -8,7 +8,7 @@ import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, rec
 import { distribuirLeadModeloNovo } from "./modelo-novo";
 import { registrarEventoNegocio, type EntradaEvento } from "./metricas/eventos";
 import { iniciarEscopo, escopoClienteHabilitado } from "./escopo";
-import { marcarCandidatoCadastrado } from "./captacao";
+import { marcarCandidatoCadastrado, vincularCandidatoPorRef } from "./captacao";
 
 /**
  * A autorização de repasse viaja na própria mensagem que a pessoa envia.
@@ -42,6 +42,8 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
   // Captação (fase 15): telefone do profissional que acabou de confirmar — se bater com um candidato
   // sugerido, marca-o como "cadastrado" (best-effort, fora da transação do negócio).
   let marcarCadastradoDepois: string | null = null;
+  // Recrutamento (fase 17): ref do convite — vincula o candidato ao cadastro mesmo com telefone diferente.
+  let vincularRefDepois: string | null = null;
   // Eventos do funil (fase 7): coletados dentro da transação e gravados DEPOIS do commit — nunca
   // seguram nem derrubam a transação do negócio.
   const eventos: EntradaEvento[] = [];
@@ -97,6 +99,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           ...(existing && existing.territorySlug !== data.territorySlug ? { createdAt: new Date(), status: "capturado" } : {}),
         } });
         marcarCadastradoDepois = whatsapp;
+        if (typeof data.ref === "string" && data.ref) vincularRefDepois = data.ref;
         const proposta = descricaoPropostaPedreiro();
         // Oferta do Pro (fase 10): só entra quando a cobrança está ATIVA (ofertaProTexto devolve "" caso
         // contrário — pausada/implantação não oferece). Sem urgência falsa; o comando ASSINAR já existe.
@@ -186,5 +189,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
   if (iniciarEscopoDepois) await iniciarEscopo(iniciarEscopoDepois).catch(() => {});
   // Captação (fase 15): best-effort, nunca quebra o cadastro.
   if (marcarCadastradoDepois) await marcarCandidatoCadastrado(marcarCadastradoDepois).catch(() => {});
+  // Recrutamento (fase 17): vínculo por ref do convite (telefone do cadastro pode diferir do Places).
+  if (vincularRefDepois && marcarCadastradoDepois) await vincularCandidatoPorRef(vincularRefDepois, marcarCadastradoDepois).catch(() => {});
   return true;
 }

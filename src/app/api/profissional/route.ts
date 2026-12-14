@@ -24,8 +24,11 @@ export async function POST(req: NextRequest) {
       const indicador = await buscarIndicadorPorSlug(body.indicadoPor);
       if (indicador && indicador.whatsapp !== whatsapp) indicadoPorId = indicador.id;
     }
+    // Recrutamento (fase 17): ref do convite ao candidato (código curto, sem id interno nem dado do cliente).
+    // Vincula o candidato ao cadastro na confirmação (best-effort). Parâmetro inválido é ignorado sem erro.
+    const ref = typeof body.ref === "string" && /^[a-f0-9]{32}$/.test(body.ref.trim()) ? body.ref.trim() : undefined;
     // Grava a versão aceita no próprio pedido: um link legado ainda válido não vira aceite da versão nova.
-    const verificationUrl = await criarVerificacao("PROFESSIONAL", whatsapp, { nome, territorySlug: city.slug, recebePedidos, consentVersion: CONSENT_VERSION_PROFISSIONAL, ...(indicadoPorId ? { indicadoPorId } : {}) });
+    const verificationUrl = await criarVerificacao("PROFESSIONAL", whatsapp, { nome, territorySlug: city.slug, recebePedidos, consentVersion: CONSENT_VERSION_PROFISSIONAL, ...(indicadoPorId ? { indicadoPorId } : {}), ...(ref ? { ref } : {}) });
     // Nenhum cadastro é alterado antes de receber confirmação assinada da Meta do próprio telefone.
     return NextResponse.json({ ok: true, verificationUrl });
   } catch {

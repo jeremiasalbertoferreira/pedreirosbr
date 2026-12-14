@@ -22,7 +22,7 @@ require.extensions['.ts'] = (module, filename) => {
 const { prisma } = require('../src/lib/db.ts');
 const places = require('../src/lib/captacao/places.ts');
 const convite = require('../src/lib/captacao/convite.ts');
-const { processarCaptacao, processarCaptacoesPendentes, captacaoAindaValida, dadosConviteDoLead, marcarCandidatoCadastrado, limparCaptacaoAntiga } = require('../src/lib/captacao/index.ts');
+const { processarCaptacao, processarCaptacoesPendentes, captacaoAindaValida, dadosConviteDoLead, marcarCandidatoCadastrado, limparCaptacaoAntiga, recuperarListaOperador } = require('../src/lib/captacao/index.ts');
 const { lerComandoCaptacao, tratarComandoCaptacao } = require('../src/lib/captacao/moderacao.ts');
 const { processarOutbox } = require('../src/lib/outbox.ts');
 
@@ -32,9 +32,12 @@ const FIXTURE = JSON.parse(fs.readFileSync(path.resolve(__dirname, 'fixtures/pla
 
 let calls; // chamadas de rede capturadas
 let placesMode; // '', '500', '429', 'timeout', 'empty'
+let graphMode; // '', 'op_fail_4xx' (modelo do operador recusado, não retentável), 'op_fail_429' (retentável)
 beforeEach(async () => {
   await prisma.candidatoCaptacao.deleteMany();
   await prisma.captacaoBuscaCache.deleteMany();
+  await prisma.recrutamentoContato.deleteMany();
+  await prisma.requestLimit.deleteMany();
   await prisma.outboundMessage.deleteMany();
   await prisma.messageDelivery.deleteMany();
   await prisma.leadDelivery.deleteMany();
@@ -52,7 +55,10 @@ beforeEach(async () => {
   delete process.env.CAPTACAO_MODELO_COBRANCA;
   delete process.env.OFERTA_VAGA_CIDADE_ENABLED;
   delete process.env.ASAAS_BILLING_ENABLED;
-  calls = []; placesMode = '';
+  delete process.env.CAPTACAO_RECRUTAMENTO_HABILITADO;
+  delete process.env.WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID;
+  delete process.env.WHATSAPP_TEMPLATE_CAPTACAO_OPERADOR;
+  calls = []; placesMode = ''; graphMode = '';
 
   global.fetch = async (url, init) => {
     const u = new URL(url);
@@ -67,6 +73,10 @@ beforeEach(async () => {
       return new Response(JSON.stringify(FIXTURE), { status: 200 });
     }
     if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) {
+      const body = init && init.body ? JSON.parse(init.body) : {};
+      const ehModeloOperador = body.type === 'template' && body.template && String(body.template.name || '').startsWith('captacao_candidatos');
+      if (ehModeloOperador && graphMode === 'op_fail_4xx') return new Response(JSON.stringify({ error: { code: 132 } }), { status: 400 });
+      if (ehModeloOperador && graphMode === 'op_fail_429') return new Response(JSON.stringify({ error: { code: 429 } }), { status: 429 });
       return new Response(JSON.stringify({ messages: [{ id: 'graph-' + calls.length }] }), { status: 200 });
     }
     throw new Error('Rede não permitida no teste: ' + u.hostname + u.pathname);
@@ -171,18 +181,45 @@ test('normalização de telefone BR (celular, fixo, DDI, inválido, DDD inexiste
   assert.equal(places.normalizarTelefoneBR('62812345678'), null); // 11 dígitos mas assinante não começa em 9
 });
 
-test('filtrarPorLocalidade descarta negócio de outro município', () => {
-  const base = (over) => ({ placeId: over.placeId, nome: 'x', telefone: '62991415939', celular: true, nota: 4.5, avaliacoes: 5, endereco: over.endereco, mapsUri: null });
-  const lista = [
-    base({ placeId: 'go', endereco: 'Rua A, 1 - Setor Central, Goiânia - GO' }),
-    base({ placeId: 'sp', endereco: 'Av. Paulista, 1000 - São Paulo - SP' }),
-    base({ placeId: 'sem-end', endereco: null }), // sem endereço: mantém (operador decide)
-  ];
-  const r = places.filtrarPorLocalidade(lista, 'Goiânia', 'GO');
-  const ids = r.map((c) => c.placeId);
-  assert.ok(ids.includes('go'));
-  assert.ok(ids.includes('sem-end'));
-  assert.ok(!ids.includes('sp'));
+test('filtro de localidade (fase 17): cidade por palavra inteira OU ≤40 km; UF sozinha não basta; sem endereço e sem coordenadas sai', () => {
+  const base = (over) => ({ placeId: over.placeId, nome: 'x', telefone: '62991415939', celular: true, nota: 4.5, avaliacoes: 5, endereco: over.endereco ?? null, mapsUri: null, lat: over.lat ?? null, lon: over.lon ?? null });
+  const GOIANIA = { lat: -16.6864, lon: -49.2643 };
+  const IBIRITE = { lat: -20.0252, lon: -44.0569 };
+  const BH = { lat: -19.9102, lon: -43.9266 };
+
+  // (1) Nome da cidade por PALAVRA INTEIRA, sem acento.
+  const cidade = places.filtrarPorLocalidade([
+    base({ placeId: 'exato', endereco: 'Rua X, Ibirité - MG' }),
+    base({ placeId: 'prefixo', endereco: 'Rua Y, Ibiritepe - MG' }), // "ibirite" não casa "ibiritepe"
+  ], 'Ibirité', 'MG');
+  const cidadeIds = cidade.map((c) => c.placeId);
+  assert.ok(cidadeIds.includes('exato'));
+  assert.ok(!cidadeIds.includes('prefixo'));
+
+  // (2) UF sozinha NÃO basta: endereço de BH (MG), pedido de Ibirité (MG), sem coordenadas → fora.
+  const soUf = places.filtrarPorLocalidade([
+    base({ placeId: 'bh', endereco: 'Av. Afonso Pena - Belo Horizonte - MG' }),
+  ], 'Ibirité', 'MG');
+  assert.equal(soUf.length, 0);
+
+  // (3) Com coordenadas e cidade do pedido: dentro de 40 km fica, fora sai (mesmo raio do roteamento).
+  const porDistancia = places.filtrarPorLocalidade([
+    base({ placeId: 'perto', endereco: null, lat: IBIRITE.lat, lon: IBIRITE.lon }), // 0 km
+    base({ placeId: 'longe', endereco: null, lat: BH.lat, lon: BH.lon }),           // BH dista <40 km? não
+  ], 'Ibirité', 'MG', IBIRITE);
+  const distIds = porDistancia.map((c) => c.placeId);
+  assert.ok(distIds.includes('perto'));
+  // BH ↔ Ibirité ~16 km: dentro do raio. Usamos um ponto comprovadamente distante para o caso "fora".
+  const foraRaio = places.filtrarPorLocalidade([
+    base({ placeId: 'go', endereco: null, lat: GOIANIA.lat, lon: GOIANIA.lon }), // Goiânia ~>600 km
+  ], 'Ibirité', 'MG', IBIRITE);
+  assert.equal(foraRaio.length, 0);
+
+  // (4) Sem endereço E sem coordenadas → fora (mesmo com coordenadas da cidade disponíveis).
+  const semNada = places.filtrarPorLocalidade([
+    base({ placeId: 'sem-end', endereco: null }),
+  ], 'Ibirité', 'MG', IBIRITE);
+  assert.equal(semNada.length, 0);
 });
 
 test('link wa.me codifica acentos, R$, m² e parênteses', () => {
@@ -238,11 +275,23 @@ test('ponta a ponta Goiânia: candidatos gravados e mensagem companheira sem tel
   assert.equal(cands.length, 5);
   assert.ok(cands.every((c) => c.status === 'sugerido' && c.servico === 'muro' && c.leadId === lead.id));
 
-  const msg = await prisma.outboundMessage.findUnique({ where: { key: `captacao-msg:lead:${lead.id}` } });
+  // Fase 17: a lista ao operador sai pelo MODELO captacao_candidatos_operador (kind CAPTACAO_OP).
+  const msg = await prisma.outboundMessage.findUnique({ where: { key: `captacao-op:lead:${lead.id}` } });
   assert.ok(msg);
-  assert.equal(msg.kind, 'TEXT');
+  assert.equal(msg.kind, 'CAPTACAO_OP');
   assert.equal(msg.recipient, OWNER_NAC);
-  const texto = msg.payload.text;
+  // Parâmetros do modelo: serviço, Cidade/UF, lista (uma linha só), link do painel.
+  assert.equal(msg.payload.cidadeUf, 'Goiânia/GO');
+  assert.ok(msg.payload.painelUrl.includes('/admin/painel'));
+  const lista = msg.payload.lista;
+  assert.ok(!/[\n\t]/.test(lista)); // sem quebra de linha nem tabulação
+  assert.ok(!/ {5,}/.test(lista)); // nunca mais de 4 espaços seguidos
+  assert.ok(lista.length <= 700);
+  assert.ok(lista.includes('wa.me/55'));
+  assert.ok(lista.includes('código'));
+  assert.ok(!lista.includes('11987654321')); // nunca o telefone do cliente
+  // Texto livre de fallback (tentado 1x se o modelo falhar): tem os dados do pedido e nenhum telefone do cliente.
+  const texto = msg.payload.texto;
   assert.ok(texto.includes('Goiânia/GO'));
   assert.ok(texto.includes('84 m²'));
   assert.ok(texto.includes('R$ 9.398'));
@@ -274,7 +323,7 @@ test('idempotente: reprocessar não duplica candidatos nem a mensagem', async ()
   await processarCaptacao(lead.id);
   await processarCaptacao(lead.id);
   assert.equal(await prisma.candidatoCaptacao.count(), 5);
-  assert.equal(await prisma.outboundMessage.count({ where: { key: `captacao-msg:lead:${lead.id}` } }), 1);
+  assert.equal(await prisma.outboundMessage.count({ where: { key: `captacao-op:lead:${lead.id}` } }), 1);
 });
 
 // --------------------------------------------------------------------------
@@ -364,12 +413,12 @@ test('companheira não é enviada se o pedido foi atendido entre a busca e o env
   await criarCidade();
   const lead = await criarPedido();
   await processarCaptacao(lead.id);
-  const msgKey = `captacao-msg:lead:${lead.id}`;
+  const msgKey = `captacao-op:lead:${lead.id}`;
   assert.ok(await prisma.outboundMessage.findUnique({ where: { key: msgKey } }));
   const pro = await prisma.professional.create({ data: { nome: 'Pro', whatsapp: '62999887766', territorySlug: 'goiania-go', verifiedAt: new Date() } });
   await prisma.leadDelivery.create({ data: { leadId: lead.id, professionalId: pro.id, tipo: 'GRATIS', estado: 'ENTREGUE' } });
   assert.equal(await captacaoAindaValida(lead.id), false);
-  await processarOutbox(); // descarta a companheira em vez de enviá-la
+  await processarOutbox(); // descarta a lista ao operador em vez de enviá-la
   assert.equal(await prisma.outboundMessage.findUnique({ where: { key: msgKey } }), null);
 });
 
@@ -734,7 +783,7 @@ test('companheira: createdAt = data de obtenção do conteúdo (expira pela obte
   await criarCidade();
   const lead = await criarPedido();
   await processarCaptacao(lead.id); // busca fresca: createdAt ~ agora
-  const fresca = await prisma.outboundMessage.findUnique({ where: { key: `captacao-msg:lead:${lead.id}` } });
+  const fresca = await prisma.outboundMessage.findUnique({ where: { key: `captacao-op:lead:${lead.id}` } });
   assert.ok(Date.now() - fresca.createdAt.getTime() < 5000);
   // Reaproveitando o cache recuado 29 dias, a companheira nasce com createdAt de 29 dias atrás.
   const dataCache = new Date(Date.now() - 29 * 86400000);
@@ -743,7 +792,7 @@ test('companheira: createdAt = data de obtenção do conteúdo (expira pela obte
   await prisma.outboundMessage.deleteMany();
   const lead2 = await criarPedido({ whatsapp: '11955558888' });
   await processarCaptacao(lead2.id);
-  const doCache = await prisma.outboundMessage.findUnique({ where: { key: `captacao-msg:lead:${lead2.id}` } });
+  const doCache = await prisma.outboundMessage.findUnique({ where: { key: `captacao-op:lead:${lead2.id}` } });
   assert.equal(doCache.createdAt.getTime(), dataCache.getTime()); // obtenção original
 });
 
@@ -763,6 +812,125 @@ test('dry-run imprime a mensagem sem tocar banco nem outbox', async () => {
   assert.equal(await prisma.candidatoCaptacao.count(), 0);
   assert.equal(await prisma.captacaoBuscaCache.count(), 0);
   assert.equal(await prisma.outboundMessage.count(), 0);
+});
+
+// --------------------------------------------------------------------------
+// 10) Lista ao operador pelo MODELO (fase 17): 4 parâmetros, truncamento e fallback
+// --------------------------------------------------------------------------
+test('listaCandidatosOperador: uma linha só, sanitizada, truncada por candidato inteiro (~700)', () => {
+  const cand = (i, nome) => ({ placeId: 'p' + i, nome, telefone: '629910000' + (10 + i), celular: true, nota: 4.8, avaliacoes: 23, endereco: null, mapsUri: null, codigo: 'cod' + i });
+  const lista = convite.listaCandidatosOperador([
+    cand(1, 'Construções\nSilva\tLtda    com    muitos    espaços'),
+    cand(2, 'Reformas Centro'),
+  ]);
+  assert.ok(!/[\n\t]/.test(lista)); // sem quebra de linha nem tabulação
+  assert.ok(!/ {5,}/.test(lista)); // nunca mais de 4 espaços seguidos
+  assert.ok(lista.includes('1)') && lista.includes('wa.me/55') && lista.includes('código cod1'));
+
+  // Truncamento por candidato inteiro: com nomes enormes, não estoura 700 e não corta um candidato no meio.
+  const enormes = Array.from({ length: 5 }, (_, i) => cand(i, 'Nome Enorme '.repeat(30) + i));
+  const l2 = convite.listaCandidatosOperador(enormes);
+  assert.ok(l2.length <= 700);
+  // Só entram candidatos inteiros: todo "n)" presente tem seu "código codN".
+  for (const m of l2.matchAll(/(\d)\)/g)) assert.ok(l2.includes('código cod' + (Number(m[1]) - 1)));
+});
+
+test('operador: a lista sai pelo modelo captacao_candidatos_operador com 4 parâmetros sem quebra de linha', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id);
+  await processarOutbox(); // envia a CAPTACAO_OP pelo modelo
+  const envio = calls.find((c) => c.host === 'graph.facebook.com' && c.body && c.body.type === 'template');
+  assert.ok(envio);
+  assert.equal(envio.body.template.name, 'captacao_candidatos_operador');
+  assert.equal(envio.body.to.startsWith('55'), true);
+  const params = envio.body.template.components[0].parameters;
+  assert.equal(params.length, 4);
+  for (const p of params) {
+    assert.equal(p.type, 'text');
+    assert.ok(typeof p.text === 'string' && p.text.length > 0); // não vazio
+    assert.ok(!/[\n\t]/.test(p.text)); // sem quebra de linha nem tabulação
+    assert.ok(!/ {5,}/.test(p.text)); // nunca mais de 4 espaços seguidos
+  }
+  assert.ok(params[3].text.includes('/admin/painel'));
+  assert.ok(!params.some((p) => p.text.includes('11987654321'))); // nunca o telefone do cliente
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `captacao-op:lead:${lead.id}` } })).state, 'SENT');
+});
+
+test('operador: modelo recusado (não retentável) cai no texto livre uma vez; os dois falhando → REVIEW', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id);
+  // Abre a janela de 24 h do operador (texto livre funciona) e recusa o modelo de forma não retentável.
+  await prisma.contatoWhatsapp.create({ data: { whatsapp: '55' + OWNER_NAC, ultimaEntradaEm: new Date() } }).catch(() => {});
+  graphMode = 'op_fail_4xx';
+  await processarOutbox();
+  const envios = calls.filter((c) => c.host === 'graph.facebook.com');
+  assert.ok(envios.some((c) => c.body.type === 'template')); // tentou o modelo
+  assert.ok(envios.some((c) => c.body.type === 'text')); // caiu no texto livre
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `captacao-op:lead:${lead.id}` } })).state, 'SENT');
+});
+
+test('operador: modelo recusado e janela fechada (texto livre também falha) → REVIEW, sem laço', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id);
+  // Janela do operador FECHADA (nenhuma entrada registrada): o texto livre fora da janela não vale.
+  // Para o texto livre falhar no teste, derrubamos o envio de texto respondendo 400 do graph.
+  graphMode = 'op_fail_4xx';
+  const fetchOriginal = global.fetch;
+  global.fetch = async (url, init) => {
+    const u = new URL(url);
+    if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) {
+      calls.push({ host: u.hostname, path: u.pathname, body: init && init.body ? JSON.parse(init.body) : null });
+      return new Response(JSON.stringify({ error: { code: 131 } }), { status: 400 }); // tudo recusado
+    }
+    return fetchOriginal(url, init);
+  };
+  await processarOutbox();
+  global.fetch = fetchOriginal;
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `captacao-op:lead:${lead.id}` } })).state, 'REVIEW');
+});
+
+test('recuperação única: captacao-msg em REVIEW (≤7 dias, pedido aberto) vira captacao-op uma vez só', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await processarCaptacao(lead.id); // cria candidatos + captacao-op
+  await prisma.outboundMessage.deleteMany({ where: { key: { startsWith: 'captacao-op:' } } }); // simula fase 15/16
+  // Companheira legada em REVIEW, criada há 2 dias.
+  await prisma.outboundMessage.create({ data: { key: `captacao-msg:lead:${lead.id}`, recipient: OWNER_NAC, kind: 'TEXT',
+    payload: { text: 'legado' }, state: 'REVIEW', createdAt: new Date(Date.now() - 2 * 86400000) } });
+  const r1 = await recuperarListaOperador();
+  assert.equal(r1.recuperadas, 1);
+  const op = await prisma.outboundMessage.findUnique({ where: { key: `captacao-op:lead:${lead.id}` } });
+  assert.ok(op && op.kind === 'CAPTACAO_OP');
+  assert.ok(op.payload.lista.includes('wa.me/55'));
+  // A antiga foi marcada SENT (sai do conjunto de recuperação).
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `captacao-msg:lead:${lead.id}` } })).state, 'SENT');
+  // Segunda rodada: não repete para o mesmo pedido.
+  const r2 = await recuperarListaOperador();
+  assert.equal(r2.recuperadas, 0);
+});
+
+test('recuperação única: NÃO recupera companheira com mais de 7 dias nem pedido resolvido', async () => {
+  await criarCidade();
+  // (a) > 7 dias
+  const velho = await criarPedido();
+  await processarCaptacao(velho.id);
+  await prisma.outboundMessage.deleteMany({ where: { key: { startsWith: 'captacao-op:' } } });
+  await prisma.outboundMessage.create({ data: { key: `captacao-msg:lead:${velho.id}`, recipient: OWNER_NAC, kind: 'TEXT',
+    payload: { text: 'legado' }, state: 'REVIEW', createdAt: new Date(Date.now() - 8 * 86400000) } });
+  // (b) pedido resolvido (com entrega), companheira recente
+  const resolvido = await criarPedido({ whatsapp: '11955550000' });
+  await processarCaptacao(resolvido.id);
+  await prisma.outboundMessage.deleteMany({ where: { key: { startsWith: 'captacao-op:' } } });
+  const pro = await prisma.professional.create({ data: { nome: 'Pro', whatsapp: '62977776666', territorySlug: 'goiania-go', verifiedAt: new Date() } });
+  await prisma.leadDelivery.create({ data: { leadId: resolvido.id, professionalId: pro.id, tipo: 'GRATIS', estado: 'ENTREGUE' } });
+  await prisma.outboundMessage.create({ data: { key: `captacao-msg:lead:${resolvido.id}`, recipient: OWNER_NAC, kind: 'TEXT',
+    payload: { text: 'legado' }, state: 'REVIEW', createdAt: new Date(Date.now() - 1 * 86400000) } });
+  const r = await recuperarListaOperador();
+  assert.equal(r.recuperadas, 0);
+  assert.equal(await prisma.outboundMessage.count({ where: { key: { startsWith: 'captacao-op:' } } }), 0);
 });
 
 test('dadosConviteDoLead deriva serviço, tamanho e faixa do pedido', async () => {

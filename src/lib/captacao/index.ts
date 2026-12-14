@@ -13,14 +13,15 @@ import { randomBytes } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db";
 import { getCidade } from "../data/cidades";
-import { getOficioAtivo } from "../../oficios";
+import { getOficioAtivo, SITE_URL } from "../../oficios";
 import { normalizarWhatsApp } from "../public-request";
 import { podeRepassar } from "../repasse";
 import { registrarEventoNegocio } from "../metricas/eventos";
+import { COORDENADAS } from "../data/coordenadas";
 import { captacaoAtiva, captacaoCacheDias, captacaoModeloCobranca } from "./config";
 export { captacaoAtiva } from "./config";
-import { buscarPlaces, rankear, type CandidatoBruto } from "./places";
-import { mensagemOperador, type CandidatoMensagem, type DadosConvite } from "./convite";
+import { buscarPlaces, rankear, filtrarPorLocalidade, type CandidatoBruto, type CoordCidade } from "./places";
+import { mensagemOperador, listaCandidatosOperador, sanitizarParametroMeta, type CandidatoMensagem, type DadosConvite } from "./convite";
 
 /** Estados de entrega que significam "já há profissional cuidando do pedido": não capta. */
 const ENTREGA_ATIVA = ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] as const;
@@ -119,6 +120,87 @@ export interface ResultadoCaptacao {
   candidatos: number;
 }
 
+/** Payload da lista ao operador pelo modelo (kind CAPTACAO_OP). 4 parâmetros do modelo + texto de fallback. */
+export interface PayloadOperador {
+  servico: string;   // {{1}} — serviço legível
+  cidadeUf: string;  // {{2}} — Cidade/UF
+  lista: string;     // {{3}} — candidatos numa linha só, truncado por candidato inteiro (~700)
+  painelUrl: string; // {{4}} — link do painel
+  texto: string;     // fallback em texto livre (mensagem companheira), tentado 1x se o modelo falhar
+}
+
+/** Monta os parâmetros do modelo captacao_candidatos_operador + o texto livre de fallback. */
+export function montarPayloadOperador(dados: DadosConvite & { servicoSlug?: string }, candidatos: CandidatoMensagem[], modelo = captacaoModeloCobranca()): PayloadOperador {
+  return {
+    servico: sanitizarParametroMeta(dados.servico).slice(0, 120) || "Serviço",
+    cidadeUf: sanitizarParametroMeta(`${dados.cidade}/${dados.uf}`).slice(0, 120) || "—",
+    lista: listaCandidatosOperador(candidatos),
+    painelUrl: `${SITE_URL}/admin/painel`,
+    texto: mensagemOperador(dados, candidatos, modelo).slice(0, 3900),
+  };
+}
+
+/**
+ * Reconstrói o payload da lista ao operador a partir do banco (candidatos ainda COM conteúdo). Devolve
+ * também a data de obtenção (base dos 30 dias). null quando o pedido não dá cidade ou não há candidato com
+ * conteúdo. Usado na recuperação única das companheiras em REVIEW (fase 17).
+ */
+async function montarPayloadOperadorDeDB(leadId: string): Promise<{ payload: PayloadOperador; conteudoObtidoEm: Date } | null> {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+  if (!lead) return null;
+  const dados = dadosConviteDoLead(lead);
+  if (!dados) return null;
+  const rows = await prisma.candidatoCaptacao.findMany({
+    where: { territorySlug: dados.territorySlug, servico: dados.servicoSlug, status: { in: ["sugerido", "contatado"] }, telefone: { not: "" } },
+    orderBy: { updatedAt: "desc" }, take: 20,
+  });
+  const persistidos: CandidatoMensagem[] = rows.map((c) => ({
+    placeId: c.placeId, nome: c.nome, telefone: c.telefone, celular: c.telefone.length === 11,
+    nota: c.nota, avaliacoes: c.avaliacoes, endereco: c.endereco, mapsUri: c.mapsUri, codigo: c.codigo,
+  }));
+  if (!persistidos.length) return null;
+  const persistidosRank = rankear(persistidos as unknown as CandidatoBruto[]).map((c) =>
+    persistidos.find((p) => p.placeId === c.placeId)!);
+  const conteudoObtidoEm = rows.reduce<Date>((min, c) => {
+    const d = c.conteudoObtidoEm ?? c.createdAt;
+    return d < min ? d : min;
+  }, new Date());
+  return { payload: montarPayloadOperador(dados, persistidosRank), conteudoObtidoEm };
+}
+
+/**
+ * Recuperação ÚNICA (fase 17): companheiras em REVIEW (texto, chave captacao-msg:*, do legado fase 15/16)
+ * criadas nos últimos 7 dias, cujo pedido segue aberto/sem profissional e cujos candidatos ainda têm
+ * conteúdo, são reenfileiradas UMA vez pelo caminho do MODELO (chave nova captacao-op:lead:<leadId>,
+ * idempotente — skipDuplicates). A companheira antiga é marcada SENT para nunca repetir. Sem PII no evento.
+ */
+export async function recuperarListaOperador(limite = 50): Promise<{ recuperadas: number }> {
+  const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+  if (!operador) return { recuperadas: 0 };
+  const seteDias = new Date(Date.now() - 7 * 86400000);
+  const emReview = await prisma.outboundMessage.findMany({
+    where: { kind: "TEXT", state: "REVIEW", key: { startsWith: "captacao-msg:lead:" }, createdAt: { gte: seteDias } },
+    take: limite,
+  }).catch(() => []);
+  let recuperadas = 0;
+  for (const msg of emReview) {
+    try {
+      const leadId = msg.key.split(":")[2];
+      if (!leadId || !(await captacaoAindaValida(leadId))) continue;
+      const montado = await montarPayloadOperadorDeDB(leadId);
+      if (!montado) continue;
+      const r = await prisma.outboundMessage.createMany({
+        skipDuplicates: true,
+        data: [{ key: `captacao-op:lead:${leadId}`, recipient: operador, kind: "CAPTACAO_OP", payload: { leadId, ...montado.payload }, createdAt: montado.conteudoObtidoEm }],
+      });
+      // Nunca repetir para o mesmo pedido: a antiga sai do conjunto de recuperação (SENT) mesmo se já existia a captacao-op.
+      await prisma.outboundMessage.update({ where: { key: msg.key }, data: { state: "SENT" } }).catch(() => {});
+      if (r.count) { recuperadas++; await registrarEventoNegocio({ tipo: "captacao_operador_recuperado", leadId }).catch(() => {}); }
+    } catch { console.error("[captacao] recuperação da lista ao operador falhou para uma mensagem"); }
+  }
+  return { recuperadas };
+}
+
 /**
  * Processa a captação de um pedido (job CAPTACAO). Revalida que o pedido segue sem profissional, busca
  * candidatos (cache ou Places), aplica exclusões/ranking, grava os candidatos e enfileira a mensagem
@@ -149,12 +231,14 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
     // SEMPRE recalculados (profissionais e recusas mudam no tempo), nunca cacheados.
     // `conteudoObtidoEm`: quando o conteúdo do Google desta rodada foi obtido. Busca fresca = agora; cache =
     // a data da busca original (fase 16, base da janela de 30 dias da limpeza — ver limparCaptacaoAntiga).
+    const coord = COORDENADAS[dados.territorySlug];
+    const coordCidade: CoordCidade | null = coord ? { lat: coord.lat, lon: coord.lon } : null;
     const cacheHit = await lerCache(dados.territorySlug, dados.servicoSlug);
     let normalizados: CandidatoBruto[];
     let conteudoObtidoEm: Date;
     if (cacheHit === null) {
       const agora = new Date();
-      const res = await buscarPlaces({ servico: dados.servico, cidade: dados.cidade, uf: dados.uf });
+      const res = await buscarPlaces({ servico: dados.servico, cidade: dados.cidade, uf: dados.uf, coordCidade });
       if (!res.ok) return { motivo: "sem_candidatos", candidatos: 0 };
       normalizados = res.candidatos;
       conteudoObtidoEm = agora;
@@ -163,6 +247,10 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
       normalizados = cacheHit.candidatos;
       conteudoObtidoEm = cacheHit.buscadoEm;
     }
+    // Fase 17: reaplica o filtro de localidade na LEITURA — o cache legado (fase 15/16) pode ter guardado
+    // resultados aceitos só pelo token da UF; aqui eles caem pela regra nova (cidade por palavra ou ≤40 km).
+    // Em busca fresca é idempotente (já filtrado no buscarPlaces).
+    normalizados = filtrarPorLocalidade(normalizados, dados.cidade, dados.uf, coordCidade);
     if (!normalizados.length) return { motivo: "sem_candidatos", candidatos: 0 };
 
     // Exclui telefones de profissionais já cadastrados, candidatos TERMINAIS (recusou OU cadastrado, por
@@ -203,15 +291,15 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
     }
     if (!persistidos.length) return { motivo: "sem_candidatos", candidatos: 0 };
 
-    // Mensagem companheira ao operador (idempotente). Texto livre: fora da janela de 24 h a Meta pode
-    // recusar — vira REVIEW pelo fluxo normal do outbox; os candidatos continuam no painel do operador.
-    // `createdAt` = `conteudoObtidoEm`: a mensagem carrega nomes/telefones do Places e expira pela data de
-    // OBTENÇÃO do conteúdo (30 dias), não pela data de envio — ver limparCaptacaoAntiga e o guarda do outbox.
+    // Lista ao operador (fase 17): sai pelo MODELO captacao_candidatos_operador (do número oficial), que
+    // funciona FORA da janela de 24 h. O job carrega os 4 parâmetros do modelo E o texto livre de fallback
+    // (tentado uma vez se o modelo falhar de forma não retentável). `createdAt` = `conteudoObtidoEm`: carrega
+    // nomes/telefones do Places e expira pela OBTENÇÃO (30 dias) — ver limparCaptacaoAntiga e o guarda do outbox.
     const modelo = captacaoModeloCobranca();
-    const texto = mensagemOperador(dados, persistidos, modelo);
+    const payloadOp = montarPayloadOperador(dados, persistidos, modelo);
     await prisma.outboundMessage.createMany({
       skipDuplicates: true,
-      data: [{ key: `captacao-msg:lead:${leadId}`, recipient: operador, kind: "TEXT", payload: { text: texto.slice(0, 3900) }, createdAt: conteudoObtidoEm }],
+      data: [{ key: `captacao-op:lead:${leadId}`, recipient: operador, kind: "CAPTACAO_OP", payload: { leadId, ...payloadOp }, createdAt: conteudoObtidoEm }],
     });
     // Medição (fase 15): registra a captação e o modelo de cobrança usado, sem PII. Nunca quebra o fluxo.
     await registrarEventoNegocio({ tipo: "captacao_sugerida", territorySlug: dados.territorySlug, leadId,
@@ -268,6 +356,43 @@ export async function captacaoAindaValida(leadId: string): Promise<boolean> {
   }
 }
 
+/**
+ * Validação ESTRITA para o recrutamento (fase 17), usada no enfileiramento e no envio. Mais rígida que
+ * captacaoAindaValida (usada só para a lista ao operador): em DÚVIDA (erro de leitura) NÃO contata (defere),
+ * exige o pedido explicitamente AGUARDANDO profissional, sem entrega ativa, não próprio e NÃO nominal
+ * (mesmo com fallback liberado — a spec exclui nominais do recrutamento).
+ */
+export async function pedidoAbertoParaRecrutamento(leadId: string): Promise<boolean> {
+  try {
+    const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+    if (!lead || !podeRepassar(lead)) return false;
+    if (lead.deliveryState !== "WAITING_PROFESSIONAL") return false; // só aguardando profissional
+    if (lead.origem === "link_pedreiro") return false;              // contato próprio nunca capta
+    if (lead.preferredProfessionalId) return false;                 // nominal fica fora do recrutamento
+    const entrega = await prisma.leadDelivery.findFirst({ where: { leadId, estado: { in: [...ENTREGA_ATIVA] } }, select: { id: true } });
+    return !entrega;
+  } catch {
+    return false; // em dúvida, não contata
+  }
+}
+
+/**
+ * Há candidato TERMINAL (recusou/cadastrado/saiu) com o mesmo placeId OU telefone? Replica, para o
+ * recrutamento, as exclusões do ranking — assim uma outra linha recusada/cadastrada/saída com o mesmo
+ * lugar ou telefone impede o convite, não só a linha atual.
+ */
+export async function candidatoTerminalExiste(placeId: string, telefone: string): Promise<boolean> {
+  try {
+    const r = await prisma.candidatoCaptacao.findFirst({
+      where: { status: { in: ["recusou", "cadastrado", "saiu"] }, OR: [{ placeId }, ...(telefone ? [{ telefone }] : [])] },
+      select: { id: true },
+    });
+    return !!r;
+  } catch {
+    return true; // em dúvida, não contata
+  }
+}
+
 /** Retenção do conteúdo do Google na captação (fase 16): 30 dias. Teto fixo, não configurável para cima. */
 export const CAPTACAO_RETENCAO_DIAS = 30;
 
@@ -277,7 +402,7 @@ export const CAPTACAO_RETENCAO_DIAS = 30;
  * mas sem NENHUM dado do Google: nada de nome, telefone, nota, avaliações, endereço ou mapsUri. O `leadId`
  * também é desvinculado: aponta para o pedido do CLIENTE e não é uma chave de retenção do candidato.
  */
-const CONTEUDO_GOOGLE_APAGADO = { nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null, leadId: null } as const;
+const CONTEUDO_GOOGLE_APAGADO = { nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null, leadId: null, conviteToken: null } as const;
 
 /** Tamanho máximo de cada lote da limpeza (evita um UPDATE/DELETE único gigante na 1ª execução). */
 const LOTE_LIMPEZA = 500;
@@ -372,7 +497,9 @@ async function vincularCadastradosLegados(): Promise<void> {
  */
 export async function limparCaptacaoAntiga(agora: Date = new Date()): Promise<void> {
   const limite = new Date(agora.getTime() - CAPTACAO_RETENCAO_DIAS * 86400000);
-  const naoCadastrado = ["sugerido", "contatado", "recusou"];
+  // Fase 17: convidado/interessado/saiu também são "não cadastrados" — apagam o conteúdo do Google. O
+  // opt-out durável fica em RecrutamentoContato (hash/placeId), que NÃO é tocado por esta limpeza.
+  const naoCadastrado = ["sugerido", "contatado", "recusou", "convidado", "interessado", "saiu"];
   let cache = 0, candidatos = 0, mensagens = 0;
 
   // (1) Cache expirado. Isolado: se falhar, a limpeza dos candidatos ainda roda.
@@ -396,10 +523,19 @@ export async function limparCaptacaoAntiga(agora: Date = new Date()): Promise<vo
     candidatos += await apagarConteudoEmLotes({ status: "cadastrado", telefone: { not: "" } });
   } catch { console.error("[captacao] limpeza de candidatos cadastrados falhou"); }
 
-  // (4) Mensagens companheiras vencidas (nomes/telefones do Places), em qualquer estado.
+  // (4) Mensagens que carregam conteúdo do Google, vencidas (em qualquer estado): a companheira legada
+  // (captacao-msg:*), a lista ao operador pelo modelo (captacao-op:*, fase 17) e os jobs de recrutamento
+  // (recrut:*, fase 17, com o telefone do candidato no recipient). Todas pela data de OBTENÇÃO (createdAt).
   try {
-    mensagens = await apagarMensagensEmLotes({ key: { startsWith: "captacao-msg:" }, createdAt: { lt: limite } });
-  } catch { console.error("[captacao] limpeza das mensagens companheiras falhou"); }
+    mensagens = await apagarMensagensEmLotes({
+      createdAt: { lt: limite },
+      OR: [
+        { key: { startsWith: "captacao-msg:" } },
+        { key: { startsWith: "captacao-op:" } },
+        { key: { startsWith: "recrut:" } },
+      ],
+    });
+  } catch { console.error("[captacao] limpeza das mensagens com conteúdo do Google falhou"); }
 
   if (cache || candidatos || mensagens) {
     console.log(`[captacao] retenção: ${cache} cache(s), ${candidatos} candidato(s) e ${mensagens} mensagem(ns) companheira(s) limpos`);
@@ -419,10 +555,40 @@ export async function marcarCandidatoCadastrado(whatsapp: string): Promise<void>
   try {
     const prof = await prisma.professional.findUnique({ where: { whatsapp }, select: { id: true } });
     await prisma.candidatoCaptacao.updateMany({
-      where: { telefone: whatsapp, status: { in: ["sugerido", "contatado"] } },
+      // Fase 17: inclui convidado/interessado (quem passou pelo recrutamento e cadastrou com o mesmo telefone).
+      where: { telefone: whatsapp, status: { in: ["sugerido", "contatado", "convidado", "interessado"] } },
       data: { status: "cadastrado", ...(prof ? { professionalId: prof.id } : {}), ...CONTEUDO_GOOGLE_APAGADO },
     });
   } catch {
     console.error("[captacao] não foi possível marcar candidato como cadastrado");
+  }
+}
+
+/** Formato do token de convite (ref): alta entropia, 32 hex (randomBytes(16)). Distinto do `codigo`. */
+export const CONVITE_TOKEN_RE = /^[a-f0-9]{32}$/;
+
+/** Gera um token de convite novo (uso único) para o link de cadastro do recrutamento. */
+export function novoConviteToken(): string {
+  return randomBytes(16).toString("hex");
+}
+
+/**
+ * Vincula um candidato ao cadastro pelo REF do convite (fase 17): o `conviteToken` de ALTA ENTROPIA e USO
+ * ÚNICO, distinto do `codigo` do operador. Só vincula a linha dona EXATA desse token (não dá para adivinhar
+ * nem apontar o código do operador para a linha de um terceiro). Marca cadastrado + professionalId, remove
+ * o conteúdo do Google (fase 16) e ZERA o token (uso único). Best-effort, nunca lança. O telefone do
+ * cadastro já passou pela verificação da Meta no fluxo de confirmação.
+ */
+export async function vincularCandidatoPorRef(token: string, whatsapp: string): Promise<void> {
+  try {
+    if (!CONVITE_TOKEN_RE.test(token)) return; // ref inválido é ignorado sem erro
+    const prof = await prisma.professional.findUnique({ where: { whatsapp }, select: { id: true } });
+    if (!prof) return;
+    await prisma.candidatoCaptacao.updateMany({
+      where: { conviteToken: token, status: { in: ["sugerido", "contatado", "convidado", "interessado"] } },
+      data: { status: "cadastrado", professionalId: prof.id, ...CONTEUDO_GOOGLE_APAGADO },
+    });
+  } catch {
+    console.error("[captacao] não foi possível vincular candidato pelo ref");
   }
 }

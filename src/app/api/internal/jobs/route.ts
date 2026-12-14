@@ -15,7 +15,8 @@ import { carregarQualidadeWhatsapp, monitorarQualidadeWhatsappSeDevido } from ".
 import { perguntarFechamentosDevidos } from "../../../../lib/metricas/fechamento";
 import { processarAlertasSeDevido } from "../../../../lib/metricas/alertas";
 import { atualizarCelulasSeDevido } from "../../../../lib/celulas/worker";
-import { processarCaptacoesPendentes, limparCaptacaoAntiga } from "../../../../lib/captacao";
+import { processarCaptacoesPendentes, limparCaptacaoAntiga, recuperarListaOperador } from "../../../../lib/captacao";
+import { enfileirarRecrutamentoPendente } from "../../../../lib/captacao/recrutamento";
 
 /** Limite de segurança de pedidos distribuídos por execução do worker. */
 function maxDistribuicaoPorExecucao(): number {
@@ -62,10 +63,18 @@ export async function POST(req: NextRequest) {
     await expirarConvites();
     const cities = await prisma.territory.findMany({ where: { assinaturaAtiva: true }, take: 100 });
     for (const city of cities) await notificarFilaCidade(city.slug);
-    const result = await processarOutbox();
+    let result = await processarOutbox();
     // Captação sob demanda (fase 15): drena os jobs CAPTACAO (busca no Places, até 8 s cada) SÓ aqui, no
     // worker — nunca no webhook. A mensagem companheira enfileirada sai no próximo passo do outbox.
     await processarCaptacoesPendentes();
+    // Fase 17: recuperação ÚNICA das companheiras em REVIEW (reenfileira pela lista do modelo) e
+    // enfileiramento do recrutamento automático (candidatos sugeridos de pedidos abertos, atrás da flag).
+    await recuperarListaOperador();
+    await enfileirarRecrutamentoPendente();
+    // Segunda passada do outbox NO MESMO ciclo: envia a lista ao operador (modelo) e os convites do
+    // recrutamento recém-enfileirados, sem esperar o próximo worker. O teto/horário são aplicados no envio.
+    // incluirRecrutamento: convites de candidato só saem pelo WORKER (nunca pelo webhook).
+    result = await processarOutbox({ incluirRecrutamento: true });
     await prisma.requestLimit.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     await prisma.verificationRequest.deleteMany({ where: { expiresAt: { lt: new Date(Date.now() - 86400000) } } });
     // Sessões do painel do operador (fase 7) expiradas: sem utilidade, apaga.

@@ -311,6 +311,60 @@ Sem telefone de cliente e sem afirmar consentimento algum. Env var opcional: `WH
 (default `aviso_operador_foto`). Enquanto ele não estiver aprovado na Meta, o aviso de foto **fora** da janela
 de 24 h fica em revisão na outbox; o aviso **dentro** da janela é texto livre e não depende deste modelo.
 
+### Modelos da captação de ponta a ponta (fase 17)
+
+Dois modelos novos, idioma **Português (BR)**, nomes fixos (sobrescrevíveis por env). O corpo abaixo é o
+que foi submetido à Meta — mantenha-o exato.
+
+#### `captacao_candidatos_operador` (UTILITY) — lista ao operador
+
+Sai do **número oficial**, para `OWNER_ALERT_WHATSAPP`, e funciona **fora da janela de 24 h**. 4 parâmetros.
+
+```
+Aviso ao operador — PedreirosBR. Pedido sem profissional cadastrado: {{1}} em {{2}}. Candidatos locais encontrados: {{3}}. Para ver todos e marcar o resultado, acesse {{4}} ou responda CONTATADO ou RECUSOU seguido do código.
+```
+
+- `{{1}}` → serviço, ex.: `Construção de muro`
+- `{{2}}` → Cidade/UF, ex.: `Ibirité/MG`
+- `{{3}}` → lista numa linha só (até ~700 caracteres, truncada por candidato inteiro), ex.:
+  `1) Construções Silva, nota 4,8 (23 avaliações), wa.me/5531999990000, código K7P2Q; 2) …`
+- `{{4}}` → `https://pedreirosbr.com.br/admin/painel`
+
+Regras de parâmetro da Meta respeitadas pelo código: sem quebra de linha, sem tabulação, sem mais de 4
+espaços seguidos, não vazio. Env opcional: `WHATSAPP_TEMPLATE_CAPTACAO_OPERADOR`
+(default `captacao_candidatos_operador`). Enquanto o modelo não estiver aprovado, a lista fora da janela cai
+no texto livre (uma vez) e, se também falhar, fica em revisão — ver `docs/CAPTACAO_SOB_DEMANDA.md`.
+
+#### `convite_profissional_captacao` (MARKETING) — convite ao candidato
+
+Sai **sempre pelo SEGUNDO número** (recrutamento), **nunca** pelo oficial. Corpo com 2 parâmetros, **rodapé
+fixo** e **dois botões de resposta rápida**: `SIM` e `SAIR`.
+
+```
+Olá! Aqui é o PedreirosBR, site que liga clientes a pedreiros da região. Entrou um pedido de orçamento de {{1}} em {{2}} e ainda não temos profissional cadastrado aí. Você atende esse tipo de serviço? O cadastro é gratuito. Responda SIM para receber o link de cadastro ou SAIR para não receber mais mensagens.
+```
+
+- `{{1}}` → serviço · `{{2}}` → Cidade/UF · **nunca** telefone/nome/endereço do cliente.
+- Env opcional: `WHATSAPP_TEMPLATE_RECRUTAMENTO` (default `convite_profissional_captacao`).
+
+#### Segundo número (recrutamento)
+
+Registre um **segundo número** na **mesma WABA** e na Cloud API (passos 4–5), separado do oficial. Copie o
+**Phone Number ID** dele para `WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID`. O número oficial **nunca** fala com
+candidato; se o id de recrutamento faltar ou for igual ao oficial, nada é enviado a candidato. Para ligar o
+recrutamento depois dos modelos aprovados: `CAPTACAO_RECRUTAMENTO_HABILITADO=true`. O webhook é o **mesmo**
+endpoint e a **mesma** assinatura (`WHATSAPP_APP_SECRET`); o roteamento é por `metadata.phone_number_id`.
+
+Dois limites protegem o número de recrutamento (aplicados no envio, horário de Brasília):
+
+- `CAPTACAO_RECRUTAMENTO_MAX_DIA` (padrão 20; faixa 1–100): teto de convites por dia.
+- `CAPTACAO_RECRUTAMENTO_HORARIO` (padrão `8-20`): só envia dentro dessa janela; fora dela, o convite fica
+  para a próxima janela (não perde).
+
+Começar com um teto baixo (ex.: 20/dia) e a janela comercial protege a qualidade e a reputação do número
+novo. Convites são enviados **só pelo worker** (nunca por um webhook), e cada candidato recebe no máximo
+**um** convite — para sempre.
+
 ## 9. Webhook — receber o "QUERO" do pedreiro
 
 Para o ciclo fechar (convite → resposta → interessado), cadastre o webhook:

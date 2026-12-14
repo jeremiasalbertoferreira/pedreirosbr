@@ -2,9 +2,13 @@
 
 Quando um pedido autorizado cai numa cidade **sem profissional apto**, o sistema busca sozinho,
 de forma **assíncrona**, candidatos locais (pedreiros/empreiteiros) na **Google Places API (New)** e
-entrega ao **operador** os melhores, com link `wa.me` pronto. **O operador decide chamar.** Nada é
-enviado automaticamente a candidato, e o telefone do cliente **nunca** sai para candidato/profissional
+entrega ao **operador** os melhores, com link `wa.me` pronto. Na fase 15, **o operador decide chamar** e
+nada é enviado automaticamente a candidato. O telefone do cliente **nunca** sai para candidato/profissional
 não cadastrado.
+
+> **Fase 17:** há agora um **recrutamento automático OPCIONAL** (desligado por padrão, atrás de flag), que
+> contata o candidato sozinho por um **número SEPARADO** do oficial — ver "Ponta a ponta (fase 17)" mais
+> abaixo. O número oficial continua sem nunca falar com candidato.
 
 É um complemento ao aviso ao operador de hoje: o aviso continua saindo **exatamente igual** (mesmo
 template `aviso_operador`, mesmos 4 parâmetros). A busca roda fora do caminho do pedido e, se der errado,
@@ -97,9 +101,17 @@ está na base principal), e o dry-run aceita cidade/UF arbitrários. A **captaç
 pedidos** herda o catálogo de cidades já existente do produto — ampliar esse catálogo é tema de outra
 fase (fora do escopo da 15, que não altera o comportamento de produção além do pedido).
 
-Para não sugerir negócio de outro município, os resultados do Places são filtrados pela localidade (o
-endereço precisa conter o nome da cidade ou o token da UF); candidatos sem endereço informado são mantidos
-(o operador vê o restante e decide).
+**Filtro de localidade (fase 17, mais estrito).** A `field mask` do Places inclui `places.location`. Um
+candidato só é mantido quando:
+
+1. o **endereço contém o nome da cidade do pedido por palavra inteira**, sem acento (ex.: `ibirite` **não**
+   casa `ibiritepe`); **ou**
+2. há **coordenadas do candidato e da cidade** do pedido e a **distância é ≤ 40 km** (o mesmo raio do
+   roteamento, `ROTEAMENTO_RAIO_KM`; reutiliza a `distanciaKm` de `src/lib/roteamento.ts`).
+
+A aceitação **só pelo token da UF foi removida**: UF igual não basta. Candidato **sem a cidade no endereço e
+sem coordenadas** (inclusive sem endereço **e** sem coordenadas) **fica de fora**. Era por esse motivo que um
+negócio de Belo Horizonte aparecia num pedido de Ibirité (token "MG"); agora não aparece.
 
 ## Dry-run (sem efeito colateral)
 
@@ -163,13 +175,114 @@ cadastrado, candidato recusou, telefone do próprio cliente) e o ranking são se
 a linha some do painel (fica só no banco como `place_id`/status/datas) e os comandos `CONTATADO`/`RECUSOU`
 pelo código respondem com um rótulo neutro quando o nome já foi removido.
 
+## Ponta a ponta (fase 17)
+
+A fase 17 fecha o ciclo: lista ao operador por **modelo** (funciona fora da janela de 24 h), filtro de
+localidade mais estrito e **recrutamento automático** do candidato por um **número SEPARADO** do oficial.
+
+### 1. Lista ao operador pelo modelo
+
+A mensagem ao operador com os candidatos passa a sair pelo modelo `captacao_candidatos_operador` (UTILITY,
+do **número oficial**, para `OWNER_ALERT_WHATSAPP`), que funciona **fora da janela de 24 h**. O job de
+outbox (`kind` `CAPTACAO_OP`, chave `captacao-op:lead:<leadId>`) carrega os 4 parâmetros do modelo
+(serviço, Cidade/UF, lista numa linha só truncada por candidato inteiro em ~700 caracteres, link do painel)
+**e** o texto livre de fallback. No envio:
+
+1. tenta o **modelo**; se der certo → `SENT`;
+2. se o modelo falhar de forma **não retentável** (ex.: ainda não aprovado), tenta **uma vez** o texto
+   livre (só vale se a janela estiver aberta);
+3. os dois falhando → `REVIEW` (sem laço). Falha **retentável** (429/5xx) segue a política do outbox.
+
+A revalidação no envio continua (pedido atendido/cancelado → descarta) e o painel segue como estava.
+
+**Recuperação única.** No worker, companheiras **legadas** (`captacao-msg:*`) em `REVIEW` criadas nos
+últimos **7 dias**, cujo pedido segue aberto e sem profissional e cujos candidatos ainda têm conteúdo, são
+reenfileiradas **uma vez** pelo caminho do modelo (chave nova `captacao-op:lead:<leadId>`, idempotente). A
+antiga é marcada `SENT` para nunca repetir.
+
+### 2. Recrutamento automático (atrás de flag, número separado)
+
+Quando ligado, logo depois de a captação gravar os candidatos (e para candidatos `sugerido` já existentes de
+pedidos abertos, varridos pelo worker), o sistema **convida o candidato sozinho** pelo modelo MARKETING
+`convite_profissional_captacao`, **sempre pelo número de recrutamento** — **nunca** pelo número oficial.
+O convite leva só **serviço** e **Cidade/UF** (jamais o telefone do cliente), com dois botões (SIM/SAIR).
+
+Travas (todas aplicadas **no envio**, pelo outbox, `kind` `RECRUTAMENTO`, chave `recrut:cand:<candidatoId>`):
+
+- **Número separado obrigatório.** Sem `WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID`, ou se ele for **igual** ao
+  oficial, **nada** é enviado a candidato (motivo `recrutamento_sem_numero`). Não há fallback para o oficial.
+- **Uma tentativa por candidato, para sempre:** dedup por `placeId` **e** por telefone (HMAC), inclusive
+  entre pedidos diferentes, pela tabela durável `RecrutamentoContato`. Nunca reenvia após falha da Meta.
+- **Opt-out (SAIR/PARAR/NÃO QUERO/botão SAIR):** registro durável (`placeId` + HMAC do telefone), que
+  **sobrevive à limpeza de 30 dias** (não guarda nome nem telefone em claro). Quem saiu nunca mais recebe.
+- Só contata candidato ligado a um pedido **ainda aberto**, sem profissional e não nominal; revalidado no
+  envio. Nunca contata telefone de profissional cadastrado nem o do operador.
+- **Teto diário** (`CAPTACAO_RECRUTAMENTO_MAX_DIA`) e **janela de horário** (`CAPTACAO_RECRUTAMENTO_HORARIO`,
+  horário de Brasília) aplicados no envio: fora deles, o convite fica para a **próxima janela** (sem perder).
+- `status` do candidato: `convidado` → `interessado` (respondeu) → `cadastrado`, ou `saiu` (opt-out).
+
+### 3. Onboarding pelo número de recrutamento
+
+O webhook roteia por `entry[].changes[].value.metadata.phone_number_id`:
+
+- **oficial** (ou ausente, por compatibilidade) → tudo como hoje;
+- **recrutamento** → fluxo **isolado**: não executa comandos do oficial (QUERO, CONTATADO, cobrança…);
+- qualquer outro id → ignorado com 200.
+
+No fluxo de recrutamento: **SAIR** registra opt-out (persistido ANTES de confirmar) e responde uma vez; quem
+já fez opt-out **não recebe mais nenhuma resposta automática**, nem ao mandar SIM depois. **SIM/qualquer
+outra mensagem** (de quem não saiu) responde, do próprio número de recrutamento, com o **link de cadastro
+pré-preenchido** (`/para-pedreiros?ref=<conviteToken>&cidade=<slug>`), que pré-preenche a **cidade**. A
+mensagem é honesta: **não promete pedido nem quantidade** — o profissional *pode* receber pedidos
+compatíveis **quando houver**, se ativar o recebimento e verificar o número. Remetente desconhecido recebe o
+link **sem** pré-preenchimento (no máx. 1/24 h); no máximo **3 respostas automáticas por telefone a cada
+24 h** (um único limite por telefone).
+
+No cadastro, além do vínculo por telefone já existente, o **ref** vincula o candidato ao cadastro
+(`cadastrado` + `professionalId`, conteúdo do Google removido). O ref é o **`conviteToken`** do candidato:
+uma credencial **de alta entropia (32 hex), distinta do código do operador e de USO ÚNICO** (zerada ao
+vincular) — **nunca** id interno, nome nem dado do cliente, e a página **não** revela o nome do candidato.
+Parâmetro inválido é ignorado sem erro. O formulário de cadastro não tem campo de serviço (o pedreiro atende
+qualquer ofício), então o serviço não é pré-preenchido. Depois de cadastrado, **com o recebimento ativado e
+o número verificado**, os pedidos em espera num raio de **40 km** chegam ao novo profissional pelo
+roteamento de sempre; profissional não verificado nunca recebe o telefone do cliente.
+
+### Como ligar o recrutamento (ordem)
+
+1. **Número de recrutamento registrado na WABA e na Cloud API** (número SEPARADO do oficial, mesma WABA).
+2. **Modelos `APPROVED` na Meta:** `captacao_candidatos_operador` (UTILITY) e `convite_profissional_captacao`
+   (MARKETING, com os botões SIM/SAIR). Ver `docs/WHATSAPP_META_SETUP.md`.
+3. Definir `WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID` e `CAPTACAO_RECRUTAMENTO_HABILITADO=true`.
+
+### Variáveis de ambiente (fase 17)
+
+| Variável | Padrão | Efeito |
+| --- | --- | --- |
+| `WHATSAPP_TEMPLATE_CAPTACAO_OPERADOR` | `captacao_candidatos_operador` | Nome do modelo da lista ao operador. |
+| `CAPTACAO_RECRUTAMENTO_HABILITADO` | `false` | Só `true` liga o recrutamento. Sem número, nada é enviado mesmo ligado. |
+| `WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID` | — (ausente) | `phone_number_id` do número de recrutamento (≠ oficial). Ausente/igual ao oficial = nada a candidato (`recrutamento_sem_numero`). |
+| `WHATSAPP_TEMPLATE_RECRUTAMENTO` | `convite_profissional_captacao` | Nome do modelo do convite ao candidato. |
+| `CAPTACAO_RECRUTAMENTO_MAX_DIA` | `20` | Teto de convites por dia (dia em America/Sao_Paulo). Faixa 1–100; inválido → 20. |
+| `CAPTACAO_RECRUTAMENTO_HORARIO` | `8-20` | Só envia entre 8 h e 20 h de Brasília; fora disso fica para a próxima janela. |
+
+> O HMAC do opt-out/dedup usa `RETENCAO_PSEUDONIMO_SEGREDO` (o mesmo da retenção LGPD). Sem ele, cai num sal
+> aleatório estável guardado no `SystemState` (`recrutamento:pseudonimo-salt`) — documentado e seguro.
+
 ## Testes
 
 `npm run test:captacao` cobre: parsing/ranking do Places; normalização de telefone (DDD válido, celular
 com 9, fixo, DDI, inválidos) e codificação do `wa.me` (links decodificados, sem telefone do cliente);
-filtro de localidade; cache (hit/miss/expirado e **falha não vira cache negativo**); deduplicação
-(profissional cadastrado, recusou, place_id, telefone do próprio cliente); fail-safe (sem chave,
-429/timeout/500/vazio) com o aviso ao operador (template `aviso_operador`, 4 parâmetros) **inalterado nos
-quatro modos**; a busca **só no worker** (webhook não chama o Places); pedido nominal/`/ir` sem captação;
-revalidação da companheira no envio; limpeza/retenção; ponta a ponta de Goiânia; e o dry-run sem efeito
-colateral.
+**filtro de localidade da fase 17** (cidade por palavra inteira, ≤ 40 km por coordenadas, UF sozinha não
+basta, sem endereço e sem coordenadas sai); cache (hit/miss/expirado e **falha não vira cache negativo**);
+deduplicação (profissional cadastrado, recusou, place_id, telefone do próprio cliente); fail-safe (sem
+chave, 429/timeout/500/vazio) com o aviso ao operador (template `aviso_operador`, 4 parâmetros) **inalterado
+nos quatro modos**; a busca **só no worker**; pedido nominal/`/ir` sem captação; **lista ao operador pelo
+modelo com 4 parâmetros, truncamento, fallback modelo→texto→REVIEW e recuperação única**; limpeza/retenção
+(inclusive novos status e chaves); ponta a ponta de Goiânia; e o dry-run sem efeito colateral.
+
+`npm run test:recrutamento` cobre o recrutamento automático: flag desligada / sem número / número igual ao
+oficial → nada enviado; o envio usa o número de recrutamento e **nunca** o oficial; teto diário; horário;
+uma tentativa por candidato (placeId e telefone, entre pedidos); opt-out SAIR (texto e botão) que bloqueia e
+sobrevive à limpeza; pedido resolvido → descarta; roteamento do webhook por `metadata.phone_number_id` com
+isolamento do oficial; resposta SIM com link + ref; anti-laço; cadastro com ref vinculando o candidato; e
+pedido em espera ≤ 40 km oferecido ao novo profissional verificado (nunca ao não verificado).

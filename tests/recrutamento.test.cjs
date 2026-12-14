@@ -1,0 +1,423 @@
+/* eslint-disable @typescript-eslint/no-require-imports -- Harness CJS instala transpiler antes de carregar os módulos TS. */
+const { test, beforeEach, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const ts = require('typescript');
+
+// Nunca carregar credenciais/banco de produção. Banco descartável exclusivamente local.
+const testUrl = new URL(process.env.TEST_DATABASE_URL || 'postgresql://invalid');
+if (testUrl.hostname !== '127.0.0.1' || testUrl.pathname !== '/pedreirosbr_safety') {
+  throw new Error('TEST_DATABASE_URL deve apontar para 127.0.0.1/pedreirosbr_safety');
+}
+process.env.DATABASE_URL = testUrl.href;
+require.extensions['.ts'] = (module, filename) => {
+  const source = fs.readFileSync(filename, 'utf8');
+  module._compile(ts.transpileModule(source, { compilerOptions: {
+    module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true,
+  } }).outputText, filename);
+};
+
+const { prisma } = require('../src/lib/db.ts');
+const {
+  enviarRecrutamento, enfileirarRecrutamentoPendente, processarRespostaRecrutamento, estadoRecrutamento,
+} = require('../src/lib/captacao/recrutamento.ts');
+const { vincularCandidatoPorRef, limparCaptacaoAntiga } = require('../src/lib/captacao/index.ts');
+const { processarOutbox } = require('../src/lib/outbox.ts');
+const { distribuirLeadModeloNovo } = require('../src/lib/modelo-novo.ts');
+const { mensagensDoNumero, mensagensRecrutamento } = require('../src/lib/whatsapp-payload.ts');
+
+const OFICIAL = 'oficial-phone';
+const RECRUT = 'recrut-phone';
+const OWNER = '5562999999999';
+
+let calls; // chamadas de rede: { phoneId, type, body }
+beforeEach(async () => {
+  await prisma.outboundMessage.deleteMany();
+  await prisma.leadDelivery.deleteMany();
+  await prisma.candidatoCaptacao.deleteMany();
+  await prisma.recrutamentoContato.deleteMany();
+  await prisma.requestLimit.deleteMany();
+  await prisma.lead.deleteMany();
+  await prisma.professional.deleteMany();
+
+  Object.assign(process.env, {
+    OWNER_ALERT_WHATSAPP: OWNER, WHATSAPP_TOKEN: 'test-token',
+    WHATSAPP_PHONE_NUMBER_ID: OFICIAL, WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID: RECRUT,
+    CAPTACAO_RECRUTAMENTO_HABILITADO: 'true', RETENCAO_PSEUDONIMO_SEGREDO: 'segredo-teste-fixo',
+    // Horário 0–24 por padrão: envios não dependem do relógio real (o teste de horário sobrescreve).
+    CAPTACAO_RECRUTAMENTO_HORARIO: '0-24',
+  });
+  delete process.env.CAPTACAO_RECRUTAMENTO_MAX_DIA;
+  delete process.env.OFERTA_VAGA_CIDADE_ENABLED;
+  calls = [];
+
+  global.fetch = async (url, init) => {
+    const u = new URL(url);
+    if (u.hostname === 'graph.facebook.com' && u.pathname.endsWith('/messages')) {
+      const seg = u.pathname.split('/');
+      const phoneId = seg[seg.length - 2];
+      const body = init && init.body ? JSON.parse(init.body) : {};
+      calls.push({ phoneId, type: body.type, body });
+      return new Response(JSON.stringify({ messages: [{ id: 'graph-' + calls.length }] }), { status: 200 });
+    }
+    throw new Error('Rede não permitida no teste: ' + u.hostname + u.pathname);
+  };
+});
+after(async () => { await prisma.$disconnect(); });
+
+let seq = 0;
+async function criarLeadAberto(over = {}) {
+  return prisma.lead.create({ data: {
+    servico: 'muro', territorySlug: 'goiania-go', whatsapp: '11987654321', origem: 'calculadora',
+    verifiedAt: new Date(), consentAt: new Date(), deliveryState: 'WAITING_PROFESSIONAL',
+    resultado: { summary: 'Construção de muro em Goiânia: R$ 9.398–R$ 12.008 (84 m²)', areaM2: 84 },
+    ...over,
+  } });
+}
+async function criarCandidato(leadId, over = {}) {
+  seq++;
+  return prisma.candidatoCaptacao.create({ data: {
+    placeId: `pl-${seq}`, nome: 'Negócio Google', telefone: `6299111${String(1000 + seq).slice(-4)}`,
+    nota: 4.8, avaliacoes: 23, endereco: 'Rua X, Goiânia - GO', cidade: 'Goiânia', uf: 'GO',
+    territorySlug: 'goiania-go', servico: 'muro', codigo: `cod${seq}abcd`, status: 'sugerido', leadId,
+    ...over,
+  } });
+}
+const callsRecrut = () => calls.filter((c) => c.phoneId === RECRUT);
+const callsOficial = () => calls.filter((c) => c.phoneId === OFICIAL);
+
+// --------------------------------------------------------------------------
+// 1) Trava do número: flag/numero/igual ao oficial; nunca o oficial para candidato
+// --------------------------------------------------------------------------
+test('flag desligada → nada é enviado a candidato', async () => {
+  process.env.CAPTACAO_RECRUTAMENTO_HABILITADO = 'false';
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id);
+  assert.equal((await enfileirarRecrutamentoPendente()).enfileirados, 0);
+  assert.equal((await enviarRecrutamento(cand.id)).tipo, 'descartar');
+  await processarOutbox();
+  assert.equal(calls.length, 0);
+});
+
+test('flag ligada sem número de recrutamento → nada é enviado', async () => {
+  delete process.env.WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID;
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id);
+  assert.equal((await enfileirarRecrutamentoPendente()).enfileirados, 0);
+  const r = await enviarRecrutamento(cand.id);
+  assert.equal(r.tipo, 'descartar');
+  assert.equal(r.motivo, 'recrutamento_sem_numero');
+  assert.equal(calls.length, 0);
+});
+
+test('número de recrutamento igual ao oficial → nada é enviado (trava inviolável)', async () => {
+  process.env.WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID = OFICIAL;
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id);
+  const r = await enviarRecrutamento(cand.id);
+  assert.equal(r.tipo, 'descartar');
+  assert.equal(r.motivo, 'recrutamento_sem_numero');
+  assert.equal(calls.length, 0);
+});
+
+test('envio usa o phone_number_id de recrutamento e NUNCA o oficial', async () => {
+  const lead = await criarLeadAberto();
+  await criarCandidato(lead.id);
+  assert.equal((await enfileirarRecrutamentoPendente()).enfileirados, 1);
+  await processarOutbox({ incluirRecrutamento: true }); // worker drena os convites (nunca o webhook)
+  const convite = callsRecrut().find((c) => c.type === 'template');
+  assert.ok(convite, 'o convite deve sair pelo número de recrutamento');
+  assert.equal(convite.body.template.name, 'convite_profissional_captacao');
+  assert.equal(convite.body.template.components[0].parameters.length, 2); // {{1}} serviço, {{2}} Cidade/UF
+  assert.ok(!JSON.stringify(convite.body).includes('11987654321')); // nunca o telefone do cliente
+  assert.equal(callsOficial().length, 0); // o oficial nunca contata candidato
+});
+
+test('convites só drenam no WORKER: o outbox padrão (webhook) não envia convite a candidato', async () => {
+  const lead = await criarLeadAberto();
+  await criarCandidato(lead.id);
+  await enfileirarRecrutamentoPendente();
+  await processarOutbox(); // padrão (como o webhook): não drena RECRUTAMENTO
+  assert.equal(callsRecrut().filter((c) => c.type === 'template').length, 0);
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'RECRUTAMENTO', state: 'PENDING' } }), 1);
+  await processarOutbox({ incluirRecrutamento: true }); // worker: agora sim
+  assert.equal(callsRecrut().filter((c) => c.type === 'template').length, 1);
+});
+
+// --------------------------------------------------------------------------
+// 2) Teto diário e horário (aplicados no envio)
+// --------------------------------------------------------------------------
+test('teto diário: estourado, o excedente fica para a próxima janela (não envia, não perde)', async () => {
+  process.env.CAPTACAO_RECRUTAMENTO_MAX_DIA = '1';
+  const leadA = await criarLeadAberto();
+  const leadB = await criarLeadAberto({ whatsapp: '11955551111' });
+  await criarCandidato(leadA.id, { placeId: 'pa', telefone: '62991110001', codigo: 'aaaa1111' });
+  await criarCandidato(leadB.id, { placeId: 'pb', telefone: '62991110002', codigo: 'bbbb2222' });
+  await enfileirarRecrutamentoPendente();
+  await processarOutbox({ incluirRecrutamento: true });
+  assert.equal(callsRecrut().filter((c) => c.type === 'template').length, 1); // só 1 convite hoje
+  const pendentes = await prisma.outboundMessage.count({ where: { kind: 'RECRUTAMENTO', state: 'PENDING' } });
+  assert.equal(pendentes, 1); // o excedente fica PENDING para a próxima janela
+});
+
+test('horário: fora da janela de Brasília não envia (adia para a próxima abertura)', async () => {
+  process.env.CAPTACAO_RECRUTAMENTO_HORARIO = '8-20';
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id);
+  const madrugada = new Date(Date.UTC(2026, 0, 2, 6, 0, 0)); // 03:00 em Brasília (fora de 8–20)
+  const r = await enviarRecrutamento(cand.id, madrugada);
+  assert.equal(r.tipo, 'adiar');
+  assert.equal(calls.length, 0);
+  assert.equal((await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } })).status, 'sugerido');
+  assert.equal(await prisma.recrutamentoContato.count(), 0); // nenhuma tentativa registrada
+});
+
+// --------------------------------------------------------------------------
+// 3) Uma tentativa por candidato, para sempre (placeId E telefone, entre pedidos)
+// --------------------------------------------------------------------------
+test('uma tentativa por candidato: dedup por placeId e por telefone, inclusive entre pedidos', async () => {
+  const leadA = await criarLeadAberto();
+  const a = await criarCandidato(leadA.id, { placeId: 'pX', telefone: '62991110010', codigo: 'xxxx1111' });
+  assert.equal((await enviarRecrutamento(a.id)).tipo, 'enviado');
+
+  // Outro pedido (servico diferente) com o MESMO placeId → dedup por placeId.
+  const leadB = await criarLeadAberto({ whatsapp: '11955552222', servico: 'reboco' });
+  const b = await criarCandidato(leadB.id, { placeId: 'pX', telefone: '62991110099', codigo: 'yyyy2222', servico: 'reboco' });
+  const rb = await enviarRecrutamento(b.id);
+  assert.equal(rb.tipo, 'descartar');
+  assert.equal(rb.motivo, 'dedup');
+
+  // Outro pedido com o MESMO telefone → dedup por telefone.
+  const leadC = await criarLeadAberto({ whatsapp: '11955553333', servico: 'laje' });
+  const c = await criarCandidato(leadC.id, { placeId: 'pZ', telefone: '62991110010', codigo: 'zzzz3333', servico: 'laje' });
+  const rc = await enviarRecrutamento(c.id);
+  assert.equal(rc.tipo, 'descartar');
+  assert.equal(rc.motivo, 'dedup');
+
+  assert.equal(callsRecrut().filter((x) => x.type === 'template').length, 1); // só o primeiro saiu
+});
+
+test('nunca reenvia após falha da Meta: a tentativa é registrada mesmo falhando', async () => {
+  global.fetch = async (url) => {
+    const u = new URL(url);
+    const seg = u.pathname.split('/'); const phoneId = seg[seg.length - 2];
+    calls.push({ phoneId, type: 'template' });
+    return new Response(JSON.stringify({ error: { code: 131 } }), { status: 400 });
+  };
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { placeId: 'pf', telefone: '62991110020', codigo: 'ffff1111' });
+  assert.equal((await enviarRecrutamento(cand.id)).tipo, 'falhou');
+  assert.equal(await prisma.recrutamentoContato.count({ where: { contatadoEm: { not: null } } }), 1);
+  // Nova tentativa: bloqueada pela dedup (nunca reenvia).
+  assert.equal((await enviarRecrutamento(cand.id)).tipo, 'descartar');
+});
+
+// --------------------------------------------------------------------------
+// 4) Opt-out (SAIR) — texto e botão; sobrevive à limpeza
+// --------------------------------------------------------------------------
+test('opt-out SAIR bloqueia futuros convites e sobrevive à limpeza de 30 dias', async () => {
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { placeId: 'po', telefone: '62991110030', codigo: 'oooo1111' });
+  await processarRespostaRecrutamento('5562991110030', 'SAIR');
+  assert.equal((await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } })).status, 'saiu');
+  const reg = await prisma.recrutamentoContato.findMany();
+  assert.equal(reg.length, 1);
+  assert.equal(reg[0].optOut, true);
+  // Futuro convite para o mesmo telefone → bloqueado.
+  const lead2 = await criarLeadAberto({ whatsapp: '11955559999', servico: 'reboco' });
+  const cand2 = await criarCandidato(lead2.id, { placeId: 'po2', telefone: '62991110030', codigo: 'oooo2222', servico: 'reboco' });
+  const r = await enviarRecrutamento(cand2.id);
+  assert.equal(r.motivo, 'opt_out');
+  // Sobrevive à limpeza (não guarda telefone em claro, só o hash).
+  await limparCaptacaoAntiga();
+  assert.equal(await prisma.recrutamentoContato.count({ where: { optOut: true } }), 1);
+  assert.equal((await enviarRecrutamento(cand2.id)).motivo, 'opt_out'); // continua bloqueado
+});
+
+test('opt-out por BOTÃO SAIR também registra (parser do webhook resolve button→texto)', async () => {
+  const payload = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: RECRUT },
+    messages: [{ id: 'm1', from: '5562991110040', type: 'button', button: { text: 'SAIR', payload: 'SAIR' } }],
+  } }] }] };
+  const msgs = mensagensRecrutamento(payload, RECRUT);
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0].texto, 'SAIR');
+  await processarRespostaRecrutamento(msgs[0].from, msgs[0].texto);
+  assert.equal(await prisma.recrutamentoContato.count({ where: { optOut: true } }), 1);
+});
+
+// --------------------------------------------------------------------------
+// 5) Pedido resolvido → descarta
+// --------------------------------------------------------------------------
+test('pedido resolvido (com entrega) → não contata o candidato', async () => {
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id);
+  const pro = await prisma.professional.create({ data: { nome: 'Pro', whatsapp: '62977776666', territorySlug: 'goiania-go', verifiedAt: new Date() } });
+  await prisma.leadDelivery.create({ data: { leadId: lead.id, professionalId: pro.id, tipo: 'GRATIS', estado: 'ENTREGUE' } });
+  const r = await enviarRecrutamento(cand.id);
+  assert.equal(r.tipo, 'descartar');
+  assert.equal(r.motivo, 'pedido_resolvido');
+  assert.equal(calls.length, 0);
+});
+
+test('nunca contata telefone de profissional já cadastrado', async () => {
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { telefone: '62991110050' });
+  await prisma.professional.create({ data: { nome: 'Já é', whatsapp: '62991110050', territorySlug: 'goiania-go', verifiedAt: new Date() } });
+  const r = await enviarRecrutamento(cand.id);
+  assert.equal(r.motivo, 'ja_profissional');
+  assert.equal(calls.length, 0);
+});
+
+// --------------------------------------------------------------------------
+// 6) Webhook: roteia por metadata.phone_number_id; recrutamento não executa comandos do oficial
+// --------------------------------------------------------------------------
+test('webhook: payload do número de recrutamento não aparece como mensagem do oficial (isolamento)', () => {
+  const payload = { object: 'whatsapp_business_account', entry: [{ changes: [{ field: 'messages', value: {
+    metadata: { phone_number_id: RECRUT },
+    messages: [{ id: 'm1', from: '5562991110060', type: 'text', text: { body: 'SIM' } }],
+  } }] }] };
+  assert.equal(mensagensDoNumero(payload, OFICIAL).length, 0); // o oficial não vê a mensagem do recrutamento
+  assert.equal(mensagensRecrutamento(payload, RECRUT).length, 1);
+});
+
+test('recrutamento não executa comandos do oficial (QUERO não liga recebePedidos)', async () => {
+  const prof = await prisma.professional.create({ data: { nome: 'Fulano', whatsapp: '62991110070', territorySlug: 'goiania-go', verifiedAt: new Date(), recebePedidos: false } });
+  await processarRespostaRecrutamento('5562991110070', 'QUERO'); // no fluxo do recrutamento, não é comando do oficial
+  assert.equal((await prisma.professional.findUnique({ where: { id: prof.id } })).recebePedidos, false);
+});
+
+// --------------------------------------------------------------------------
+// 7) Resposta SIM traz o link com ref; anti-laço
+// --------------------------------------------------------------------------
+test('resposta SIM responde com link de cadastro com ref (conviteToken), do número de recrutamento; status interessado', async () => {
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { telefone: '62991110080', codigo: 'abcd1234' });
+  await processarRespostaRecrutamento('5562991110080', 'SIM');
+  const texto = callsRecrut().find((c) => c.type === 'text');
+  assert.ok(texto, 'a resposta sai pelo número de recrutamento');
+  const body = texto.body.text.body;
+  assert.ok(body.includes('/para-pedreiros?'));
+  // ref é o conviteToken de alta entropia (32 hex), distinto do código do operador, e não expõe o código.
+  const m = /ref=([a-f0-9]{32})/.exec(body);
+  assert.ok(m, 'o link deve trazer ref=<conviteToken 32 hex>');
+  assert.ok(!body.includes('abcd1234')); // o código do operador NUNCA vai no link
+  const row = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(row.conviteToken, m[1]); // o ref é o token gravado no candidato
+  assert.ok(!body.includes('11987654321')); // nunca o telefone do cliente
+  assert.equal(row.status, 'interessado');
+});
+
+test('opt-out reativo: quem já respondeu SAIR não recebe link ao mandar SIM depois', async () => {
+  const lead = await criarLeadAberto();
+  await criarCandidato(lead.id, { telefone: '62991110085', codigo: 'eeee5555' });
+  await processarRespostaRecrutamento('5562991110085', 'SAIR'); // 1ª resposta: confirmação de saída
+  const antes = callsRecrut().filter((c) => c.type === 'text').length;
+  await processarRespostaRecrutamento('5562991110085', 'SIM'); // depois do opt-out: nada
+  await processarRespostaRecrutamento('5562991110085', 'oi'); // ainda nada
+  assert.equal(callsRecrut().filter((c) => c.type === 'text').length, antes); // nenhuma resposta nova
+});
+
+test('anti-laço: no máximo 3 respostas automáticas por telefone a cada 24 h', async () => {
+  const lead = await criarLeadAberto();
+  await criarCandidato(lead.id, { telefone: '62991110090', codigo: 'aaaabbbb' });
+  for (let i = 0; i < 5; i++) await processarRespostaRecrutamento('5562991110090', 'oi de novo');
+  assert.ok(callsRecrut().filter((c) => c.type === 'text').length <= 3);
+});
+
+test('remetente desconhecido: link sem pré-preenchimento, no máximo 1 por 24 h', async () => {
+  for (let i = 0; i < 3; i++) await processarRespostaRecrutamento('5562991119999', 'SIM');
+  const textos = callsRecrut().filter((c) => c.type === 'text');
+  assert.equal(textos.length, 1);
+  assert.ok(!textos[0].body.text.body.includes('ref=')); // sem ref (desconhecido)
+});
+
+// --------------------------------------------------------------------------
+// 8) Cadastro com ref vincula o candidato
+// --------------------------------------------------------------------------
+test('cadastro com ref (conviteToken) vincula o candidato (cadastrado + professionalId, conteúdo removido, token zerado)', async () => {
+  const token = 'a'.repeat(32); // conviteToken de 32 hex
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { telefone: '62991110100', codigo: 'deadbeef', status: 'convidado', conviteToken: token });
+  const prof = await prisma.professional.create({ data: { nome: 'Novo', whatsapp: '62900001234', territorySlug: 'goiania-go', verifiedAt: new Date() } });
+  // Um telefone próprio verificado qualquer só vincula a linha dona EXATA do token (não adivinhável).
+  await vincularCandidatoPorRef(token, '62900001234');
+  const row = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(row.status, 'cadastrado');
+  assert.equal(row.professionalId, prof.id);
+  assert.equal(row.nome, '');
+  assert.equal(row.telefone, '');
+  assert.equal(row.leadId, null);
+  assert.equal(row.conviteToken, null); // uso único: token zerado após vincular
+});
+
+test('ref inválido/curto não vincula nada (ignorado sem erro)', async () => {
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { codigo: 'cafe1234', status: 'convidado', conviteToken: 'b'.repeat(32) });
+  await prisma.professional.create({ data: { nome: 'X', whatsapp: '62900004321', territorySlug: 'goiania-go', verifiedAt: new Date() } });
+  await vincularCandidatoPorRef('cafe1234', '62900004321'); // tenta com o CÓDIGO do operador (8 hex) → ignorado
+  assert.equal((await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } })).status, 'convidado');
+});
+
+// --------------------------------------------------------------------------
+// 9) Pedido em espera ≤ 40 km vai ao novo profissional verificado; nunca ao não verificado
+// --------------------------------------------------------------------------
+test('pedido em espera ≤ 40 km é oferecido ao novo profissional verificado', async () => {
+  // Pedido em Ibirité/MG com alcance 40 km; profissional verificado em Belo Horizonte/MG (~16 km).
+  const lead = await criarLeadAberto({ territorySlug: 'ibirite-mg', alcanceKm: 40, whatsapp: '31988887777' });
+  const prof = await prisma.professional.create({ data: { nome: 'Verificado', whatsapp: '31991112222', territorySlug: 'belo-horizonte-mg', verifiedAt: new Date(), recebePedidos: true } });
+  const r = await distribuirLeadModeloNovo(lead.id);
+  assert.equal(r.distribuido, true);
+  const entrega = await prisma.leadDelivery.findFirst({ where: { leadId: lead.id } });
+  assert.ok(entrega && entrega.professionalId === prof.id);
+});
+
+test('profissional NÃO verificado nunca recebe o pedido (nem o telefone do cliente)', async () => {
+  const lead = await criarLeadAberto({ territorySlug: 'ibirite-mg', alcanceKm: 40, whatsapp: '31988887777' });
+  await prisma.professional.create({ data: { nome: 'Sem verificar', whatsapp: '31991113333', territorySlug: 'ibirite-mg', verifiedAt: null, recebePedidos: true } });
+  const r = await distribuirLeadModeloNovo(lead.id);
+  assert.equal(r.distribuido, false);
+  assert.equal(await prisma.leadDelivery.count({ where: { leadId: lead.id } }), 0);
+  await processarOutbox();
+  // Nenhuma mensagem com o telefone do cliente foi enviada a ninguém.
+  assert.ok(!calls.some((c) => JSON.stringify(c.body || {}).includes('31988887777')));
+});
+
+// --------------------------------------------------------------------------
+// 10) Limpeza de 30 dias cobre novos status e chaves
+// --------------------------------------------------------------------------
+test('limpeza 30 dias: convidado/interessado/saiu têm o conteúdo do Google apagado; chaves novas somem', async () => {
+  const lead = await criarLeadAberto();
+  const velho = new Date(Date.now() - 31 * 86400000);
+  await criarCandidato(lead.id, { placeId: 'c1', status: 'convidado', conteudoObtidoEm: velho });
+  await criarCandidato(lead.id, { placeId: 'c2', status: 'interessado', conteudoObtidoEm: velho });
+  await criarCandidato(lead.id, { placeId: 'c3', status: 'saiu', conteudoObtidoEm: velho });
+  await prisma.outboundMessage.create({ data: { key: 'captacao-op:lead:x', recipient: '62999999999', kind: 'CAPTACAO_OP', payload: { lista: 'Negócio 62991110000' }, state: 'REVIEW', createdAt: velho } });
+  await prisma.outboundMessage.create({ data: { key: 'recrut:cand:x', recipient: '62991110000', kind: 'RECRUTAMENTO', payload: { candidatoId: 'x' }, state: 'SENT', createdAt: velho } });
+
+  await limparCaptacaoAntiga();
+
+  for (const pid of ['c1', 'c2', 'c3']) {
+    const c = await prisma.candidatoCaptacao.findFirst({ where: { placeId: pid } });
+    assert.equal(c.nome, '');
+    assert.equal(c.telefone, '');
+  }
+  assert.equal(await prisma.outboundMessage.findUnique({ where: { key: 'captacao-op:lead:x' } }), null);
+  assert.equal(await prisma.outboundMessage.findUnique({ where: { key: 'recrut:cand:x' } }), null);
+});
+
+// --------------------------------------------------------------------------
+// 11) Painel: estado do recrutamento
+// --------------------------------------------------------------------------
+test('estadoRecrutamento reflete ligado/desligado e o teto', async () => {
+  const ligado = await estadoRecrutamento();
+  assert.equal(ligado.ligado, true);
+  assert.equal(ligado.max, 20);
+  delete process.env.WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID;
+  const semNumero = await estadoRecrutamento();
+  assert.equal(semNumero.ligado, false);
+  assert.equal(semNumero.motivo, 'recrutamento_sem_numero');
+  process.env.CAPTACAO_RECRUTAMENTO_HABILITADO = 'false';
+  const desligado = await estadoRecrutamento();
+  assert.equal(desligado.motivo, 'flag');
+});
