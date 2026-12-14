@@ -587,6 +587,11 @@ model CandidatoCaptacao {
   // dado reaproveitado do cache = a data da busca original do cache). Base da janela de 30 dias da limpeza.
   // Nulo nas linhas anteriores à fase 16 → a limpeza as trata de forma conservadora por `createdAt`.
   conteudoObtidoEm DateTime?
+  // Fase 17: credencial de convite do recrutamento, distinta do `codigo` do operador (alta entropia,
+  // 32 bytes hex). Só é gerada quando o candidato é efetivamente convidado; usada no link de cadastro
+  // (?ref=) para pré-preencher e vincular. USO ÚNICO: é zerada ao vincular e na limpeza. Nunca expõe id
+  // interno nem dado do cliente. O `codigo` continua sendo só do operador (CONTATADO/RECUSOU).
+  conviteToken  String?  @unique
   // Fase 16: vínculo explícito com o cadastro quando o candidato vira profissional (status `cadastrado`).
   // A partir daí os dados vêm do cadastro (Professional), não do Google; o conteúdo do Google é removido.
   professionalId String?

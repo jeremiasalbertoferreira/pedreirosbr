@@ -20,7 +20,7 @@ import { registrarEventoNegocio } from "../metricas/eventos";
 import { COORDENADAS } from "../data/coordenadas";
 import { captacaoAtiva, captacaoCacheDias, captacaoModeloCobranca } from "./config";
 export { captacaoAtiva } from "./config";
-import { buscarPlaces, rankear, type CandidatoBruto, type CoordCidade } from "./places";
+import { buscarPlaces, rankear, filtrarPorLocalidade, type CandidatoBruto, type CoordCidade } from "./places";
 import { mensagemOperador, listaCandidatosOperador, sanitizarParametroMeta, type CandidatoMensagem, type DadosConvite } from "./convite";
 
 /** Estados de entrega que significam "já há profissional cuidando do pedido": não capta. */
@@ -231,13 +231,13 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
     // SEMPRE recalculados (profissionais e recusas mudam no tempo), nunca cacheados.
     // `conteudoObtidoEm`: quando o conteúdo do Google desta rodada foi obtido. Busca fresca = agora; cache =
     // a data da busca original (fase 16, base da janela de 30 dias da limpeza — ver limparCaptacaoAntiga).
+    const coord = COORDENADAS[dados.territorySlug];
+    const coordCidade: CoordCidade | null = coord ? { lat: coord.lat, lon: coord.lon } : null;
     const cacheHit = await lerCache(dados.territorySlug, dados.servicoSlug);
     let normalizados: CandidatoBruto[];
     let conteudoObtidoEm: Date;
     if (cacheHit === null) {
       const agora = new Date();
-      const coord = COORDENADAS[dados.territorySlug];
-      const coordCidade: CoordCidade | null = coord ? { lat: coord.lat, lon: coord.lon } : null;
       const res = await buscarPlaces({ servico: dados.servico, cidade: dados.cidade, uf: dados.uf, coordCidade });
       if (!res.ok) return { motivo: "sem_candidatos", candidatos: 0 };
       normalizados = res.candidatos;
@@ -247,6 +247,10 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
       normalizados = cacheHit.candidatos;
       conteudoObtidoEm = cacheHit.buscadoEm;
     }
+    // Fase 17: reaplica o filtro de localidade na LEITURA — o cache legado (fase 15/16) pode ter guardado
+    // resultados aceitos só pelo token da UF; aqui eles caem pela regra nova (cidade por palavra ou ≤40 km).
+    // Em busca fresca é idempotente (já filtrado no buscarPlaces).
+    normalizados = filtrarPorLocalidade(normalizados, dados.cidade, dados.uf, coordCidade);
     if (!normalizados.length) return { motivo: "sem_candidatos", candidatos: 0 };
 
     // Exclui telefones de profissionais já cadastrados, candidatos TERMINAIS (recusou OU cadastrado, por
@@ -352,6 +356,43 @@ export async function captacaoAindaValida(leadId: string): Promise<boolean> {
   }
 }
 
+/**
+ * Validação ESTRITA para o recrutamento (fase 17), usada no enfileiramento e no envio. Mais rígida que
+ * captacaoAindaValida (usada só para a lista ao operador): em DÚVIDA (erro de leitura) NÃO contata (defere),
+ * exige o pedido explicitamente AGUARDANDO profissional, sem entrega ativa, não próprio e NÃO nominal
+ * (mesmo com fallback liberado — a spec exclui nominais do recrutamento).
+ */
+export async function pedidoAbertoParaRecrutamento(leadId: string): Promise<boolean> {
+  try {
+    const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+    if (!lead || !podeRepassar(lead)) return false;
+    if (lead.deliveryState !== "WAITING_PROFESSIONAL") return false; // só aguardando profissional
+    if (lead.origem === "link_pedreiro") return false;              // contato próprio nunca capta
+    if (lead.preferredProfessionalId) return false;                 // nominal fica fora do recrutamento
+    const entrega = await prisma.leadDelivery.findFirst({ where: { leadId, estado: { in: [...ENTREGA_ATIVA] } }, select: { id: true } });
+    return !entrega;
+  } catch {
+    return false; // em dúvida, não contata
+  }
+}
+
+/**
+ * Há candidato TERMINAL (recusou/cadastrado/saiu) com o mesmo placeId OU telefone? Replica, para o
+ * recrutamento, as exclusões do ranking — assim uma outra linha recusada/cadastrada/saída com o mesmo
+ * lugar ou telefone impede o convite, não só a linha atual.
+ */
+export async function candidatoTerminalExiste(placeId: string, telefone: string): Promise<boolean> {
+  try {
+    const r = await prisma.candidatoCaptacao.findFirst({
+      where: { status: { in: ["recusou", "cadastrado", "saiu"] }, OR: [{ placeId }, ...(telefone ? [{ telefone }] : [])] },
+      select: { id: true },
+    });
+    return !!r;
+  } catch {
+    return true; // em dúvida, não contata
+  }
+}
+
 /** Retenção do conteúdo do Google na captação (fase 16): 30 dias. Teto fixo, não configurável para cima. */
 export const CAPTACAO_RETENCAO_DIAS = 30;
 
@@ -361,7 +402,7 @@ export const CAPTACAO_RETENCAO_DIAS = 30;
  * mas sem NENHUM dado do Google: nada de nome, telefone, nota, avaliações, endereço ou mapsUri. O `leadId`
  * também é desvinculado: aponta para o pedido do CLIENTE e não é uma chave de retenção do candidato.
  */
-const CONTEUDO_GOOGLE_APAGADO = { nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null, leadId: null } as const;
+const CONTEUDO_GOOGLE_APAGADO = { nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null, leadId: null, conviteToken: null } as const;
 
 /** Tamanho máximo de cada lote da limpeza (evita um UPDATE/DELETE único gigante na 1ª execução). */
 const LOTE_LIMPEZA = 500;
@@ -523,19 +564,28 @@ export async function marcarCandidatoCadastrado(whatsapp: string): Promise<void>
   }
 }
 
+/** Formato do token de convite (ref): alta entropia, 32 hex (randomBytes(16)). Distinto do `codigo`. */
+export const CONVITE_TOKEN_RE = /^[a-f0-9]{32}$/;
+
+/** Gera um token de convite novo (uso único) para o link de cadastro do recrutamento. */
+export function novoConviteToken(): string {
+  return randomBytes(16).toString("hex");
+}
+
 /**
- * Vincula um candidato ao cadastro pelo REF do convite (código curto, fase 17), além do vínculo por
- * telefone (marcarCandidatoCadastrado). Útil quando o telefone do cadastro difere do telefone do Places.
- * Marca cadastrado + professionalId e remove o conteúdo do Google (regra da fase 16). Best-effort, nunca
- * lança. O ref é o `codigo` da linha (aleatório; nunca id interno nem dado do cliente).
+ * Vincula um candidato ao cadastro pelo REF do convite (fase 17): o `conviteToken` de ALTA ENTROPIA e USO
+ * ÚNICO, distinto do `codigo` do operador. Só vincula a linha dona EXATA desse token (não dá para adivinhar
+ * nem apontar o código do operador para a linha de um terceiro). Marca cadastrado + professionalId, remove
+ * o conteúdo do Google (fase 16) e ZERA o token (uso único). Best-effort, nunca lança. O telefone do
+ * cadastro já passou pela verificação da Meta no fluxo de confirmação.
  */
-export async function vincularCandidatoPorRef(codigo: string, whatsapp: string): Promise<void> {
+export async function vincularCandidatoPorRef(token: string, whatsapp: string): Promise<void> {
   try {
-    if (!/^[a-f0-9]{6,16}$/.test(codigo)) return; // ref inválido é ignorado sem erro
+    if (!CONVITE_TOKEN_RE.test(token)) return; // ref inválido é ignorado sem erro
     const prof = await prisma.professional.findUnique({ where: { whatsapp }, select: { id: true } });
     if (!prof) return;
     await prisma.candidatoCaptacao.updateMany({
-      where: { codigo, status: { in: ["sugerido", "contatado", "convidado", "interessado"] } },
+      where: { conviteToken: token, status: { in: ["sugerido", "contatado", "convidado", "interessado"] } },
       data: { status: "cadastrado", professionalId: prof.id, ...CONTEUDO_GOOGLE_APAGADO },
     });
   } catch {

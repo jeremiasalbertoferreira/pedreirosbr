@@ -44,27 +44,24 @@ export async function generateMetadata(): Promise<Metadata> {
  */
 /**
  * Pré-preenchimento do recrutamento (fase 17): o convite ao candidato aponta para
- * /para-pedreiros?ref=<codigo>&cidade=<slug>&servico=<slug>. Resolve, best-effort, a cidade (do ref ou do
- * parâmetro cidade) e o nome do candidato (se ainda não limpo). Parâmetro inválido é ignorado sem erro; o
- * ref NUNCA expõe id interno nem dado do cliente. Nada é alterado no banco só por abrir a página.
+ * /para-pedreiros?ref=<conviteToken>&cidade=<slug>. O `ref` é a credencial de convite de ALTA ENTROPIA e
+ * USO ÚNICO (32 hex), distinta do código do operador — não expõe id interno nem dado do cliente e NÃO
+ * devolve o nome do candidato. Resolve só a CIDADE (do ref ou do parâmetro). Parâmetro inválido é ignorado
+ * sem erro. Nada é alterado no banco só por abrir a página.
  */
-async function prefillRecrutamento(sp: { ref?: string; cidade?: string; servico?: string }) {
-  const ref = typeof sp.ref === "string" && /^[a-f0-9]{6,16}$/.test(sp.ref) ? sp.ref : undefined;
+async function prefillRecrutamento(sp: { ref?: string; cidade?: string }) {
+  const ref = typeof sp.ref === "string" && /^[a-f0-9]{32}$/.test(sp.ref) ? sp.ref : undefined;
   let territorySlug: string | undefined;
-  let nomeInicial: string | undefined;
   if (ref) {
-    const cand = await prisma.candidatoCaptacao.findUnique({ where: { codigo: ref }, select: { territorySlug: true, nome: true } }).catch(() => null);
-    if (cand) {
-      territorySlug = cand.territorySlug;
-      if (cand.nome) nomeInicial = cand.nome; // "" depois da limpeza de 30 dias → não pré-preenche
-    }
+    const cand = await prisma.candidatoCaptacao.findUnique({ where: { conviteToken: ref }, select: { territorySlug: true } }).catch(() => null);
+    if (cand) territorySlug = cand.territorySlug;
   }
   if (!territorySlug && typeof sp.cidade === "string" && /^[a-z0-9-]{2,80}$/.test(sp.cidade)) territorySlug = sp.cidade;
   const cidade = territorySlug ? getCidade(territorySlug) : undefined;
-  return { ref, ufInicial: cidade?.uf, cidadeInicial: cidade?.slug, nomeInicial };
+  return { ref, ufInicial: cidade?.uf, cidadeInicial: cidade?.slug };
 }
 
-export default async function ParaPedreirosPage({ searchParams }: { searchParams: Promise<{ ref?: string; cidade?: string; servico?: string }> }) {
+export default async function ParaPedreirosPage({ searchParams }: { searchParams: Promise<{ ref?: string; cidade?: string }> }) {
   const sp = await searchParams;
   const prefill = await prefillRecrutamento(sp);
   const proposta = propostaFormulario();
@@ -106,7 +103,7 @@ export default async function ParaPedreirosPage({ searchParams }: { searchParams
       <section className="max-w-3xl">
         <CadastroProfissional ufs={UFS} cidades={CIDADES} proposta={proposta}
           ufInicial={prefill.ufInicial} cidadeInicial={prefill.cidadeInicial}
-          refInicial={prefill.ref} nomeInicial={prefill.nomeInicial} />
+          refInicial={prefill.ref} />
       </section>
 
       {/* Como funciona */}

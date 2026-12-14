@@ -355,6 +355,16 @@ candidato; se o id de recrutamento faltar ou for igual ao oficial, nada é envia
 recrutamento depois dos modelos aprovados: `CAPTACAO_RECRUTAMENTO_HABILITADO=true`. O webhook é o **mesmo**
 endpoint e a **mesma** assinatura (`WHATSAPP_APP_SECRET`); o roteamento é por `metadata.phone_number_id`.
 
+Dois limites protegem o número de recrutamento (aplicados no envio, horário de Brasília):
+
+- `CAPTACAO_RECRUTAMENTO_MAX_DIA` (padrão 20; faixa 1–100): teto de convites por dia.
+- `CAPTACAO_RECRUTAMENTO_HORARIO` (padrão `8-20`): só envia dentro dessa janela; fora dela, o convite fica
+  para a próxima janela (não perde).
+
+Começar com um teto baixo (ex.: 20/dia) e a janela comercial protege a qualidade e a reputação do número
+novo. Convites são enviados **só pelo worker** (nunca por um webhook), e cada candidato recebe no máximo
+**um** convite — para sempre.
+
 ## 9. Webhook — receber o "QUERO" do pedreiro
 
 Para o ciclo fechar (convite → resposta → interessado), cadastre o webhook:

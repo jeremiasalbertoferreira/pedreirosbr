@@ -178,7 +178,8 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
           <h2 className="font-bold text-ink">Captação — candidatos locais sugeridos</h2>
           <p className="mt-1 text-sm text-ink-soft">
             Pedidos sem profissional na cidade. Você decide chamar — toque no link para abrir a conversa com a mensagem pronta.
-            Nada é enviado automaticamente. Para marcar pelo WhatsApp: CONTATADO &lt;código&gt; ou RECUSOU &lt;código&gt;.
+            Esta lista não envia nada sozinha (o recrutamento automático, quando ligado, é separado — ver abaixo).
+            Para marcar pelo WhatsApp: CONTATADO &lt;código&gt; ou RECUSOU &lt;código&gt;.
           </p>
           <div className="mt-3 space-y-4">
             {[...gruposCaptacao.values()].map((g, gi) => (

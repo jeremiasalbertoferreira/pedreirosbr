@@ -14,6 +14,7 @@
  *
  * Tudo fail-safe: nunca lança para o worker/webhook. Rede sempre pelos envios de whatsapp.ts (mocados em teste).
  */
+import { Prisma } from "@prisma/client";
 import { createHmac, randomBytes } from "node:crypto";
 import { prisma } from "../db";
 import { normalizarWhatsApp, canonicoWhatsApp, limitar } from "../public-request";
@@ -26,7 +27,7 @@ import {
   recrutamentoAtivo, recrutamentoHabilitado, numeroRecrutamento,
   recrutamentoMaxDia, recrutamentoHorario, recrutamentoMotivoDesligado,
 } from "./config";
-import { captacaoAindaValida, nomeServico } from "./index";
+import { nomeServico, pedidoAbertoParaRecrutamento, candidatoTerminalExiste, novoConviteToken, CAPTACAO_RETENCAO_DIAS } from "./index";
 
 // --------------------------------------------------------------------------
 // Pseudônimo do telefone (HMAC) — nunca guardamos o telefone em claro no opt-out/dedup durável.
@@ -100,23 +101,34 @@ async function jaRegistrado(placeId: string | null, telefoneHash: string): Promi
   return null;
 }
 
-/** Marca a única tentativa de convite (contatadoEm). Idempotente por telefoneHash. */
-async function marcarContatado(telefoneHash: string, placeId: string | null): Promise<void> {
-  await prisma.recrutamentoContato.upsert({
-    where: { telefoneHash },
-    create: { telefoneHash, placeId, contatadoEm: new Date() },
-    update: { contatadoEm: new Date(), ...(placeId ? { placeId } : {}) },
-  }).catch(() => {});
+/**
+ * Reserva ATÔMICA da única tentativa, ANTES de chamar a Meta (B1): grava `contatadoEm` por `telefoneHash`
+ * (chave primária) com `create` — se outro job já reservou o mesmo telefone, o `create` conflita (P2002) e
+ * devolve `false` (não envia). Assim dois jobs com o mesmo telefone nunca enviam em paralelo, e a tentativa
+ * fica registrada mesmo que a chamada à Meta falhe ou dê timeout depois (nunca reenvia). Lança só em erro
+ * inesperado (o chamador trata). Devolve `true` quando reservou agora.
+ */
+async function reservarTentativa(telefoneHash: string, placeId: string | null): Promise<boolean> {
+  try {
+    await prisma.recrutamentoContato.create({ data: { telefoneHash, placeId, contatadoEm: new Date() } });
+    return true;
+  } catch (e) {
+    if (e instanceof Prisma.PrismaClientKnownRequestError && e.code === "P2002") return false; // já reservado
+    throw e;
+  }
 }
 
-/** Registra o opt-out durável (SAIR). Nunca guarda o telefone em claro. */
+/**
+ * Registra o opt-out durável (SAIR). Nunca guarda o telefone em claro. NÃO engole erro: o chamador só
+ * confirma a saída ao usuário depois que isto resolve (uma falha propaga e o webhook pode retentar).
+ */
 export async function registrarOptOut(whatsapp: string, placeId: string | null = null, telefoneHash?: string): Promise<void> {
   const h = telefoneHash ?? await hashTelefone(whatsapp);
   await prisma.recrutamentoContato.upsert({
     where: { telefoneHash: h },
     create: { telefoneHash: h, placeId, optOut: true },
     update: { optOut: true, ...(placeId ? { placeId } : {}) },
-  }).catch(() => {});
+  });
 }
 
 /** Convites efetivamente enviados hoje (dia de Brasília): base do teto diário. */
@@ -151,12 +163,18 @@ export async function enviarRecrutamento(candidatoId: string, agora: Date = new 
     if (!recrutamentoAtivo()) return { tipo: "descartar", motivo: recrutamentoMotivoDesligado() ?? "flag" };
     const cand = await prisma.candidatoCaptacao.findUnique({ where: { id: candidatoId } });
     if (!cand || cand.status !== "sugerido" || !cand.telefone) return { tipo: "descartar", motivo: "candidato_invalido" };
-    // Pedido ainda aberto, sem profissional e não nominal-restrito (revalidado no momento do envio).
-    if (!cand.leadId || !(await captacaoAindaValida(cand.leadId))) { await ev("recrutamento_pulado", "pedido_resolvido", cand); return { tipo: "descartar", motivo: "pedido_resolvido" }; }
+    // Retenção (B5): conteúdo do Google vencido (obtido há mais de 30 dias) não vai mesmo que a limpeza
+    // tenha falhado — nunca envia dado antigo do Places.
+    const obtido = cand.conteudoObtidoEm ?? cand.createdAt;
+    if (Date.now() - obtido.getTime() > CAPTACAO_RETENCAO_DIAS * 86400000) { await ev("recrutamento_pulado", "vencido", cand); return { tipo: "descartar", motivo: "vencido" }; }
+    // Pedido AINDA ABERTO, aguardando profissional, não nominal/próprio (validação estrita; em dúvida defere).
+    if (!cand.leadId || !(await pedidoAbertoParaRecrutamento(cand.leadId))) { await ev("recrutamento_pulado", "pedido_resolvido", cand); return { tipo: "descartar", motivo: "pedido_resolvido" }; }
     const telefoneHash = await hashTelefone(cand.telefone);
     // Uma tentativa por candidato, para sempre (placeId E telefone, entre pedidos) + opt-out.
     const bloqueio = await jaRegistrado(cand.placeId, telefoneHash);
     if (bloqueio) { const m = bloqueio.optOut ? "opt_out" : "dedup"; await ev("recrutamento_pulado", m, cand); return { tipo: "descartar", motivo: m }; }
+    // Exclusões do ranking replicadas: outra linha recusou/cadastrado/saiu com o mesmo placeId OU telefone.
+    if (await candidatoTerminalExiste(cand.placeId, cand.telefone)) { await ev("recrutamento_pulado", "terminal", cand); return { tipo: "descartar", motivo: "terminal" }; }
     // Nunca o telefone do operador nem de profissional já cadastrado.
     const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
     if (operador && cand.telefone === operador) { await ev("recrutamento_pulado", "operador", cand); return { tipo: "descartar", motivo: "operador" }; }
@@ -169,13 +187,16 @@ export async function enviarRecrutamento(candidatoId: string, agora: Date = new 
       await ev("recrutamento_pulado", "teto", cand);
       return { tipo: "adiar", ate: new Date(inicioDoDiaBRT(agora).getTime() + 24 * 3600000 + inicio * 3600000) };
     }
+    // RESERVA ATÔMICA da tentativa ANTES de chamar a Meta (B1): fecha corrida de dois jobs com o mesmo
+    // telefone e garante registro durável mesmo se a Meta falhar/der timeout depois (nunca reenvia).
+    if (!(await reservarTentativa(telefoneHash, cand.placeId))) { await ev("recrutamento_pulado", "dedup", cand); return { tipo: "descartar", motivo: "dedup" }; }
+    // Gera a credencial de convite (uso único, alta entropia) e grava no candidato antes de enviar o link.
+    const conviteToken = novoConviteToken();
+    await prisma.candidatoCaptacao.updateMany({ where: { id: cand.id, status: "sugerido" }, data: { status: "convidado", conviteToken } });
     // Envia o convite SEMPRE pelo número de recrutamento (nunca o oficial). Uma única tentativa.
     const servico = nomeServico(cand.servico);
     const cidadeUf = `${cand.cidade}/${cand.uf}`;
     const envio = await enviarConviteRecrutamento(cand.telefone, servico, cidadeUf);
-    // Registra a tentativa ÚNICA (sucesso OU falha): nunca reenvia após falha da Meta.
-    await marcarContatado(telefoneHash, cand.placeId);
-    await prisma.candidatoCaptacao.updateMany({ where: { id: cand.id, status: "sugerido" }, data: { status: "convidado" } });
     if (envio.ok && envio.messageId) { await ev("recrutamento_enviado", undefined, cand); return { tipo: "enviado", messageId: envio.messageId }; }
     await ev("recrutamento_falhou", envio.motivo, cand);
     return { tipo: "falhou" };
@@ -189,25 +210,47 @@ export async function enviarRecrutamento(candidatoId: string, agora: Date = new 
 // Enfileiramento (worker): candidatos sugeridos de pedidos abertos → jobs recrut:cand:<id>.
 // --------------------------------------------------------------------------
 export async function enfileirarRecrutamentoPendente(limite = 200): Promise<{ enfileirados: number }> {
-  if (!recrutamentoHabilitado() || !numeroRecrutamento()) return { enfileirados: 0 };
-  const cands = await prisma.candidatoCaptacao.findMany({
-    where: { status: "sugerido", telefone: { not: "" } }, orderBy: { createdAt: "asc" }, take: limite,
-  }).catch(() => []);
+  if (!recrutamentoHabilitado()) return { enfileirados: 0 };
+  if (!numeroRecrutamento()) {
+    // Flag ligada mas sem número: registra o motivo (sem PII) e não envia nada.
+    await registrarEventoNegocio({ tipo: "recrutamento_pulado", dados: { motivo: "recrutamento_sem_numero" } }).catch(() => {});
+    return { enfileirados: 0 };
+  }
+  // Pagina por id para o lote NÃO ficar preso nos mesmos 200 sugeridos (candidatos já examinados que não
+  // dão convite — pedido resolvido, dedup, profissional — não bloqueiam os elegíveis mais novos). B6.
   const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
   let enfileirados = 0;
-  for (const c of cands) {
-    try {
-      if (!c.leadId || !(await captacaoAindaValida(c.leadId))) continue;
-      if (operador && c.telefone === operador) continue;
-      const telefoneHash = await hashTelefone(c.telefone);
-      if (await jaRegistrado(c.placeId, telefoneHash)) continue;
-      if (await prisma.professional.findUnique({ where: { whatsapp: c.telefone }, select: { id: true } })) continue;
-      const r = await prisma.outboundMessage.createMany({
-        skipDuplicates: true,
-        data: [{ key: `recrut:cand:${c.id}`, recipient: c.telefone, kind: "RECRUTAMENTO", payload: { candidatoId: c.id, leadId: c.leadId } }],
-      });
-      if (r.count) { enfileirados++; await ev("recrutamento_enfileirado", undefined, c); }
-    } catch { console.error("[recrutamento] não foi possível enfileirar um candidato"); }
+  let cursor: string | undefined;
+  let varridos = 0;
+  const TETO_VARREDURA = 5000; // limite de segurança por execução
+  while (enfileirados < limite && varridos < TETO_VARREDURA) {
+    const cands = await prisma.candidatoCaptacao.findMany({
+      where: { status: "sugerido", telefone: { not: "" } }, orderBy: { id: "asc" }, take: 200,
+      ...(cursor ? { skip: 1, cursor: { id: cursor } } : {}),
+    }).catch(() => []);
+    if (!cands.length) break;
+    for (const c of cands) {
+      varridos++;
+      try {
+        if (!c.leadId || !(await pedidoAbertoParaRecrutamento(c.leadId))) continue;
+        if (operador && c.telefone === operador) continue;
+        const telefoneHash = await hashTelefone(c.telefone);
+        if (await jaRegistrado(c.placeId, telefoneHash)) continue;
+        if (await candidatoTerminalExiste(c.placeId, c.telefone)) continue;
+        if (await prisma.professional.findUnique({ where: { whatsapp: c.telefone }, select: { id: true } })) continue;
+        // recipient = id do candidato (NUNCA o telefone): o job não carrega conteúdo do Google. O envio lê
+        // o telefone na linha do candidato. createdAt = data de obtenção do conteúdo (base dos 30 dias). B5.
+        const obtido = c.conteudoObtidoEm ?? c.createdAt;
+        const r = await prisma.outboundMessage.createMany({
+          skipDuplicates: true,
+          data: [{ key: `recrut:cand:${c.id}`, recipient: c.id, kind: "RECRUTAMENTO", payload: { candidatoId: c.id, leadId: c.leadId }, createdAt: obtido }],
+        });
+        if (r.count) { enfileirados++; await ev("recrutamento_enfileirado", undefined, c); }
+      } catch { console.error("[recrutamento] não foi possível enfileirar um candidato"); }
+      if (enfileirados >= limite) break;
+    }
+    if (cands.length < 200) break;
+    cursor = cands[cands.length - 1].id;
   }
   return { enfileirados };
 }
@@ -215,61 +258,77 @@ export async function enfileirarRecrutamentoPendente(limite = 200): Promise<{ en
 // --------------------------------------------------------------------------
 // Entrada pelo número de recrutamento (onboarding) — ISOLADA do número oficial.
 // --------------------------------------------------------------------------
-const SAIDA_RE = /^(sair|parar|nao quero|nao|cancelar|pare|parar pedidos)[\s!.]*$/;
+// Opt-out: só os termos claros de saída (SAIR/PARAR/NÃO QUERO/PARAR PEDIDOS/botão SAIR). Deliberadamente
+// SEM o "não" solto: responder "não atendo esse serviço" não deve virar opt-out permanente (MENOR).
+const SAIDA_RE = /^(sair|parar|nao quero|parar pedidos)[\s!.]*$/;
 
-/** Link de cadastro com pré-preenchimento (ref/cidade/servico). O ref é o código do candidato (sem id/PII). */
-export function linkCadastro(p: { ref?: string; cidade?: string; servico?: string }): string {
+/** Link de cadastro com pré-preenchimento. `ref` é o conviteToken (alta entropia, uso único; sem PII). */
+export function linkCadastro(p: { ref?: string; cidade?: string }): string {
   const qs = new URLSearchParams();
   if (p.ref) qs.set("ref", p.ref);
   if (p.cidade) qs.set("cidade", p.cidade);
-  if (p.servico) qs.set("servico", p.servico);
   const q = qs.toString();
   return `${SITE_URL}/para-pedreiros${q ? `?${q}` : ""}`;
 }
 
 function textoConviteLink(link: string): string {
+  // Honesto: NÃO promete pedido nem quantidade — o profissional PODE receber pedidos compatíveis quando
+  // houver, se ativar o recebimento e verificar o número (o roteamento oferta quando há pedido ≤ 40 km).
   return `Que bom! Faça seu cadastro grátis aqui: ${link} — leva poucos minutos. ` +
-    `Depois de cadastrado e com o WhatsApp verificado, você recebe os pedidos de clientes da sua região pelo WhatsApp do PedreirosBR. ` +
+    `Depois de cadastrado, com o recebimento ativado e o WhatsApp verificado, você pode receber pedidos de clientes da sua região quando houver, pelo WhatsApp do PedreirosBR. ` +
     `Para não receber mais mensagens daqui, responda SAIR.`;
 }
 
 /**
  * Processa uma mensagem recebida NO NÚMERO DE RECRUTAMENTO. Fluxo ISOLADO: nunca executa comandos do
  * número oficial (QUERO, CONTATADO, painel, cobrança…). `texto` já vem resolvido (texto livre, botão ou
- * interactive). SAIR é registrado sempre; as respostas automáticas só saem com o número configurado e
- * dentro do anti-laço (máx. 3 por telefone / 24 h; desconhecido no máx. 1 / 24 h). Nunca lança.
+ * interactive). SAIR é PERSISTIDO antes de confirmar (uma falha propaga para o webhook retentar); quem já
+ * fez opt-out NÃO recebe mais nenhuma resposta automática. Anti-laço: no máximo 3 respostas por telefone a
+ * cada 24 h (desconhecido no máx. 1), por UMA única chave por telefone (não dá para furar com chaves
+ * separadas). Lança só em falha recuperável de persistência (o webhook devolve 503 e a Meta retenta).
  */
 export async function processarRespostaRecrutamento(de: string, texto: string): Promise<void> {
-  try {
-    const nacional = canonicoWhatsApp(de.slice(2));
-    const norm = (texto || "").normalize("NFD").replace(/\p{M}/gu, "").trim().toLowerCase();
-    const telefoneHash = await hashTelefone(nacional);
-    const cand = await prisma.candidatoCaptacao.findFirst({ where: { telefone: nacional }, orderBy: { updatedAt: "desc" } });
+  const nacional = canonicoWhatsApp(de.slice(2));
+  const norm = (texto || "").normalize("NFD").replace(/\p{M}/gu, "").trim().toLowerCase();
+  const telefoneHash = await hashTelefone(nacional);
+  const cand = await prisma.candidatoCaptacao.findFirst({ where: { telefone: nacional }, orderBy: { updatedAt: "desc" } });
 
-    if (SAIDA_RE.test(norm)) {
-      await registrarOptOut(nacional, cand?.placeId ?? null, telefoneHash); // SAIR é registrado SEMPRE
-      if (cand) await prisma.candidatoCaptacao.updateMany({ where: { telefone: nacional, status: { in: ["sugerido", "contatado", "convidado", "interessado"] } }, data: { status: "saiu" } });
-      await registrarEventoNegocio({ tipo: "recrutamento_optout", territorySlug: cand?.territorySlug ?? null }).catch(() => {});
-      if (numeroRecrutamento() && await limitar(`recrut-reply:${telefoneHash}`, 3, 1440)) {
-        await enviarMensagemTextoRecrutamento(de, "Pronto, você não vai mais receber mensagens do PedreirosBR por este número.").catch(() => {});
-      }
-      return;
+  if (SAIDA_RE.test(norm)) {
+    // Persiste o opt-out ANTES de confirmar: se falhar, propaga (webhook 503 → Meta retenta), sem confirmar.
+    await registrarOptOut(nacional, cand?.placeId ?? null, telefoneHash);
+    if (cand) await prisma.candidatoCaptacao.updateMany({ where: { telefone: nacional, status: { in: ["sugerido", "contatado", "convidado", "interessado"] } }, data: { status: "saiu" } }).catch(() => {});
+    await registrarEventoNegocio({ tipo: "recrutamento_optout", territorySlug: cand?.territorySlug ?? null }).catch(() => {});
+    if (numeroRecrutamento() && await limitar(`recrut-reply:${telefoneHash}`, 3, 1440)) {
+      await enviarMensagemTextoRecrutamento(de, "Pronto, você não vai mais receber mensagens do PedreirosBR por este número.").catch(() => {});
     }
+    return;
+  }
 
-    // SIM ou qualquer outra mensagem → responde com o link de cadastro (a janela está aberta pela entrada).
-    if (!numeroRecrutamento()) return; // sem número, não responde (SAIR já foi tratado acima)
-    if (cand && cand.telefone) {
-      await prisma.candidatoCaptacao.updateMany({ where: { telefone: nacional, status: { in: ["sugerido", "contatado", "convidado"] } }, data: { status: "interessado" } });
-      if (!(await limitar(`recrut-reply:${telefoneHash}`, 3, 1440))) return;
-      const link = linkCadastro({ ref: cand.codigo, cidade: cand.territorySlug, servico: cand.servico });
-      await enviarMensagemTextoRecrutamento(de, textoConviteLink(link)).catch(() => {});
-    } else {
-      // Remetente desconhecido (não é candidato): link sem pré-preenchimento, no máximo 1 por 24 h.
-      if (!(await limitar(`recrut-unknown:${telefoneHash}`, 1, 1440))) return;
-      await enviarMensagemTextoRecrutamento(de, textoConviteLink(linkCadastro({}))).catch(() => {});
+  // SIM ou qualquer outra mensagem → responde com o link (a janela está aberta pela entrada).
+  if (!numeroRecrutamento()) return; // sem número, não responde (SAIR já foi tratado acima)
+  // Opt-out é respeitado TAMBÉM na resposta reativa: quem já saiu nunca mais recebe nada (B2 / MÉDIO).
+  const reg = await prisma.recrutamentoContato.findUnique({ where: { telefoneHash } }).catch(() => null);
+  const optOutPorPlace = !reg && cand?.placeId
+    ? await prisma.recrutamentoContato.findFirst({ where: { placeId: cand.placeId, optOut: true } }).catch(() => null)
+    : null;
+  if (reg?.optOut || optOutPorPlace) return; // suprime qualquer resposta automática
+  if (cand && cand.telefone) {
+    // Garante um conviteToken (uso único) para o link, mesmo se o candidato respondeu antes do convite sair.
+    let token = cand.conviteToken;
+    if (!token) {
+      token = novoConviteToken();
+      await prisma.candidatoCaptacao.updateMany({ where: { id: cand.id, conviteToken: null }, data: { conviteToken: token } }).catch(() => {});
+      const rec = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id }, select: { conviteToken: true } }).catch(() => null);
+      token = rec?.conviteToken ?? token;
     }
-  } catch {
-    console.error("[recrutamento] resposta no número de recrutamento não processada");
+    await prisma.candidatoCaptacao.updateMany({ where: { telefone: nacional, status: { in: ["sugerido", "contatado", "convidado"] } }, data: { status: "interessado" } }).catch(() => {});
+    if (!(await limitar(`recrut-reply:${telefoneHash}`, 3, 1440))) return;
+    await enviarMensagemTextoRecrutamento(de, textoConviteLink(linkCadastro({ ref: token ?? undefined, cidade: cand.territorySlug }))).catch(() => {});
+  } else {
+    // Remetente desconhecido (não é candidato): link sem pré-preenchimento. Mesma chave do anti-laço, mas
+    // no máximo 1/24 h (teto menor na mesma janela, para não furar o teto geral com chave separada).
+    if (!(await limitar(`recrut-reply:${telefoneHash}`, 1, 1440))) return;
+    await enviarMensagemTextoRecrutamento(de, textoConviteLink(linkCadastro({}))).catch(() => {});
   }
 }
 

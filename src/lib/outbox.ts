@@ -53,8 +53,11 @@ async function enviarLeadOutbox(recipient: string, payload: Record<string, strin
  * A única repetição automática é a recusa temporária declarada pela Meta
  * (ver ResultadoEnvio.retentavel), em que nada chegou a ser entregue.
  */
-export async function processarOutbox() {
+export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = {}) {
   if (!whatsappConfigurado()) return { processed: 0 };
+  // Convites de recrutamento (fase 17) drenam SÓ no worker: o webhook não os envia (evita que um webhook
+  // do número oficial — ou de id desconhecido — dispare convites a candidato). O teto/horário já são no envio.
+  const incluirRecrutamento = opts.incluirRecrutamento === true;
   // Usar o relógio do banco em UTC (formato do Prisma) evita atrasos por
   // arredondamento de milissegundos ou diferença de horário entre servidores.
   // Prioriza a oferta ao profissional e a entrega do telefone (OFERTA/LEAD) sobre o resto (fase 9: a oferta
@@ -64,6 +67,7 @@ export async function processarOutbox() {
     WHERE state = 'PENDING' AND "nextAttemptAt" <= (CURRENT_TIMESTAMP AT TIME ZONE 'UTC')::timestamp(3)
       AND (kind <> 'BILLING' OR ${avisosFinanceirosHabilitados()})
       AND kind <> 'CAPTACAO'
+      AND (kind <> 'RECRUTAMENTO' OR ${incluirRecrutamento})
     ORDER BY CASE WHEN kind IN ('OFERTA', 'LEAD') THEN 0 ELSE 1 END, "createdAt" ASC LIMIT 10
   `;
   let processed = 0;
@@ -141,7 +145,15 @@ export async function processarOutbox() {
         processed++;
         continue;
       }
-      // Não retentável (ex.: modelo ainda não aprovado): tenta UMA vez o texto livre (só vale na janela aberta).
+      // Só cai no texto livre numa recusa DEFINITIVA do modelo (HTTP 4xx, ex.: modelo ainda não aprovado).
+      // Resultado AMBÍGUO (timeout/rede: a Meta pode ter aceitado o modelo) vai a REVIEW — nunca envia duas
+      // vezes a mesma lista (M4). Fallback vale só na janela aberta do operador.
+      const definitiva = /^http_4\d\d$/.test(res.motivo ?? "");
+      if (!definitiva) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        processed++;
+        continue;
+      }
       const livre = await enviarMensagemTexto(job.recipient, payload.texto ?? "");
       await prisma.outboundMessage.update({ where: { key: job.key }, data: {
         state: livre.ok && livre.messageId ? "SENT" : "REVIEW", messageId: livre.messageId,

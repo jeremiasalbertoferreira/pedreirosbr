@@ -54,15 +54,21 @@ export async function tratarComandoCaptacao(
   } else {
     const novoStatus = comando.acao === "contatado" ? "contatado" : "recusou";
     // Escrita condicionada ao status atual (defesa contra corrida): CONTATADO só promove linha em aberto.
-    await prisma.candidatoCaptacao.updateMany({
+    const r = await prisma.candidatoCaptacao.updateMany({
       where: { codigo: comando.codigo, ...(novoStatus === "contatado" ? { status: { in: ["sugerido", "contatado"] } } : {}) },
       data: { status: novoStatus },
     });
     // Fase 16: candidato já limpo (conteúdo do Google removido após 30 dias) mostra rótulo neutro, sem quebrar.
     const rotulo = alvo.nome || `candidato ${comando.codigo}`;
-    resposta = novoStatus === "contatado"
-      ? `Anotado: ${rotulo} marcado como contatado.`
-      : `Anotado: ${rotulo} marcado como recusou — não vou sugerir de novo.`;
+    if (!r.count) {
+      // Fase 17: CONTATADO num candidato que já saiu do fluxo do operador (convidado/interessado/saiu pelo
+      // recrutamento) não altera nada — responde o estado real em vez de confirmar à toa.
+      resposta = `${rotulo} está em "${alvo.status}" e não foi alterado.`;
+    } else {
+      resposta = novoStatus === "contatado"
+        ? `Anotado: ${rotulo} marcado como contatado.`
+        : `Anotado: ${rotulo} marcado como recusou — não vou sugerir de novo.`;
+    }
   }
   try {
     await responder(de, resposta);

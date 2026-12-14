@@ -73,7 +73,8 @@ export async function POST(req: NextRequest) {
     await enfileirarRecrutamentoPendente();
     // Segunda passada do outbox NO MESMO ciclo: envia a lista ao operador (modelo) e os convites do
     // recrutamento recém-enfileirados, sem esperar o próximo worker. O teto/horário são aplicados no envio.
-    result = await processarOutbox();
+    // incluirRecrutamento: convites de candidato só saem pelo WORKER (nunca pelo webhook).
+    result = await processarOutbox({ incluirRecrutamento: true });
     await prisma.requestLimit.deleteMany({ where: { expiresAt: { lt: new Date() } } });
     await prisma.verificationRequest.deleteMany({ where: { expiresAt: { lt: new Date(Date.now() - 86400000) } } });
     // Sessões do painel do operador (fase 7) expiradas: sem utilidade, apaga.

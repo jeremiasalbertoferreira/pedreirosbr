@@ -2,9 +2,13 @@
 
 Quando um pedido autorizado cai numa cidade **sem profissional apto**, o sistema busca sozinho,
 de forma **assíncrona**, candidatos locais (pedreiros/empreiteiros) na **Google Places API (New)** e
-entrega ao **operador** os melhores, com link `wa.me` pronto. **O operador decide chamar.** Nada é
-enviado automaticamente a candidato, e o telefone do cliente **nunca** sai para candidato/profissional
+entrega ao **operador** os melhores, com link `wa.me` pronto. Na fase 15, **o operador decide chamar** e
+nada é enviado automaticamente a candidato. O telefone do cliente **nunca** sai para candidato/profissional
 não cadastrado.
+
+> **Fase 17:** há agora um **recrutamento automático OPCIONAL** (desligado por padrão, atrás de flag), que
+> contata o candidato sozinho por um **número SEPARADO** do oficial — ver "Ponta a ponta (fase 17)" mais
+> abaixo. O número oficial continua sem nunca falar com candidato.
 
 É um complemento ao aviso ao operador de hoje: o aviso continua saindo **exatamente igual** (mesmo
 template `aviso_operador`, mesmos 4 parâmetros). A busca roda fora do caminho do pedido e, se der errado,
@@ -225,16 +229,23 @@ O webhook roteia por `entry[].changes[].value.metadata.phone_number_id`:
 - **recrutamento** → fluxo **isolado**: não executa comandos do oficial (QUERO, CONTATADO, cobrança…);
 - qualquer outro id → ignorado com 200.
 
-No fluxo de recrutamento: **SAIR** registra opt-out e responde uma vez; **SIM/qualquer outra mensagem**
-responde, do próprio número de recrutamento, com o **link de cadastro pré-preenchido**
-(`/para-pedreiros?ref=<código>&cidade=<slug>&servico=<slug>`). Remetente desconhecido recebe o link **sem**
-pré-preenchimento (no máx. 1/24 h); no máximo **3 respostas automáticas por telefone a cada 24 h**.
+No fluxo de recrutamento: **SAIR** registra opt-out (persistido ANTES de confirmar) e responde uma vez; quem
+já fez opt-out **não recebe mais nenhuma resposta automática**, nem ao mandar SIM depois. **SIM/qualquer
+outra mensagem** (de quem não saiu) responde, do próprio número de recrutamento, com o **link de cadastro
+pré-preenchido** (`/para-pedreiros?ref=<conviteToken>&cidade=<slug>`), que pré-preenche a **cidade**. A
+mensagem é honesta: **não promete pedido nem quantidade** — o profissional *pode* receber pedidos
+compatíveis **quando houver**, se ativar o recebimento e verificar o número. Remetente desconhecido recebe o
+link **sem** pré-preenchimento (no máx. 1/24 h); no máximo **3 respostas automáticas por telefone a cada
+24 h** (um único limite por telefone).
 
 No cadastro, além do vínculo por telefone já existente, o **ref** vincula o candidato ao cadastro
-(`cadastrado` + `professionalId`, conteúdo do Google removido). O ref é o código curto do candidato —
-**nunca** id interno nem dado do cliente. Parâmetro inválido é ignorado sem erro. Depois de cadastrado **e**
-verificado, os pedidos em espera num raio de **40 km** chegam ao novo profissional pelo roteamento de
-sempre; profissional não verificado nunca recebe o telefone do cliente.
+(`cadastrado` + `professionalId`, conteúdo do Google removido). O ref é o **`conviteToken`** do candidato:
+uma credencial **de alta entropia (32 hex), distinta do código do operador e de USO ÚNICO** (zerada ao
+vincular) — **nunca** id interno, nome nem dado do cliente, e a página **não** revela o nome do candidato.
+Parâmetro inválido é ignorado sem erro. O formulário de cadastro não tem campo de serviço (o pedreiro atende
+qualquer ofício), então o serviço não é pré-preenchido. Depois de cadastrado, **com o recebimento ativado e
+o número verificado**, os pedidos em espera num raio de **40 km** chegam ao novo profissional pelo
+roteamento de sempre; profissional não verificado nunca recebe o telefone do cliente.
 
 ### Como ligar o recrutamento (ordem)
 

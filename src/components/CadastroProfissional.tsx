@@ -22,9 +22,8 @@ interface Props {
   /** quando o cadastro aparece dentro de uma página de cidade, já nasce nela */
   ufInicial?: string;
   cidadeInicial?: string;
-  /** Recrutamento (fase 17): ref do convite (vincula o candidato ao cadastro) e nome pré-preenchido. */
+  /** Recrutamento (fase 17): ref do convite (conviteToken de alta entropia) que vincula o candidato ao cadastro. */
   refInicial?: string;
-  nomeInicial?: string;
   proposta: PropostaProps;
 }
 
@@ -37,8 +36,8 @@ interface Resultado {
  * de clientes. Dois aceites: termos (obrigatório) e "quero receber contatos" (opcional, desmarcado).
  * Um POST em /api/profissional e o pedreiro confirma o número no WhatsApp.
  */
-export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, refInicial, nomeInicial, proposta }: Props) {
-  const [nome, setNome] = useState(nomeInicial ?? "");
+export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, refInicial, proposta }: Props) {
+  const [nome, setNome] = useState("");
   const [zap, setZap] = useState("");
   const [consent, setConsent] = useState(false);
   const [recebePedidos, setRecebePedidos] = useState(false);
@@ -70,10 +69,10 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, r
       const v = sp.get("indicado_por");
       if (v && /^[a-z0-9-]{3,80}$/i.test(v.trim())) indicadoPor = v.trim().toLowerCase();
       const r = sp.get("ref");
-      if (r && /^[a-f0-9]{6,16}$/i.test(r.trim())) refUrl = r.trim().toLowerCase();
+      if (r && /^[a-f0-9]{32}$/i.test(r.trim())) refUrl = r.trim().toLowerCase();
     } catch { /* sem window/URL: segue sem indicação/ref */ }
     // Recrutamento (fase 17): o ref vem da prop (link do convite) ou da URL; vincula o candidato ao cadastro.
-    const ref = (refInicial && /^[a-f0-9]{6,16}$/i.test(refInicial) ? refInicial.toLowerCase() : undefined) ?? refUrl;
+    const ref = (refInicial && /^[a-f0-9]{32}$/i.test(refInicial) ? refInicial.toLowerCase() : undefined) ?? refUrl;
     try {
       const resp = await fetch("/api/profissional", {
         method: "POST",
