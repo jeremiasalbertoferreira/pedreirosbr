@@ -2,8 +2,9 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { SITE_URL } from "../../oficios";
 import { UFS } from "../../lib/data/ufs";
-import { CIDADES } from "../../lib/data/cidades";
+import { CIDADES, getCidade } from "../../lib/data/cidades";
 import { CadastroProfissional } from "../../components/CadastroProfissional";
+import { prisma } from "../../lib/db";
 import {
   pedidosGratisLimite,
   textoPrecoPorCliente,
@@ -41,7 +42,31 @@ export async function generateMetadata(): Promise<Metadata> {
  * valem; a cobrança (clientes grátis, por cliente ou assinatura) é apresentada como "em implantação"
  * enquanto MODELO_POR_CLIENTE_ATIVO estiver desligado. Sem datas, sempre com aceite antes de cobrar.
  */
-export default function ParaPedreirosPage() {
+/**
+ * Pré-preenchimento do recrutamento (fase 17): o convite ao candidato aponta para
+ * /para-pedreiros?ref=<codigo>&cidade=<slug>&servico=<slug>. Resolve, best-effort, a cidade (do ref ou do
+ * parâmetro cidade) e o nome do candidato (se ainda não limpo). Parâmetro inválido é ignorado sem erro; o
+ * ref NUNCA expõe id interno nem dado do cliente. Nada é alterado no banco só por abrir a página.
+ */
+async function prefillRecrutamento(sp: { ref?: string; cidade?: string; servico?: string }) {
+  const ref = typeof sp.ref === "string" && /^[a-f0-9]{6,16}$/.test(sp.ref) ? sp.ref : undefined;
+  let territorySlug: string | undefined;
+  let nomeInicial: string | undefined;
+  if (ref) {
+    const cand = await prisma.candidatoCaptacao.findUnique({ where: { codigo: ref }, select: { territorySlug: true, nome: true } }).catch(() => null);
+    if (cand) {
+      territorySlug = cand.territorySlug;
+      if (cand.nome) nomeInicial = cand.nome; // "" depois da limpeza de 30 dias → não pré-preenche
+    }
+  }
+  if (!territorySlug && typeof sp.cidade === "string" && /^[a-z0-9-]{2,80}$/.test(sp.cidade)) territorySlug = sp.cidade;
+  const cidade = territorySlug ? getCidade(territorySlug) : undefined;
+  return { ref, ufInicial: cidade?.uf, cidadeInicial: cidade?.slug, nomeInicial };
+}
+
+export default async function ParaPedreirosPage({ searchParams }: { searchParams: Promise<{ ref?: string; cidade?: string; servico?: string }> }) {
+  const sp = await searchParams;
+  const prefill = await prefillRecrutamento(sp);
   const proposta = propostaFormulario();
   const gratis = pedidosGratisLimite();
   const precoCliente = textoPrecoPorCliente();
@@ -79,7 +104,9 @@ export default function ParaPedreirosPage() {
 
       {/* Formulário */}
       <section className="max-w-3xl">
-        <CadastroProfissional ufs={UFS} cidades={CIDADES} proposta={proposta} />
+        <CadastroProfissional ufs={UFS} cidades={CIDADES} proposta={proposta}
+          ufInicial={prefill.ufInicial} cidadeInicial={prefill.cidadeInicial}
+          refInicial={prefill.ref} nomeInicial={prefill.nomeInicial} />
       </section>
 
       {/* Como funciona */}

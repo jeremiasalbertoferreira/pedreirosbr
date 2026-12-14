@@ -350,7 +350,7 @@ model TerritorySeat {
 model OutboundMessage {
   key String @id
   recipient String
-  kind String // TEXT | LEAD | INVITE | BILLING | OFERTA | ALERT | ALERT_FOTO | LEAD_FOTO | CAPTACAO
+  kind String // TEXT | LEAD | INVITE | BILLING | OFERTA | ALERT | ALERT_FOTO | LEAD_FOTO | CAPTACAO | CAPTACAO_OP | RECRUTAMENTO
   payload Json
   state String @default("PENDING") // PENDING | SENDING | SENT | DELIVERED | REVIEW
   messageId String? @unique
@@ -577,7 +577,10 @@ model CandidatoCaptacao {
   servico       String   // slug do serviço do pedido que disparou (chave de cache/unicidade)
   // Código curto aleatório para o operador referenciar no WhatsApp (CONTATADO/RECUSOU <codigo>); nunca o id.
   codigo        String   @unique
-  status        String   @default("sugerido") // sugerido | contatado | cadastrado | recusou
+  // sugerido | contatado | cadastrado | recusou (fase 15/16) + convidado | interessado | saiu (fase 17:
+  // recrutamento automático pelo número SEPARADO). A limpeza de 30 dias trata convidado/interessado/saiu
+  // como NÃO cadastrados (apaga o conteúdo do Google); o opt-out durável fica em RecrutamentoContato.
+  status        String   @default("sugerido")
   leadId        String?
   lead          Lead?    @relation(fields: [leadId], references: [id], onDelete: SetNull)
   // Fase 16: instante em que o conteúdo do Google desta linha foi obtido do Places (busca fresca = agora;
@@ -613,6 +616,24 @@ model CaptacaoBuscaCache {
 
   @@unique([territorySlug, servico])
   @@index([buscadoEm])
+}
+
+/// Registro DURÁVEL e mínimo do recrutamento automático (fase 17): dedup "uma tentativa por candidato,
+/// para sempre" (por placeId E por telefone) e opt-out (SAIR). Guarda só o HMAC do telefone normalizado
+/// (nunca o telefone em claro) e o placeId; SOBREVIVE à limpeza de 30 dias (não carrega conteúdo do
+/// Google). `contatadoEm` = instante da única tentativa de convite (null = ainda não convidado);
+/// `optOut` = quem pediu para não receber mais. O segredo do HMAC é RETENCAO_PSEUDONIMO_SEGREDO (ou um
+/// sal estável no SystemState quando ausente). Nunca contata quem tem contatadoEm ou optOut.
+model RecrutamentoContato {
+  telefoneHash String   @id          // HMAC-SHA256 do telefone normalizado (DDD + número); nunca o telefone
+  placeId      String?               // id estável do Google Places, quando conhecido (dedup por place)
+  contatadoEm  DateTime?             // única tentativa de convite (null = não convidado)
+  optOut       Boolean  @default(false) // SAIR/PARAR/NÃO QUERO/botão SAIR → nunca mais recebe recrutamento
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([placeId])
+  @@index([contatadoEm])
 }
 
 /// Sessão curta do painel do operador (/admin/painel, fase 7). Mesmo padrão do PerfilEditSession: só o

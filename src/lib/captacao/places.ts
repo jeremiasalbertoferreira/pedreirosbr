@@ -7,10 +7,12 @@
  * Google de verdade.
  */
 import { normalizarWhatsApp } from "../public-request";
+import { distanciaKm, raioRoteamentoKm } from "../roteamento";
 import { googlePlacesApiKey, CAPTACAO_TIMEOUT_MS, CAPTACAO_MAX_CANDIDATOS } from "./config";
 
 const PLACES_URL = "https://places.googleapis.com/v1/places:searchText";
 // Só os campos necessários — custo mínimo (Text Search Pro/Enterprise conforme a FieldMask).
+// Fase 17: `places.location` entra para o filtro de localidade por distância (≤ 40 km).
 const FIELD_MASK = [
   "places.id",
   "places.displayName",
@@ -21,6 +23,7 @@ const FIELD_MASK = [
   "places.formattedAddress",
   "places.googleMapsUri",
   "places.businessStatus",
+  "places.location",
 ].join(",");
 
 export interface CandidatoBruto {
@@ -32,7 +35,14 @@ export interface CandidatoBruto {
   avaliacoes: number;
   endereco: string | null;
   mapsUri: string | null;
+  // Fase 17: coordenadas do candidato (places.location), quando o Places informa. Usadas só no filtro de
+  // localidade por distância; persistem no cache. Ausentes nas linhas anteriores à fase 17.
+  lat?: number | null;
+  lon?: number | null;
 }
+
+/** Coordenada da sede da cidade do pedido (para o filtro por distância). */
+export interface CoordCidade { lat: number; lon: number }
 
 type FetchLike = (url: string, init: Record<string, unknown>) => Promise<{
   ok: boolean;
@@ -101,6 +111,9 @@ export function parsePlaces(resposta: unknown): CandidatoBruto[] {
     const nome = (typeof displayName === "string" && displayName.trim()) ? displayName.trim().slice(0, 200) : "Profissional";
     const notaRaw = typeof o.rating === "number" && Number.isFinite(o.rating) ? o.rating : null;
     const avaliacoes = typeof o.userRatingCount === "number" && o.userRatingCount >= 0 ? Math.floor(o.userRatingCount) : 0;
+    const loc = o.location && typeof o.location === "object" ? o.location as Record<string, unknown> : null;
+    const lat = loc && typeof loc.latitude === "number" && Number.isFinite(loc.latitude) ? loc.latitude : null;
+    const lon = loc && typeof loc.longitude === "number" && Number.isFinite(loc.longitude) ? loc.longitude : null;
     vistosPlace.add(placeId);
     vistosTel.add(tel.telefone);
     out.push({
@@ -112,6 +125,8 @@ export function parsePlaces(resposta: unknown): CandidatoBruto[] {
       avaliacoes,
       endereco: typeof o.formattedAddress === "string" ? o.formattedAddress.slice(0, 300) : null,
       mapsUri: typeof o.googleMapsUri === "string" ? o.googleMapsUri.slice(0, 300) : null,
+      lat,
+      lon,
     });
   }
   return out;
@@ -153,19 +168,30 @@ export function rankear(
 }
 
 const semAcento = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const escaparRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
- * Mantém só candidatos cujo endereço confere com a localidade do pedido (nome da cidade OU o token da UF),
- * para a busca textual não sugerir negócio de outro município. Candidato sem endereço informado é mantido
- * (o operador vê o resto e decide). O texto do Places não garante a cidade; por isso filtramos aqui.
+ * Filtro de localidade (fase 17, mais estrito): mantém o candidato só se
+ *  (a) o endereço contém o NOME DA CIDADE do pedido por PALAVRA INTEIRA, sem acento (ex.: "ibirite" não
+ *      casa "ibiritepe"); OU
+ *  (b) há coordenadas do candidato E da cidade do pedido, e a distância é ≤ raioKm (padrão 40 km, o mesmo
+ *      do roteamento — reutiliza distanciaKm/raioRoteamentoKm).
+ * A aceitação só pelo token da UF foi REMOVIDA. Candidato sem casar a cidade por endereço e SEM coordenadas
+ * utilizáveis (inclusive sem endereço E sem coordenadas) FICA DE FORA. `coordCidade` nulo = sem base de
+ * distância: vale só a regra (a).
  */
-export function filtrarPorLocalidade(candidatos: CandidatoBruto[], cidade: string, uf: string): CandidatoBruto[] {
-  const cid = semAcento(cidade);
-  const ufToken = new RegExp(`(^|[^a-z])${semAcento(uf)}([^a-z]|$)`);
+export function filtrarPorLocalidade(
+  candidatos: CandidatoBruto[], cidade: string, uf: string,
+  coordCidade: CoordCidade | null = null, raioKm: number = raioRoteamentoKm(),
+): CandidatoBruto[] {
+  void uf; // a UF não basta mais por si só (mantido na assinatura por compatibilidade)
+  const cidadeRe = new RegExp(`(^|[^a-z0-9])${escaparRegex(semAcento(cidade))}([^a-z0-9]|$)`);
   return candidatos.filter((c) => {
-    if (!c.endereco) return true;
-    const e = semAcento(c.endereco);
-    return e.includes(cid) || ufToken.test(e);
+    if (c.endereco && cidadeRe.test(semAcento(c.endereco))) return true; // (a) cidade por palavra inteira
+    if (coordCidade && typeof c.lat === "number" && typeof c.lon === "number") {
+      return distanciaKm(coordCidade.lat, coordCidade.lon, c.lat, c.lon) <= raioKm; // (b) ≤ 40 km
+    }
+    return false; // sem cidade no endereço e sem coordenadas → fora
   });
 }
 
@@ -206,12 +232,12 @@ async function chamarPlaces(textQuery: string, apiKey: string, fetchImpl: FetchL
  * NUNCA lança. O `fetchImpl` é injetável para teste; nenhum teste chama o Google de verdade.
  */
 export async function buscarPlaces(
-  input: { servico?: string; cidade: string; uf: string },
+  input: { servico?: string; cidade: string; uf: string; coordCidade?: CoordCidade | null },
   fetchImpl: FetchLike = (globalThis.fetch as unknown as FetchLike),
 ): Promise<ResultadoBusca> {
   const apiKey = googlePlacesApiKey();
   if (!apiKey || typeof fetchImpl !== "function") return { ok: false, candidatos: [] };
-  const filtrar = (r: ResultadoBusca): ResultadoBusca => ({ ok: r.ok, candidatos: filtrarPorLocalidade(r.candidatos, input.cidade, input.uf) });
+  const filtrar = (r: ResultadoBusca): ResultadoBusca => ({ ok: r.ok, candidatos: filtrarPorLocalidade(r.candidatos, input.cidade, input.uf, input.coordCidade ?? null) });
   const primeira = await chamarPlaces(textoBusca(input.servico, input.cidade, input.uf), apiKey, fetchImpl);
   if (!primeira.ok) return primeira; // falha: não tenta de novo nem cacheia
   if (primeira.candidatos.length > 0 || !input.servico) return filtrar(primeira);

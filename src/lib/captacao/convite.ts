@@ -83,6 +83,35 @@ export interface CandidatoMensagem extends CandidatoBruto {
 const LIMITE_MENSAGEM = 3_900;
 
 /**
+ * Sanea um parâmetro para a Meta (fase 17): sem quebra de linha, sem tabulação, sem mais de 4 espaços
+ * seguidos (colapsa 2+ para 1, mais rígido e seguro) e sem bordas em branco. Nunca devolve string vazia
+ * para quem precisa de não-vazio — o chamador garante conteúdo.
+ */
+export function sanitizarParametroMeta(s: string): string {
+  return s.replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
+}
+
+/**
+ * Lista dos candidatos numa ÚNICA linha, para o parâmetro {{3}} do modelo captacao_candidatos_operador
+ * (fase 17). Ex.: "1) Nome, nota 4,8 (23 avaliações), wa.me/5562999990000, código K7P2Q; 2) …". Trunca
+ * por candidato INTEIRO para caber em ~700 caracteres (nunca corta um candidato no meio). Sem telefone do
+ * cliente, sem quebra de linha. O wa.me vai sem o ?text= (a mensagem pronta fica no painel/texto livre).
+ */
+export function listaCandidatosOperador(candidatos: CandidatoMensagem[], max = 700): string {
+  const partes = candidatos.slice(0, CAPTACAO_MAX_CANDIDATOS).map((c, i) =>
+    `${i + 1}) ${c.nome}, ${linhaNota(c)}, wa.me/55${c.telefone}, código ${c.codigo}`,
+  );
+  let out = "";
+  for (const p of partes) {
+    const prox = out ? `${out}; ${p}` : p;
+    if (sanitizarParametroMeta(prox).length > max) break;
+    out = prox;
+  }
+  // Se nem o primeiro couber (nome muito longo), devolve o primeiro saneado e cortado com segurança.
+  return sanitizarParametroMeta(out || (partes[0] ?? "")).slice(0, max);
+}
+
+/**
  * Mensagem companheira ao operador: cabeçalho legível (pedido, cidade/UF, tamanho, faixa — sem telefone do
  * cliente) + até 5 candidatos com nome, nota/avaliações, link wa.me e o código para marcar contatado/recusou.
  * Se passar de ~3.900 caracteres, corta candidatos do fim; o cabeçalho NUNCA é cortado.

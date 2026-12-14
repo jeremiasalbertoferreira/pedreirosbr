@@ -22,6 +22,9 @@ interface Props {
   /** quando o cadastro aparece dentro de uma página de cidade, já nasce nela */
   ufInicial?: string;
   cidadeInicial?: string;
+  /** Recrutamento (fase 17): ref do convite (vincula o candidato ao cadastro) e nome pré-preenchido. */
+  refInicial?: string;
+  nomeInicial?: string;
   proposta: PropostaProps;
 }
 
@@ -34,8 +37,8 @@ interface Resultado {
  * de clientes. Dois aceites: termos (obrigatório) e "quero receber contatos" (opcional, desmarcado).
  * Um POST em /api/profissional e o pedreiro confirma o número no WhatsApp.
  */
-export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, proposta }: Props) {
-  const [nome, setNome] = useState("");
+export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, refInicial, nomeInicial, proposta }: Props) {
+  const [nome, setNome] = useState(nomeInicial ?? "");
   const [zap, setZap] = useState("");
   const [consent, setConsent] = useState(false);
   const [recebePedidos, setRecebePedidos] = useState(false);
@@ -61,10 +64,16 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, p
     // Indicação (fase 12): link /para-pedreiros?indicado_por=<slug>. Lido da URL no cliente; o servidor
     // valida o slug e só concede crédito a quem indicou quando ESTE perfil for publicado.
     let indicadoPor: string | undefined;
+    let refUrl: string | undefined;
     try {
-      const v = new URLSearchParams(window.location.search).get("indicado_por");
+      const sp = new URLSearchParams(window.location.search);
+      const v = sp.get("indicado_por");
       if (v && /^[a-z0-9-]{3,80}$/i.test(v.trim())) indicadoPor = v.trim().toLowerCase();
-    } catch { /* sem window/URL: segue sem indicação */ }
+      const r = sp.get("ref");
+      if (r && /^[a-f0-9]{6,16}$/i.test(r.trim())) refUrl = r.trim().toLowerCase();
+    } catch { /* sem window/URL: segue sem indicação/ref */ }
+    // Recrutamento (fase 17): o ref vem da prop (link do convite) ou da URL; vincula o candidato ao cadastro.
+    const ref = (refInicial && /^[a-f0-9]{6,16}$/i.test(refInicial) ? refInicial.toLowerCase() : undefined) ?? refUrl;
     try {
       const resp = await fetch("/api/profissional", {
         method: "POST",
@@ -73,6 +82,7 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, p
           nome: nome.trim(), whatsapp: digitos, territorySlug: cidadeSlug, uf,
           consent, recebePedidos, consentVersion: proposta.consentVersion,
           ...(indicadoPor ? { indicadoPor } : {}),
+          ...(ref ? { ref } : {}),
         }),
       });
       const data = await resp.json();

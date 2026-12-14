@@ -1,6 +1,7 @@
 import { prisma } from "./db";
 import type { OutboundMessage } from "@prisma/client";
-import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarImagemWhatsApp, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, enviarPedidoDisponivel, nomeModeloPedidoDisponivel, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
+import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarImagemWhatsApp, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, enviarPedidoDisponivel, enviarListaCaptacaoOperador, nomeModeloPedidoDisponivel, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
+import { enviarRecrutamento } from "./captacao/recrutamento";
 import { situacaoAvisoOperador, textoAvisoFotoLivre, type SituacaoCidadeOperador } from "./aviso-operador";
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
@@ -110,6 +111,62 @@ export async function processarOutbox() {
         await prisma.outboundMessage.delete({ where: { key: job.key } });
         continue;
       }
+    }
+    // Lista ao operador pelo MODELO captacao_candidatos_operador (fase 17). Funciona fora da janela de 24 h.
+    // Revalida vencimento (30 dias de obtenção) e que o pedido segue sem profissional; descarta se não.
+    if (job.kind === "CAPTACAO_OP") {
+      const leadIdOp = typeof payload.leadId === "string" ? payload.leadId : job.key.split(":")[2];
+      const vencida = Date.now() - job.createdAt.getTime() > CAPTACAO_RETENCAO_DIAS * 86400000;
+      if (vencida || (leadIdOp && !(await captacaoAindaValida(leadIdOp)))) {
+        await prisma.outboundMessage.delete({ where: { key: job.key } });
+        continue;
+      }
+      const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+      if (!operador || operador !== normalizarWhatsApp(job.recipient)) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+        continue;
+      }
+      const res = await enviarListaCaptacaoOperador(job.recipient, payload.servico, payload.cidadeUf, payload.lista, payload.painelUrl);
+      if (res.ok && res.messageId) {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "SENT", messageId: res.messageId } });
+        await reconciliarEntrega(res.messageId);
+        processed++;
+        continue;
+      }
+      // Retentável (429/5xx): segue a política do outbox (espera e tenta de novo); esgotado → REVIEW.
+      if (!res.ok && res.retentavel) {
+        const espera = ESPERAS_MIN[job.attempts];
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: espera !== undefined
+          ? { state: "PENDING", nextAttemptAt: new Date(Date.now() + espera * 60000) } : { state: "REVIEW" } });
+        processed++;
+        continue;
+      }
+      // Não retentável (ex.: modelo ainda não aprovado): tenta UMA vez o texto livre (só vale na janela aberta).
+      const livre = await enviarMensagemTexto(job.recipient, payload.texto ?? "");
+      await prisma.outboundMessage.update({ where: { key: job.key }, data: {
+        state: livre.ok && livre.messageId ? "SENT" : "REVIEW", messageId: livre.messageId,
+      } });
+      if (livre.messageId) await reconciliarEntrega(livre.messageId);
+      processed++;
+      continue;
+    }
+    // Recrutamento automático do candidato (fase 17): SEMPRE pelo número de recrutamento (nunca o oficial),
+    // com todas as travas NO ENVIO (flag+número, dedup/opt-out, profissional/operador, horário, teto). Uma
+    // tentativa, sem retentar: enviado→SENT, falhou→REVIEW, adiar(horário/teto)→PENDING, descartar→remove.
+    if (job.kind === "RECRUTAMENTO") {
+      const candId = typeof payload.candidatoId === "string" ? payload.candidatoId : "";
+      const r = await enviarRecrutamento(candId);
+      if (r.tipo === "enviado") {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "SENT", messageId: r.messageId } });
+      } else if (r.tipo === "falhou") {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
+      } else if (r.tipo === "adiar") {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: r.ate } });
+      } else {
+        await prisma.outboundMessage.delete({ where: { key: job.key } });
+      }
+      processed++;
+      continue;
     }
     let billingCity = "";
     if (job.kind === "BILLING") {

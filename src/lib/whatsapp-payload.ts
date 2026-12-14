@@ -45,6 +45,56 @@ export function entradasDoNumero(payload: unknown, phoneId: string): EntradaMeta
   return entradas;
 }
 
+export interface MensagemRecrutamento { id: string; from: string; texto: string }
+
+/**
+ * Mensagens recebidas NO NÚMERO DE RECRUTAMENTO (fase 17), fluxo ISOLADO do oficial. Extrai um `texto`
+ * a partir de texto livre, botão de resposta rápida (type "button": button.text/payload) ou interactive
+ * (button_reply/list_reply). Áudio/imagem e outros tipos entram com texto "" (ainda disparam a resposta
+ * "qualquer outra mensagem"). Não lança: só ignora o que não serve. Exige remetente brasileiro completo.
+ */
+export function mensagensRecrutamento(payload: unknown, recruitId: string): MensagemRecrutamento[] {
+  const body = record(payload);
+  if (body.object !== "whatsapp_business_account" || !Array.isArray(body.entry)) return [];
+  const out: MensagemRecrutamento[] = [];
+  for (const entry of body.entry) {
+    if (!entry || typeof entry !== "object") continue;
+    const changes = (entry as Record<string, unknown>).changes;
+    if (!Array.isArray(changes)) continue;
+    for (const change of changes) {
+      if (!change || typeof change !== "object") continue;
+      const c = change as Record<string, unknown>;
+      if (c.field !== "messages") continue;
+      const value = c.value as Record<string, unknown> | undefined;
+      const metadata = value?.metadata as Record<string, unknown> | undefined;
+      if (!metadata || metadata.phone_number_id !== recruitId) continue;
+      if (!Array.isArray(value?.messages)) continue;
+      for (const item of value!.messages as unknown[]) {
+        if (!item || typeof item !== "object") continue;
+        const m = item as Record<string, unknown>;
+        if (typeof m.id !== "string" || !m.id || m.id.length > 512) continue;
+        if (typeof m.from !== "string" || !/^55\d{10,11}$/.test(m.from)) continue;
+        let texto = "";
+        if (m.type === "text" && m.text && typeof m.text === "object") {
+          const b = (m.text as Record<string, unknown>).body;
+          texto = typeof b === "string" ? b.slice(0, 1024) : "";
+        } else if (m.type === "button" && m.button && typeof m.button === "object") {
+          const btn = m.button as Record<string, unknown>;
+          const t = typeof btn.text === "string" ? btn.text : typeof btn.payload === "string" ? btn.payload : "";
+          texto = t.slice(0, 1024);
+        } else if (m.type === "interactive" && m.interactive && typeof m.interactive === "object") {
+          const it = m.interactive as Record<string, unknown>;
+          const br = (it.button_reply ?? it.list_reply) as Record<string, unknown> | undefined;
+          const t = br && typeof br === "object" ? (typeof br.title === "string" ? br.title : typeof br.id === "string" ? br.id : "") : "";
+          texto = t.slice(0, 1024);
+        }
+        out.push({ id: m.id, from: m.from, texto });
+      }
+    }
+  }
+  return out;
+}
+
 export function mensagensDoNumero(payload: unknown, phoneId: string): MensagemMeta[] {
   const body = record(payload);
   if (body.object !== "whatsapp_business_account" || !Array.isArray(body.entry)) throw new Error("payload_invalido");

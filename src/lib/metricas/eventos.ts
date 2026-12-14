@@ -44,6 +44,13 @@ export const TIPOS_EVENTO = [
   "experimento_exposicao",
   // Captação sob demanda (fase 15) — candidatos locais sugeridos ao operador, sem PII
   "captacao_sugerida",
+  // Captação de ponta a ponta (fase 17) — lista ao operador recuperada e recrutamento automático, sem PII
+  "captacao_operador_recuperado",
+  "recrutamento_enfileirado",
+  "recrutamento_enviado",
+  "recrutamento_falhou",
+  "recrutamento_pulado",
+  "recrutamento_optout",
   // Navegador (só com aceite de cookies)
   "calculo_concluido",
   "cta_pedido_clique",
@@ -68,6 +75,7 @@ const CHAVES_DADOS = new Set([
   "porte",         // "pequeno" | "medio" | "grande"
   "modelo",        // captação: modelo de cobrança do convite (catálogo)
   "candidatos",    // captação: quantos candidatos sugeridos (número)
+  "motivo",        // recrutamento: motivo do pulo/falha (catálogo: teto, horario, opt_out, sem_numero, ...)
 ]);
 
 export function ehTipoEventoNavegador(tipo: unknown): tipo is TipoEventoNegocio {

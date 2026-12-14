@@ -221,3 +221,27 @@ Telefones de profissionais **não** entram nesta rotina. A política de privacid
 Emissão **manual** com o contador (decisão do dono 08/12/2026). O código só registra a pendência da nota
 (tabela `NotaFiscal`) quando um pagamento é confirmado; não emite nota nem pede configuração fiscal. As
 pendências aparecem em `/api/internal/operations`. Ver [docs/NFSE.md](./NFSE.md).
+
+## Captação de ponta a ponta (fase 17, 14/12/2026)
+
+Fecha o ciclo da captação (ver [docs/CAPTACAO_SOB_DEMANDA.md](./CAPTACAO_SOB_DEMANDA.md)):
+
+- **Lista ao operador por modelo.** Pedido sem profissional → a lista de candidatos locais sai pelo modelo
+  `captacao_candidatos_operador` (do número oficial, para `OWNER_ALERT_WHATSAPP`), que **funciona fora da
+  janela de 24 h**. Se o modelo falhar sem ser retentável, tenta uma vez o texto livre; os dois falhando →
+  revisão. O painel `/admin/painel` segue mostrando os candidatos.
+- **Filtro de localidade mais estrito.** O candidato só entra se o endereço tiver o nome da cidade (palavra
+  inteira) ou se estiver a ≤ 40 km por coordenadas. UF igual não basta.
+- **Recrutamento automático (desligado por padrão).** Contata o candidato sozinho por um **número
+  SEPARADO** — o oficial **nunca** fala com candidato. Ligar exige, nesta ordem: (1) segundo número
+  registrado na WABA e na Cloud API; (2) os dois modelos `APPROVED`
+  (`captacao_candidatos_operador` e `convite_profissional_captacao`); (3)
+  `WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID` definido e `CAPTACAO_RECRUTAMENTO_HABILITADO=true`.
+  Travas: uma tentativa por candidato (para sempre), opt-out durável (SAIR), teto diário
+  (`CAPTACAO_RECRUTAMENTO_MAX_DIA`, padrão 20) e janela de horário (`CAPTACAO_RECRUTAMENTO_HORARIO`, padrão
+  `8-20`, Brasília). O painel mostra o estado do recrutamento (ligado/desligado e por quê), convites de
+  hoje / teto e o status por candidato.
+- **Webhook.** Mesmo endpoint e mesma assinatura (`WHATSAPP_APP_SECRET`); o roteamento é por
+  `metadata.phone_number_id`. O número de recrutamento tem fluxo **isolado** (não executa os comandos do
+  oficial). O onboarding responde com o link `/para-pedreiros?ref=…&cidade=…&servico=…`, que pré-preenche o
+  cadastro e vincula o candidato ao profissional.
