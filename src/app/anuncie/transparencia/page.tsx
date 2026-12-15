@@ -19,8 +19,8 @@ export default function Transparencia() {
 
       <section>
         <h2 className="text-xl font-semibold text-ink">Sem cookie, sem perfil, sem dado pessoal</h2>
-        <p className="mt-2">Não usamos cookie de terceiros, não montamos perfil seu e não rastreamos você entre sites. O anunciante nunca recebe seu telefone, seu nome, seu pedido nem seu endereço de IP. Ele só vê números agregados (quantas vezes o anúncio apareceu e foi clicado), por dia, posição e cidade.</p>
-        <p className="mt-2">Se você clicar no anúncio e começar uma conversa no WhatsApp ou no site do anunciante, a partir daí você compartilha seus dados diretamente com a empresa, que passa a tratá-los conforme a política dela.</p>
+        <p className="mt-2">Não usamos cookie de terceiros, não montamos perfil seu e não rastreamos você entre sites. O anunciante <strong>nunca</strong> recebe, pelo PedreirosBR, seu telefone, seu nome, seu pedido nem seu endereço de IP. Ele só vê números agregados (quantas vezes o anúncio apareceu e foi clicado), por dia, posição e cidade.</p>
+        <p className="mt-2">Quando você <strong>clica</strong> e abre o site ou o WhatsApp do anunciante, aí sim o seu navegador se conecta diretamente à empresa — e, como em qualquer visita na internet, o site de destino pode ver o seu IP e passar a tratar seus dados conforme a política dele. Isso acontece só se você clicar; só a exibição do anúncio não entrega nada disso.</p>
       </section>
 
       <section>

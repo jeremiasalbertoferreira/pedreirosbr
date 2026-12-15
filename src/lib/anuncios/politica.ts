@@ -5,6 +5,7 @@
  * que não é. Ver docs/ANUNCIOS.md (regras) e o teste tests/anuncios.test.cjs.
  */
 import { categoriaPermitida } from "./categorias";
+import { normalizarWhatsApp } from "../public-request";
 
 export const CHAMADAS = ["Ver ofertas", "Fazer orçamento", "Falar no WhatsApp", "Visitar site"] as const;
 export type Chamada = (typeof CHAMADAS)[number];
@@ -85,9 +86,11 @@ export interface Moderacao {
 function avaliarDestino(tipo: string, url: string, checagens: Record<string, boolean | string>): { erro: string | null; alerta: boolean } {
   const bruto = (url ?? "").trim();
   if (tipo === "whatsapp") {
+    // wa.me/55 + número; o número é validado pelo normalizador canônico (DDD e tamanho corretos).
     const m = /^https:\/\/wa\.me\/55(\d{10,11})$/.exec(bruto);
-    checagens.destino_whatsapp = !!m;
-    return { erro: m ? null : "O destino de WhatsApp precisa ser wa.me/55 seguido de um número válido.", alerta: false };
+    const ok = !!m && normalizarWhatsApp(m[1]) !== null;
+    checagens.destino_whatsapp = ok;
+    return { erro: ok ? null : "O destino de WhatsApp precisa ser wa.me/55 seguido de um número válido.", alerta: false };
   }
   // destino site
   let u: URL;
@@ -98,6 +101,7 @@ function avaliarDestino(tipo: string, url: string, checagens: Record<string, boo
     return { erro: "O destino do site precisa ser um endereço https válido.", alerta: false };
   }
   if (u.protocol !== "https:") return { erro: "O destino do site precisa começar com https.", alerta: false };
+  if (u.username || u.password) return { erro: "O destino não pode conter usuário/senha na URL.", alerta: false };
   const host = u.hostname.toLowerCase();
   if (RE_IP.test(host)) return { erro: "O destino não pode ser um endereço IP.", alerta: false };
   if (u.port) return { erro: "O destino não pode ter porta.", alerta: false };
@@ -145,10 +149,11 @@ export function avaliarCriativo(c: CriativoEntrada): Moderacao {
   checagens.sem_superlativo = !superl;
   if (superl) return reprovar(`Evite superlativos sem prova: “${superl}”.`);
 
-  // 6) Caixa alta
-  const ratio = proporcaoCaixaAlta(c.texto);
-  checagens.caixa_alta_ok = ratio <= 0.3 || c.texto.replace(/[^a-zA-Z]/g, "").length < 8;
-  if (!checagens.caixa_alta_ok) return reprovar("Evite texto em CAIXA ALTA (máximo 30% das letras).");
+  // 6) Caixa alta — no TEXTO PUBLICITÁRIO inteiro (título + texto), não só no corpo.
+  const textoPublicitario = `${c.titulo} ${c.texto}`;
+  const ratio = proporcaoCaixaAlta(textoPublicitario);
+  checagens.caixa_alta_ok = ratio <= 0.3 || textoPublicitario.replace(/[^a-zA-Z]/g, "").length < 8;
+  if (!checagens.caixa_alta_ok) return reprovar("Evite CAIXA ALTA (máximo 30% das letras do título e do texto).");
 
   // 7) Telefone / e-mail / URL em QUALQUER campo público (título, texto e nome): o contato vai no destino.
   const publico = `${c.titulo} ${c.texto} ${c.nomeExibicao}`;

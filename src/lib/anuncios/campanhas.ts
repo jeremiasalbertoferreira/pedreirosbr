@@ -11,7 +11,7 @@ import { randomBytes } from "node:crypto";
 import { servicoValido, cidadeValida } from "./catalogo";
 import {
   adsCpcMinCentavos, adsOrcamentoDiarioMinCentavos, adsPatrocinioLocalMax, precoPatrocinioLocalCentavos,
-  adsPrecoCategoriaCentavos, PATROCINIO_PERIODO_DIAS, POSICOES, PORTES, diaSaoPaulo,
+  adsPrecoCategoriaCentavos, PATROCINIO_PERIODO_DIAS, POSICOES, PORTES, diaSaoPaulo, adsHabilitado,
 } from "./config";
 import { aplicarLancamentoTx } from "./saldo";
 
@@ -125,9 +125,11 @@ export async function vagasPatrocinioLocal(cidadeSlug: string): Promise<{ max: n
  * DEBITA o mês do saldo (idempotente por período) e define o período; sem saldo → não ativa.
  */
 export async function ativarCampanha(anuncianteId: string, campanhaId: string, agora: Date = new Date()): Promise<ResultadoCampanha> {
+  if (!adsHabilitado()) return { ok: false, erro: "vitrine_desabilitada" };
   const c = await prisma.anuncioCampanha.findFirst({ where: { id: campanhaId, anuncianteId }, include: { criativo: true, anunciante: true } });
   if (!c) return { ok: false, erro: "campanha_invalida" };
   if (c.anunciante.status !== "ATIVO") return { ok: false, erro: "anunciante_inativo" };
+  if (c.criativo.status !== "APROVADO") return { ok: false, erro: "criativo_nao_aprovado" };
   if (!["RASCUNHO", "PAUSADA", "SEM_SALDO"].includes(c.status)) return { ok: false, erro: "estado_invalido" };
 
   if (c.tipo === "CPC") {
@@ -135,11 +137,18 @@ export async function ativarCampanha(anuncianteId: string, campanhaId: string, a
     return { ok: true, campanhaId, status: "ATIVA" };
   }
 
-  // Patrocínio: trava por recurso (cidade ou serviço), reconta e debita o mês.
+  // Patrocínio: trava por recurso (cidade ou serviço), reconta e debita o mês. Revalida criativo/anunciante
+  // DENTRO da trava (um criativo que voltou a EM_ANALISE não pode gerar mensalidade).
   const lockKey = c.tipo === "PATROCINIO_LOCAL" ? `anuncio-local:${c.cidadeSlug}` : `anuncio-cat:${c.servicos[0]}`;
   return prisma.$transaction(async (tx) => {
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${lockKey}))`;
+    const cur = await tx.anuncioCampanha.findUnique({ where: { id: campanhaId }, include: { criativo: true, anunciante: true } });
+    if (!cur || cur.anunciante.status !== "ATIVO") return { ok: false, erro: "anunciante_inativo" };
+    if (cur.criativo.status !== "APROVADO") return { ok: false, erro: "criativo_nao_aprovado" };
     if (c.tipo === "PATROCINIO_LOCAL") {
+      // Um patrocínio local ATIVO por anunciante/cidade (o rodízio é por anunciante). E teto por cidade.
+      const jaDesteAnunciante = await tx.anuncioCampanha.count({ where: { tipo: "PATROCINIO_LOCAL", cidadeSlug: c.cidadeSlug!, status: "ATIVA", anuncianteId, id: { not: campanhaId } } });
+      if (jaDesteAnunciante > 0) return { ok: false, erro: "ja_tem_patrocinio_local" };
       const rows = await tx.anuncioCampanha.findMany({ where: { tipo: "PATROCINIO_LOCAL", cidadeSlug: c.cidadeSlug!, status: "ATIVA", id: { not: campanhaId } }, select: { anuncianteId: true } });
       if (new Set(rows.map((r) => r.anuncianteId)).size >= adsPatrocinioLocalMax()) return { ok: false, erro: "cidade_cheia" };
     } else {
@@ -165,6 +174,33 @@ export async function ativarCampanha(anuncianteId: string, campanhaId: string, a
   });
 }
 
+/** Edita uma campanha CPC (lance, orçamento diário e segmentação). Revalida mínimos; não mexe em patrocínio. */
+export async function editarCampanhaCpc(anuncianteId: string, campanhaId: string, e: { lanceCentavos?: number | null; orcamentoDiarioCentavos?: number | null; posicoes?: string[]; servicos?: string[]; portes?: string[]; geoTipo?: string; uf?: string | null; cidadeSlug?: string | null; raioKm?: number | null }): Promise<ResultadoCampanha> {
+  const c = await prisma.anuncioCampanha.findFirst({ where: { id: campanhaId, anuncianteId } });
+  if (!c) return { ok: false, erro: "campanha_invalida" };
+  if (c.tipo !== "CPC") return { ok: false, erro: "tipo_invalido" };
+  const data: Record<string, unknown> = {};
+  if (e.lanceCentavos != null) { if (!Number.isInteger(e.lanceCentavos) || e.lanceCentavos < adsCpcMinCentavos()) return { ok: false, erro: "lance_abaixo_minimo" }; data.lanceCentavos = e.lanceCentavos; }
+  if (e.orcamentoDiarioCentavos != null) { if (!Number.isInteger(e.orcamentoDiarioCentavos) || e.orcamentoDiarioCentavos < adsOrcamentoDiarioMinCentavos()) return { ok: false, erro: "orcamento_abaixo_minimo" }; data.orcamentoDiarioCentavos = e.orcamentoDiarioCentavos; }
+  if (e.posicoes && e.posicoes.length) { if (!posicoesValidas(e.posicoes)) return { ok: false, erro: "posicoes_invalidas" }; data.posicoes = e.posicoes; }
+  if (e.servicos) { if (e.servicos.some((s) => !servicoValido(s))) return { ok: false, erro: "servico_invalido" }; data.servicos = e.servicos.filter((s) => servicoValido(s)); }
+  if (e.portes) data.portes = e.portes.filter((p) => (PORTES as readonly string[]).includes(p));
+  if (e.geoTipo) {
+    if (!["BRASIL", "UF", "CIDADE", "RAIO"].includes(e.geoTipo)) return { ok: false, erro: "geo_invalido" };
+    if (e.geoTipo === "UF" && (!e.uf || !UFS.has(e.uf.toUpperCase()))) return { ok: false, erro: "uf_invalida" };
+    if ((e.geoTipo === "CIDADE" || e.geoTipo === "RAIO") && !cidadeValida(e.cidadeSlug)) return { ok: false, erro: "cidade_invalida" };
+    const raioKm = e.geoTipo === "RAIO" ? Number(e.raioKm) : null;
+    if (e.geoTipo === "RAIO" && (!Number.isFinite(raioKm!) || raioKm! < 0 || raioKm! > 100)) return { ok: false, erro: "raio_invalido" };
+    data.geoTipo = e.geoTipo;
+    data.uf = e.geoTipo === "UF" ? e.uf!.toUpperCase() : null;
+    data.cidadeSlug = e.geoTipo === "CIDADE" || e.geoTipo === "RAIO" ? e.cidadeSlug! : null;
+    data.raioKm = e.geoTipo === "RAIO" ? raioKm : null;
+  }
+  if (!Object.keys(data).length) return { ok: false, erro: "nada_a_editar" };
+  await prisma.anuncioCampanha.update({ where: { id: campanhaId }, data });
+  return { ok: true, campanhaId, status: c.status };
+}
+
 export async function pausarCampanha(anuncianteId: string, campanhaId: string): Promise<ResultadoCampanha> {
   const r = await prisma.anuncioCampanha.updateMany({ where: { id: campanhaId, anuncianteId, status: { in: ["ATIVA", "SEM_SALDO"] } }, data: { status: "PAUSADA" } });
   return r.count ? { ok: true, campanhaId, status: "PAUSADA" } : { ok: false, erro: "estado_invalido" };
@@ -176,14 +212,18 @@ export async function encerrarCampanha(anuncianteId: string, campanhaId: string)
   return r.count ? { ok: true, campanhaId, status: "ENCERRADA" } : { ok: false, erro: "estado_invalido" };
 }
 
-/** Estimativa de exibições do recorte nos últimos 30 dias (AnuncioMetricaDia + eventos recentes). */
+/**
+ * Estimativa de exibições do recorte nos últimos 30 dias. Usa AnuncioEvento (que tem a dimensão SERVIÇO,
+ * ausente do agregado diário): conta impressões do recorte efetivo (posição/cidade/serviço). Eventos vivem
+ * 90 dias — suficiente para a janela de 30. Sem 30+ impressões no recorte → "sem histórico suficiente".
+ */
 export async function estimativaExibicoes(recorte: { posicao?: string; cidadeSlug?: string | null; servico?: string | null }): Promise<{ impressoes: number; texto: string }> {
-  const desde = diaSaoPaulo(new Date(Date.now() - 30 * 86400000));
-  const whereMetrica: Record<string, unknown> = { dia: { gte: desde } };
-  if (recorte.posicao) whereMetrica.posicao = recorte.posicao;
-  if (recorte.cidadeSlug) whereMetrica.cidadeSlug = recorte.cidadeSlug;
-  const agg = await prisma.anuncioMetricaDia.aggregate({ _sum: { impressoes: true }, where: whereMetrica });
-  const impressoes = agg._sum.impressoes ?? 0;
+  const desde = new Date(Date.now() - 30 * 86400000);
+  const where: Record<string, unknown> = { tipo: "impressao", createdAt: { gte: desde } };
+  if (recorte.posicao) where.posicao = recorte.posicao;
+  if (recorte.cidadeSlug) where.cidadeSlug = recorte.cidadeSlug;
+  if (recorte.servico) where.servico = recorte.servico;
+  const impressoes = await prisma.anuncioEvento.count({ where });
   if (impressoes < 30) return { impressoes, texto: "sem histórico suficiente" };
   return { impressoes, texto: `cerca de ${impressoes.toLocaleString("pt-BR")} exibições nos últimos 30 dias (estimativa, sem garantia)` };
 }

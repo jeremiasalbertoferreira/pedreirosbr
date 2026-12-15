@@ -4,7 +4,7 @@ import { prisma } from "../../../../lib/db";
 import { sessaoAnunciante, COOKIE_SESSAO } from "../../../../lib/anuncios/sessao";
 import { criarRecarga } from "../../../../lib/anuncios/recarga";
 import { criarCriativo, editarCriativo } from "../../../../lib/anuncios/criativos";
-import { criarCampanha, ativarCampanha, pausarCampanha, encerrarCampanha, estimativaExibicoes, type TipoCampanha } from "../../../../lib/anuncios/campanhas";
+import { criarCampanha, ativarCampanha, pausarCampanha, encerrarCampanha, editarCampanhaCpc, estimativaExibicoes, type TipoCampanha } from "../../../../lib/anuncios/campanhas";
 import { paginaHtml, esc, BOTAO } from "../../../../lib/anuncios/html";
 import { adsHabilitado } from "../../../../lib/anuncios/config";
 
@@ -35,7 +35,7 @@ export async function POST(req: NextRequest) {
   const lista = (k: string) => g(k).split(",").map((s) => s.trim()).filter(Boolean);
 
   // Vitrine desligada: nenhum gasto/criação novos (as já emitidas conciliam normalmente). Pausar/encerrar seguem.
-  if (!adsHabilitado() && ["recarga", "criar-criativo", "criar-campanha", "ativar"].includes(acao)) {
+  if (!adsHabilitado() && ["recarga", "criar-criativo", "editar-criativo", "criar-campanha", "ativar", "ativar-confirmar"].includes(acao)) {
     return voltar("A vitrine de anúncios está em breve. Nenhuma ação foi realizada.");
   }
 
@@ -93,6 +93,18 @@ export async function POST(req: NextRequest) {
       + `<input type="hidden" name="csrf" value="${esc(sessao.csrf)}"><input type="hidden" name="acao" value="ativar-confirmar"><input type="hidden" name="campanhaId" value="${esc(camp.id)}">`
       + `<button type="submit" ${BOTAO}>Confirmar e debitar o mês</button></form>`
       + `<p><a href="${SITE_URL}/anuncie/painel">Cancelar</a></p>`);
+  }
+  if (acao === "editar-campanha") {
+    const r = await editarCampanhaCpc(id, g("campanhaId"), {
+      lanceCentavos: g("lanceCentavos") ? Number(g("lanceCentavos")) : null,
+      orcamentoDiarioCentavos: g("orcamentoDiarioCentavos") ? Number(g("orcamentoDiarioCentavos")) : null,
+      posicoes: g("posicoes") ? lista("posicoes") : undefined,
+      servicos: g("servicos") ? lista("servicos") : undefined,
+      portes: g("portes") ? lista("portes") : undefined,
+      geoTipo: g("geoTipo") || undefined, uf: g("uf") || null, cidadeSlug: g("cidadeSlug") || null,
+      raioKm: g("raioKm") ? Number(g("raioKm")) : null,
+    });
+    return voltar(r.ok ? "Campanha atualizada." : `Não foi possível editar (${r.erro}).`);
   }
   if (acao === "ativar-confirmar") { const r = await ativarCampanha(id, g("campanhaId")); return voltar(resultadoAtivacao(r)); }
   if (acao === "pausar") { const r = await pausarCampanha(id, g("campanhaId")); return voltar(r.ok ? "Campanha pausada." : "Não foi possível pausar."); }

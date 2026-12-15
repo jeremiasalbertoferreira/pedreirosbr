@@ -37,7 +37,8 @@ const { cnpjAnuncianteValido, normalizarCnpjAnuncio } = require('../src/lib/anun
 const { cadastrarAnunciante } = require('../src/lib/anuncios/anunciante.ts');
 const { criarCampanha, ativarCampanha } = require('../src/lib/anuncios/campanhas.ts');
 const { aplicarLancamento, saldoReal, debitarClique } = require('../src/lib/anuncios/saldo.ts');
-const { registrarClique } = require('../src/lib/anuncios/medicao.ts');
+const { registrarClique, registrarImpressao } = require('../src/lib/anuncios/medicao.ts');
+const { definirDisjuntor } = require('../src/lib/disjuntor.ts');
 const { criarRecarga } = require('../src/lib/anuncios/recarga.ts');
 const { renovarPatrociniosDevidos } = require('../src/lib/anuncios/worker.ts');
 const { consumirLoginAnunciante, sessaoAnunciante, criarTokenLoginAnunciante } = require('../src/lib/anuncios/sessao.ts');
@@ -610,7 +611,7 @@ test('impressão conta uma vez por token (dedup)', async () => {
   const c = await novoCriativo(a.id);
   const camp = await novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 100, orcamentoDiarioCentavos: 100000 });
   const tok = assinarToken({ c: camp.id, p: 'materiais', cid: '', s: '', v: 50, t: 'imp', exp: Date.now() + 600000 }, SEGREDO);
-  const call = () => impressaoRoute.POST(new NextRequest('http://localhost/api/anuncios/impressao', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: tok }) }));
+  const call = () => impressaoRoute.POST(new NextRequest('http://localhost/api/anuncios/impressao', { method: 'POST', headers: { 'content-type': 'application/json', 'user-agent': 'Mozilla/5.0 (iPhone)' }, body: JSON.stringify({ token: tok }) }));
   await call(); await call();
   assert.equal(await prisma.anuncioEvento.count({ where: { campanhaId: camp.id, tipo: 'impressao' } }), 1);
 });
@@ -690,9 +691,11 @@ test('impressão com a flag desligada responde 204 sem corpo (não lança)', asy
 test('categoria usa a faixa "Oferecido por"; patrocínio/CPC usam "Anúncio de"', () => {
   const base = { titulo: 'T', texto: 'X', chamada: 'Ver ofertas', nomeAnunciante: 'Marca Z', logoUrl: null, urlClique: '/a/c/t' };
   const cat = renderToStaticMarkup(React.createElement(PecaAnuncio, { peca: { ...base, categoria: true } }));
-  assert.match(cat, /Patrocinado · Oferecido por Marca Z/);
+  assert.match(cat, /Patrocinado · Anúncio de Marca Z/); // rótulo obrigatório sempre presente
+  assert.match(cat, /Oferecido por Marca Z/); // faixa extra da categoria
   const cpc = renderToStaticMarkup(React.createElement(PecaAnuncio, { peca: { ...base, categoria: false } }));
   assert.match(cpc, /Patrocinado · Anúncio de Marca Z/);
+  assert.doesNotMatch(cpc, /Oferecido por/);
 });
 test('moderação barra telefone também no título e no nome', () => {
   const base = { titulo: 'Loja', texto: 'Cimento e areia.', chamada: 'Ver ofertas', destinoTipo: 'site', destinoUrl: 'https://loja.com.br', categoria: 'materiais-construcao', nomeExibicao: 'Loja' };
@@ -706,4 +709,106 @@ test('reprovar criativo pausa as campanhas que o usam', async () => {
   const { reprovarCriativoOperador } = require('../src/lib/anuncios/criativos.ts');
   await reprovarCriativoOperador(c.id, 'fora da política');
   assert.equal((await prisma.anuncioCampanha.findUnique({ where: { id: camp.id } })).status, 'PAUSADA');
+});
+
+// ===========================================================================
+// 20. Correções da 3ª rodada de revisão
+// ===========================================================================
+test('orçamento diário respeitado sob cliques concorrentes de visitantes diferentes', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 100000);
+  const c = await novoCriativo(a.id);
+  const camp = await novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 50, orcamentoDiarioCentavos: 100 });
+  // 4 visitantes distintos (tokens distintos), 50 cada, orçamento 100 → nunca ultrapassa o teto diário.
+  await Promise.all([1, 2, 3, 4].map((i) => registrarClique(tokenClique(camp.id, 50, { exp: Date.now() + 600000 + i }), reqComUa('Mozilla/5.0', '10.0.0.' + i))));
+  const gasto = (await prisma.anuncioEvento.aggregate({ _sum: { custoCentavos: true }, where: { campanhaId: camp.id, cobrado: true } }))._sum.custoCentavos ?? 0;
+  assert.ok(gasto <= 100, 'nunca ultrapassa o orçamento; gasto=' + gasto);
+  assert.equal(gasto, 100, 'exatamente 2 cliques cobrados; gasto=' + gasto);
+});
+test('teto por visitante respeitado sob cliques concorrentes em campanhas diferentes', async () => {
+  process.env.ADS_CLIQUES_COBRADOS_MAX_VISITANTE_DIA = '1';
+  const a = await novoAnunciante(); await creditar(a.id, 100000);
+  const c = await novoCriativo(a.id);
+  const camps = await Promise.all([1, 2, 3].map(() => novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 50, orcamentoDiarioCentavos: 100000 })));
+  await Promise.all(camps.map((camp) => registrarClique(tokenClique(camp.id, 50), reqComUa('Mozilla/5.0', '11.11.11.11'))));
+  const cobrados = await prisma.anuncioEvento.count({ where: { tipo: 'clique', cobrado: true } });
+  assert.equal(cobrados, 1);
+  assert.equal(await saldoReal(a.id), 100000 - 50);
+});
+test('reenvio concorrente de recarga gera um só Pix', async () => {
+  const a = await novoAnunciante();
+  const [r1, r2] = await Promise.all([criarRecarga(a.id, 10000), criarRecarga(a.id, 10000)]);
+  assert.equal(await prisma.anuncioRecarga.count({ where: { anuncianteId: a.id } }), 1);
+  assert.equal(r1.recargaId, r2.recargaId);
+  assert.equal(calls.filter((c) => c.path === '/v3/payments' && c.method === 'POST').length, 1);
+});
+test('reenvio após timeout (REVISAO) não emite novo Pix', async () => {
+  const a = await novoAnunciante();
+  global.fetch = async (url, init) => {
+    const u = new URL(url);
+    if (u.pathname === '/v3/customers' && init.method === 'GET') return json({ data: [], hasMore: false });
+    if (u.pathname === '/v3/customers') return json({ id: 'cus_test' });
+    if (u.pathname === '/v3/payments' && init.method === 'POST') throw new Error('timeout');
+    throw new Error('inesperado');
+  };
+  const r1 = await criarRecarga(a.id, 10000);
+  assert.equal(r1.ok, false);
+  assert.equal((await prisma.anuncioRecarga.findFirst({ where: { anuncianteId: a.id } })).estado, 'REVISAO');
+  const r2 = await criarRecarga(a.id, 10000); // reenvio pelo painel
+  assert.equal(r2.ok, false);
+  assert.equal(r2.erro, 'recarga_em_revisao');
+  assert.equal(await prisma.anuncioRecarga.count({ where: { anuncianteId: a.id } }), 1);
+});
+test('disjuntor persistido (SystemState) bloqueia a recarga mesmo com cache frio', async () => {
+  await definirDisjuntor(prisma, true, 'teste');
+  const a = await novoAnunciante();
+  const r = await criarRecarga(a.id, 10000);
+  assert.equal(r.ok, false);
+  assert.equal(calls.filter((c) => c.path === '/v3/payments' && c.method === 'POST').length, 0);
+  await definirDisjuntor(prisma, false, 'teste');
+});
+test('webhook credita recarga em REVISAO quando o vínculo é exato (recuperação)', async () => {
+  const { a, recarga } = await recargaEmitida(10000);
+  await prisma.anuncioRecarga.update({ where: { id: recarga.id }, data: { estado: 'REVISAO' } });
+  const pay = { id: recarga.paymentId, customer: 'cus_test', value: 100, externalReference: 'anuncio:' + recarga.id };
+  await asaasAvulsa('PAYMENT_CONFIRMED', 'evrev', pay);
+  assert.equal(await saldoReal(a.id), 10000);
+  assert.equal((await prisma.anuncioRecarga.findUnique({ where: { id: recarga.id } })).estado, 'PAGA');
+});
+test('patrocínio com criativo EM_ANALISE não ativa (não debita)', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 80000);
+  const c = await novoCriativo(a.id, { status: 'EM_ANALISE' });
+  const r = await criarCampanha(a.id, { criativoId: c.id, nome: 'Cat', tipo: 'PATROCINIO_CATEGORIA', posicoes: ['servico'], servicos: ['reboco'] });
+  const at = await ativarCampanha(a.id, r.campanhaId);
+  assert.equal(at.ok, false);
+  assert.equal(at.erro, 'criativo_nao_aprovado');
+  assert.equal(await saldoReal(a.id), 80000);
+});
+test('clique redireciona para home (destino null) quando o criativo está reprovado', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 1000);
+  const c = await novoCriativo(a.id);
+  const camp = await novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 50, orcamentoDiarioCentavos: 100000 });
+  const tok = tokenClique(camp.id, 50);
+  await prisma.anuncioCriativo.update({ where: { id: c.id }, data: { status: 'REPROVADO' } });
+  const r = await registrarClique(tok, reqComUa('Mozilla/5.0', '12.12.12.12'));
+  assert.equal(r.destino, null);
+  assert.equal(r.cobrado, false);
+  assert.equal(await saldoReal(a.id), 1000);
+});
+test('robô: impressão não é contada', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 1000);
+  const c = await novoCriativo(a.id);
+  const camp = await novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 50, orcamentoDiarioCentavos: 100000 });
+  const tok = assinarToken({ c: camp.id, p: 'materiais', cid: '', s: '', v: 50, t: 'imp', exp: Date.now() + 600000 }, SEGREDO);
+  await registrarImpressao(tok, reqComUa('Googlebot/2.1', '13.13.13.13'));
+  assert.equal(await prisma.anuncioEvento.count({ where: { campanhaId: camp.id, tipo: 'impressao' } }), 0);
+});
+test('um patrocínio local ativo por anunciante na mesma cidade', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 100000);
+  const c = await novoCriativo(a.id);
+  const r1 = await criarCampanha(a.id, { criativoId: c.id, nome: 'L1', tipo: 'PATROCINIO_LOCAL', posicoes: ['cidade'], cidadeSlug: 'osasco-sp' });
+  assert.equal((await ativarCampanha(a.id, r1.campanhaId)).ok, true);
+  const r2 = await criarCampanha(a.id, { criativoId: c.id, nome: 'L2', tipo: 'PATROCINIO_LOCAL', posicoes: ['cidade'], cidadeSlug: 'osasco-sp' });
+  const at2 = await ativarCampanha(a.id, r2.campanhaId);
+  assert.equal(at2.ok, false);
+  assert.equal(at2.erro, 'ja_tem_patrocinio_local');
 });

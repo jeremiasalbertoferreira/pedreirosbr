@@ -157,6 +157,9 @@ function PaginaQuantidade({ calc }: { calc: CalcQuantidade }) {
         <p className="mt-2 text-ink-soft">{calc.intro}</p>
       </div>
 
+      {/* Posição servico também na calculadora de quantidade (o slug é um serviço válido de compra). */}
+      <AnuncioNativo posicao="servico" servico={calc.slug} />
+
       <CalculadoraQuantidade slug={calc.slug} siteUrl={SITE_URL} afiliados={afiliados} ufs={UFS} cidades={CIDADES} />
 
       <section className="rounded-xl bg-white p-6">

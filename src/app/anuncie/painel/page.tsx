@@ -8,6 +8,7 @@ import { saldoReal } from "../../../lib/anuncios/saldo";
 import { adsRecargaMinCentavos, adsRecargaMaxCentavos, adsCpcMinCentavos, adsOrcamentoDiarioMinCentavos, adsHabilitado, PORTES } from "../../../lib/anuncios/config";
 import { CHAMADAS } from "../../../lib/anuncios/politica";
 import { relatorioAnunciante } from "../../../lib/anuncios/relatorios";
+import { vagasPatrocinioLocal } from "../../../lib/anuncios/campanhas";
 
 export const metadata: Metadata = { title: "Painel do anunciante — PedreirosBR", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
@@ -38,6 +39,10 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
   ]);
   if (!anunciante) notFound();
   const csrf = sessao.csrf;
+  // Vagas restantes de patrocínio local por cidade das campanhas locais do anunciante.
+  const cidadesLocais = [...new Set(campanhas.filter((c) => c.tipo === "PATROCINIO_LOCAL" && c.cidadeSlug).map((c) => c.cidadeSlug as string))];
+  const vagasPares = await Promise.all(cidadesLocais.map(async (s) => [s, await vagasPatrocinioLocal(s)] as const));
+  const vagas: Record<string, { max: number; usadas: number; restantes: number }> = Object.fromEntries(vagasPares);
   const aprovados = criativos.filter((c) => c.status === "APROVADO");
 
   return (
@@ -128,13 +133,30 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
         <h2 className="text-lg font-semibold text-ink">Campanhas</h2>
         <ul className="mt-2 space-y-2 text-sm">
           {campanhas.map((c) => (
-            <li key={c.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-ink/5 py-1">
-              <span>{c.nome} · {c.tipo} · <strong>{c.status}</strong></span>
-              <span className="flex gap-1">
-                {["RASCUNHO", "PAUSADA", "SEM_SALDO"].includes(c.status) && <AcaoBtn csrf={csrf} acao="ativar" campanhaId={c.id} label="Ativar" />}
-                {["ATIVA", "SEM_SALDO"].includes(c.status) && <AcaoBtn csrf={csrf} acao="pausar" campanhaId={c.id} label="Pausar" />}
-                {c.status !== "ENCERRADA" && <AcaoBtn csrf={csrf} acao="encerrar" campanhaId={c.id} label="Encerrar" />}
-              </span>
+            <li key={c.id} className="border-b border-ink/5 py-1">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>{c.nome} · {c.tipo} · <strong>{c.status}</strong>{c.tipo === "PATROCINIO_LOCAL" && c.cidadeSlug && vagas[c.cidadeSlug] ? ` · vagas na cidade: ${vagas[c.cidadeSlug].restantes}/${vagas[c.cidadeSlug].max}` : ""}</span>
+                <span className="flex gap-1">
+                  {["RASCUNHO", "PAUSADA", "SEM_SALDO"].includes(c.status) && <AcaoBtn csrf={csrf} acao="ativar" campanhaId={c.id} label="Ativar" />}
+                  {["ATIVA", "SEM_SALDO"].includes(c.status) && <AcaoBtn csrf={csrf} acao="pausar" campanhaId={c.id} label="Pausar" />}
+                  {c.status !== "ENCERRADA" && <AcaoBtn csrf={csrf} acao="encerrar" campanhaId={c.id} label="Encerrar" />}
+                </span>
+              </div>
+              {c.tipo === "CPC" && (
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-xs text-accent-dark">Editar lance/orçamento/segmentação</summary>
+                  <form method="post" action="/anuncie/painel/acao" className="mt-2 grid gap-1 sm:grid-cols-2">
+                    <input type="hidden" name="csrf" value={csrf} />
+                    <input type="hidden" name="acao" value="editar-campanha" />
+                    <input type="hidden" name="campanhaId" value={c.id} />
+                    <input name="lanceCentavos" type="number" defaultValue={c.lanceCentavos ?? undefined} placeholder="Lance (centavos)" className="rounded border border-ink/20 px-1" />
+                    <input name="orcamentoDiarioCentavos" type="number" defaultValue={c.orcamentoDiarioCentavos ?? undefined} placeholder="Orçamento diário (centavos)" className="rounded border border-ink/20 px-1" />
+                    <input name="posicoes" defaultValue={c.posicoes.join(",")} placeholder="posições" className="rounded border border-ink/20 px-1" />
+                    <input name="servicos" defaultValue={c.servicos.join(",")} placeholder="serviços" className="rounded border border-ink/20 px-1" />
+                    <button className="rounded-lg border border-ink/20 px-2 py-1 text-xs">Salvar</button>
+                  </form>
+                </details>
+              )}
             </li>
           ))}
           {campanhas.length === 0 && <li>Nenhuma campanha ainda.</li>}

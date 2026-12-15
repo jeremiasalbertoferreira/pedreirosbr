@@ -129,10 +129,13 @@ export async function escolherPeca(ctx: Contexto, agora: Date = new Date()): Pro
     }
   }
 
-  // 2) Patrocínio local da cidade (rodízio uniforme).
+  // 2) Patrocínio local da cidade (rodízio uniforme). Uma entrada por ANUNCIANTE (o rodízio é por anunciante,
+  // não por campanha) — defesa a mais além do "um local ativo por anunciante/cidade" garantido na ativação.
   const local = elegiveis.filter((c) => c.tipo === "PATROCINIO_LOCAL");
   if (local.length) {
-    const escolhida = await menosServida(local, agora);
+    const porAnunciante = new Map<string, CampanhaComRel>();
+    for (const c of local) if (!porAnunciante.has(c.anuncianteId)) porAnunciante.set(c.anuncianteId, c);
+    const escolhida = await menosServida([...porAnunciante.values()], agora);
     return pecaDe(escolhida, 0);
   }
 

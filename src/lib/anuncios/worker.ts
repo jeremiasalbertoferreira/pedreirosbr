@@ -30,9 +30,11 @@ export async function renovarPatrociniosDevidos(agora: Date = new Date()): Promi
   for (const { id } of devidos) {
     const ok = await prisma.$transaction(async (tx) => {
       await tx.$queryRaw`SELECT id FROM "AnuncioCampanha" WHERE id = ${id} FOR UPDATE`;
-      const c = await tx.anuncioCampanha.findUnique({ where: { id } });
+      const c = await tx.anuncioCampanha.findUnique({ where: { id }, include: { criativo: true, anunciante: true } });
       // Pausa/encerramento concorrente ou período ainda vigente: não debita.
       if (!c || c.status !== "ATIVA" || !c.periodoFim || c.periodoFim > agora) return false;
+      // Criativo que voltou à moderação / anunciante suspenso: não renova (não há o que veicular) → SEM_SALDO.
+      if (c.criativo.status !== "APROVADO" || c.anunciante.status !== "ATIVO") { await tx.anuncioCampanha.update({ where: { id }, data: { status: "SEM_SALDO" } }); return false; }
       if (!c.renovacaoAutomatica) { await tx.anuncioCampanha.update({ where: { id }, data: { status: "SEM_SALDO" } }); return false; }
       const preco = c.precoMensalCentavos ?? 0;
       const novoInicio = c.periodoFim;

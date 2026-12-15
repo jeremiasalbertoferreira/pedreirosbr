@@ -47,7 +47,9 @@ export async function registrarImpressao(token: unknown, req: Request, agora: Da
   if (!segredo) return { ok: false };
   const payload = verificarToken(token, segredo, agora.getTime());
   if (!payload || payload.t !== "imp") return { ok: false };
-  const { hashHoje } = dadosVisitante(req, agora);
+  const { hashHoje, robo } = dadosVisitante(req, agora);
+  // Robô conhecido não entra na medição comercial (impressão não conta; não enviesa o CTR do leilão).
+  if (robo) return { ok: true };
   try {
     await prisma.anuncioEvento.create({ data: {
       tipo: "impressao", campanhaId: payload.c, posicao: payload.p,
@@ -79,9 +81,13 @@ export async function registrarClique(token: string, req: Request, agora: Date =
 
   const campanha = await prisma.anuncioCampanha.findUnique({ where: { id: payload.c }, include: { criativo: true, anunciante: true } });
   if (!campanha) return { destino: null, cobrado: false };
-  const destino = campanha.criativo.destinoUrl;
+  // Destino só quando a peça ainda está APROVADA e o anunciante ATIVO: um criativo que voltou a EM_ANALISE/
+  // REPROVADO ou um anunciante SUSPENSO não encaminha a ninguém (vai para a home).
+  const destino = campanha.criativo.status === "APROVADO" && campanha.anunciante.status === "ATIVO" ? campanha.criativo.destinoUrl : null;
   const ref = refToken(token);
   const { hashHoje, hashOntem, robo } = dadosVisitante(req, agora);
+  // Robô conhecido: não registra clique/contato nem cobra (não enviesa CTR/contatos). Só redireciona.
+  if (robo) return { destino, cobrado: false };
   const preco = payload.v;
   const inicioDia = inicioDoDiaSP(agora);
   const limite24h = new Date(agora.getTime() - 24 * 3600_000);
@@ -89,8 +95,11 @@ export async function registrarClique(token: string, req: Request, agora: Date =
   let cobrado = false;
   try {
     await prisma.$transaction(async (tx) => {
-      // Serializa cliques concorrentes do mesmo visitante na mesma campanha (antes de ler contadores/cobrar).
-      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"clk:" + campanha.id + ":" + (hashHoje ?? "anon")}))`;
+      // Serializa concorrência em DUAS dimensões, em ordem FIXA (campanha → visitante) para não dar deadlock:
+      //  - trava da CAMPANHA: o orçamento diário é por campanha (vários visitantes não furam o teto juntos);
+      //  - trava do VISITANTE: o teto diário de cliques cobrados é por visitante (várias campanhas não furam).
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"clk:camp:" + campanha.id}))`;
+      if (hashHoje) await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${"clk:vis:" + hashHoje}))`;
 
       // Clique (cobrado=false). Dedup por token: um segundo clique do mesmo token não repete.
       let novo = true;
@@ -113,7 +122,7 @@ export async function registrarClique(token: string, req: Request, agora: Date =
       }
       if (!novo) return; // token já processado: não cobra de novo
 
-      if (campanha.tipo !== "CPC" || preco <= 0 || robo || !hashHoje) return;
+      if (campanha.tipo !== "CPC" || preco <= 0 || !hashHoje) return;
 
       // Revalida o estado AGORA (pausa/suspensão/reprovação entre a exibição e o clique não cobram).
       const atual = await tx.anuncioCampanha.findUnique({ where: { id: campanha.id }, include: { criativo: true, anunciante: true } });

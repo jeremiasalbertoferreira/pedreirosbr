@@ -115,8 +115,20 @@ export async function cadastrarAnunciante(entrada: EntradaCadastro): Promise<Res
   });
   if (!anunciante) return { ok: true, jaExiste: true };
 
+  await avisarOperadorNovoAnunciante(anunciante.id, anunciante.codigo, entrada.categoria, emRevisao);
   const linkConfirmacao = await criarLinkEntrada(anunciante.id, whatsapp);
   return { ok: true, linkConfirmacao, anuncianteId: anunciante.id, emRevisao };
+}
+
+/** Aviso ao operador (sem PII além do código) de um novo cadastro de anunciante. Dedup por anuncianteId. */
+async function avisarOperadorNovoAnunciante(anuncianteId: string, codigo: string, categoria: string, emRevisao: boolean): Promise<void> {
+  const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+  if (!operador) return;
+  const extra = emRevisao ? " Consulta de CNPJ falhou — conferir manualmente." : "";
+  await prisma.outboundMessage.createMany({ skipDuplicates: true, data: [{
+    key: `anuncio-cadastro:${anuncianteId}`, recipient: operador, kind: "TEXT",
+    payload: { text: `PedreirosBR — operador: novo anunciante ${codigo} (categoria ${categoria}) iniciou cadastro.${extra}` },
+  }] }).catch(() => {});
 }
 
 /** Cria o VerificationRequest kind ANUNCIANTE_ENTRAR e devolve o link wa.me "CONFIRMAR <token>". */

@@ -3,7 +3,8 @@ import { prisma } from "./db";
 import { avaliarDemandaCidade, reservaDispensaPortao } from "./demanda";
 import { assinaturaValorCentavos, ofertaVagaCidadeHabilitada, precoPorClienteCentavos, pedidosGratisLimite } from "./proposta";
 import { getCidade } from "./data/cidades";
-import { disjuntorPausado } from "./disjuntor";
+import { disjuntorPausado, carregarDisjuntor } from "./disjuntor";
+import { normalizarWhatsApp } from "./public-request";
 import { podeRepassar } from "./repasse";
 import { saldoCreditos } from "./creditos";
 import { adsCobrancaHabilitada } from "./anuncios/config";
@@ -718,6 +719,9 @@ async function linkDaRecargaAnuncio(paymentId: string, recargaId: string): Promi
  */
 export async function gerarRecargaAnuncio(recargaId: string): Promise<ResultadoRecargaAnuncio> {
   if (!adsCobrancaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada", recargaId };
+  // Carrega o estado PERSISTIDO do disjuntor (o cache começa despausado após restart): o caminho de dinheiro
+  // nunca decide por um cache frio.
+  await carregarDisjuntor(prisma);
   if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada", recargaId };
   const r = await prisma.anuncioRecarga.findUnique({ where: { id: recargaId }, include: { anunciante: true } });
   if (!r) return { ok: false, motivo: "recarga_invalida", recargaId };
@@ -725,7 +729,6 @@ export async function gerarRecargaAnuncio(recargaId: string): Promise<ResultadoR
   if (r.estado === "REVISAO" || r.estado === "EMITINDO") return { ok: false, motivo: "recarga_requer_revisao", recargaId };
   if (r.estado !== "CRIANDO") return { ok: false, motivo: "estado_invalido", recargaId };
   if (r.anunciante.status !== "ATIVO") return { ok: false, motivo: "anunciante_inativo", recargaId };
-  // Disjuntor: pausa entre o gate e agora não emite o Pix. A recarga continua CRIANDO (sem cobrança criada).
   if (disjuntorPausado()) return { ok: false, motivo: "cobranca_desabilitada", recargaId };
   const customerId = r.anunciante.customerIdAsaas ?? await obterOuCriarCustomerAnunciante({
     anuncianteId: r.anunciante.id, razaoSocial: r.anunciante.razaoSocial, cnpj: r.anunciante.cnpj, whatsapp: r.anunciante.whatsappResponsavel,
@@ -741,6 +744,12 @@ export async function gerarRecargaAnuncio(recargaId: string): Promise<ResultadoR
     if (again?.estado === "EMITIDA" && again.paymentId) return linkDaRecargaAnuncio(again.paymentId, recargaId);
     return { ok: false, motivo: "recarga_requer_revisao", recargaId };
   }
+  // Revalida o disjuntor IMEDIATAMENTE antes do POST (pausa durante a obtenção do cliente): se pausou, libera
+  // a reserva (EMITINDO → CRIANDO) e NÃO dispara o POST.
+  if (disjuntorPausado()) {
+    await prisma.anuncioRecarga.updateMany({ where: { id: recargaId, estado: "EMITINDO", paymentId: null }, data: { estado: "CRIANDO" } });
+    return { ok: false, motivo: "cobranca_desabilitada", recargaId };
+  }
   try {
     const payment = await asaasFetch<{ id?: string; invoiceUrl?: string }>("/payments", { method: "POST", body: JSON.stringify({
       customer: customerId, billingType: "PIX", value: r.valorCentavos / 100,
@@ -751,9 +760,22 @@ export async function gerarRecargaAnuncio(recargaId: string): Promise<ResultadoR
     await prisma.anuncioRecarga.update({ where: { id: recargaId }, data: { paymentId: payment.id, estado: "EMITIDA", invoiceUrl: payment.invoiceUrl ?? null } });
     return payment.invoiceUrl ? { ok: true, link: payment.invoiceUrl, recargaId } : linkDaRecargaAnuncio(payment.id, recargaId);
   } catch {
-    // Mesmo um timeout pode ter criado a cobrança no Asaas. Jamais repetir o POST.
+    // Mesmo um timeout pode ter criado a cobrança no Asaas. Jamais repetir o POST. Avisa o operador: a recarga
+    // ambígua não depende de o operador reparar sozinho na lista do painel.
     await prisma.anuncioRecarga.update({ where: { id: recargaId }, data: { estado: "REVISAO" } }).catch(() => {});
+    await avisarOperadorRecargaRevisao(r.anunciante.codigo, recargaId, r.valorCentavos).catch(() => {});
     console.warn("[asaas] recarga de anúncio requer reconciliacao; nova emissao bloqueada");
     return { ok: false, motivo: "recarga_requer_revisao", recargaId };
   }
+}
+
+/** Aviso ao operador (sem PII) de recarga em revisão. Dedup por recargaId (uma ocorrência). */
+async function avisarOperadorRecargaRevisao(codigoAnunciante: string, recargaId: string, valorCentavos: number): Promise<void> {
+  const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
+  if (!operador) return;
+  const reais = (valorCentavos / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" });
+  await prisma.outboundMessage.createMany({ skipDuplicates: true, data: [{
+    key: `anuncio-recarga-rev:${recargaId}`, recipient: operador, kind: "TEXT",
+    payload: { text: `PedreirosBR — operador: recarga de anúncio do anunciante ${codigoAnunciante} (${reais}) entrou em REVISÃO (emissão ambígua). Confira no Asaas e no painel; nenhum saldo foi creditado automaticamente.` },
+  }] });
 }

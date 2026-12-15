@@ -27,9 +27,12 @@ export function PecaAnuncio({ peca, innerRef }: { peca: PecaAnuncioDados; innerR
       className="my-4 rounded-xl border-2 border-warning bg-warning-soft p-3"
     >
       <p className="font-semibold text-warning-dark" style={{ fontSize: "12px", lineHeight: "1rem" }}>
-        Patrocinado · {peca.categoria ? "Oferecido por" : "Anúncio de"} {peca.nomeAnunciante} ·{" "}
+        Patrocinado · Anúncio de {peca.nomeAnunciante} ·{" "}
         <a className="underline" href="/anuncie/transparencia">Por que este anúncio?</a>
       </p>
+      {peca.categoria && (
+        <p className="text-xs font-semibold text-ink-soft" style={{ fontSize: "12px" }}>Oferecido por {peca.nomeAnunciante}</p>
+      )}
       <a
         href={peca.urlClique}
         target="_blank"
