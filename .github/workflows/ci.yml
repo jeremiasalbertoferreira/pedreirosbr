@@ -115,6 +115,10 @@ jobs:
         run: npm run test:recrutamento
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes da lista de materiais do pedido, kits, Amazon pronta, AdSense e /anuncie (fase 18)
+        run: npm run test:lista-compras
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

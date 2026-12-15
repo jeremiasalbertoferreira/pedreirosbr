@@ -118,6 +118,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                   <p className="font-semibold text-ink">Ferramentas</p>
                   <ul className="mt-2 text-ink-soft [&_a]:inline-flex [&_a]:min-h-11 [&_a]:items-center [&_a]:py-1">
                     <li><Link href="/calculadoras" className="hover:text-accent">Calculadoras de obra</Link></li>
+                    <li><Link href="/materiais" className="hover:text-accent">Kits de materiais por serviço</Link></li>
                     <li><Link href="/orcamento" className="hover:text-accent">Gerador de orçamento PDF</Link></li>
                     <li><Link href="/quanto-cobrar" className="hover:text-accent">Quanto cobrar em 2026</Link></li>
                   </ul>
@@ -135,6 +136,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
                     <li><Link href="/politica-de-cookies">Política de cookies</Link></li>
                     {monetizacao.bannerNecessario && <li><PreferenciasCookiesLink /></li>}
                     <li><Link href="/termos">Termos de uso</Link></li>
+                    <li><Link href="/anuncie">Anuncie</Link></li>
                     <li><Link href="/contato">Contato e cancelamento</Link></li>
                   </ul>
                 </div>

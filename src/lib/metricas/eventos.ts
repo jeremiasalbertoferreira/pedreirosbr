@@ -51,6 +51,8 @@ export const TIPOS_EVENTO = [
   "recrutamento_falhou",
   "recrutamento_pulado",
   "recrutamento_optout",
+  // Lista de materiais do pedido (fase 18) — oferecida na resposta ao CONFIRMAR do cliente, sem PII
+  "lista_compras_oferecida",
   // Navegador (só com aceite de cookies)
   "calculo_concluido",
   "cta_pedido_clique",

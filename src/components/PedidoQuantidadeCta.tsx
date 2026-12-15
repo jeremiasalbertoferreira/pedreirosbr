@@ -3,6 +3,9 @@
 import { useState } from "react";
 import type { ValoresQ } from "../lib/quantidades";
 import { registrarEventoFunil } from "../lib/monetizacao/cliente";
+import type { ConfigMonetizacao } from "../lib/monetizacao/config";
+import type { MaterialBusca } from "../lib/monetizacao/afiliados";
+import { ListaConfirmacao } from "./ListaConfirmacao";
 
 interface Props {
   slug: string;
@@ -10,6 +13,8 @@ interface Props {
   valores: ValoresQ;
   ufs: { uf: string; nome: string }[];
   cidades: { slug: string; nome: string; uf: string }[];
+  /** links de afiliado (fase 18): usados no bloco "Sua lista de materiais" da confirmação. */
+  afiliados?: ConfigMonetizacao["afiliados"];
 }
 
 /**
@@ -17,7 +22,7 @@ interface Props {
  * pedido já preenchido (o servidor recalcula a quantidade a partir das medidas); pede WhatsApp + cidade +
  * o aceite v2 (desmarcado por padrão). origem = "calculadora_cta". Verificação em 1 passo, como no resto.
  */
-export function PedidoQuantidadeCta({ slug, valores, ufs, cidades }: Props) {
+export function PedidoQuantidadeCta({ slug, valores, ufs, cidades, afiliados }: Props) {
   const [aberto, setAberto] = useState(false);
   const [ufSel, setUfSel] = useState("SP");
   const [cidadeSel, setCidadeSel] = useState("");
@@ -26,6 +31,7 @@ export function PedidoQuantidadeCta({ slug, valores, ufs, cidades }: Props) {
   const [erro, setErro] = useState("");
   const [enviando, setEnviando] = useState(false);
   const [verificationUrl, setVerificationUrl] = useState("");
+  const [lista, setLista] = useState<{ codigo: string; materiais: MaterialBusca[] } | null>(null);
 
   const cidadesDaUF = cidades.filter((c) => c.uf === ufSel);
 
@@ -52,6 +58,7 @@ export function PedidoQuantidadeCta({ slug, valores, ufs, cidades }: Props) {
       const data = await resp.json();
       if (!resp.ok || !data.ok || !data.verificationUrl) { setErro(data.error ?? "Não foi possível preparar o envio."); return; }
       setVerificationUrl(data.verificationUrl);
+      setLista(data.lista && Array.isArray(data.lista.materiais) && typeof data.lista.codigo === "string" ? data.lista : null);
     } catch {
       setErro("Não conseguimos registrar agora. Tente de novo em instantes.");
     } finally {
@@ -65,6 +72,7 @@ export function PedidoQuantidadeCta({ slug, valores, ufs, cidades }: Props) {
         <p className="font-display text-lg font-bold text-success-dark">Confirme para enviar seu pedido</p>
         <p className="mt-1 text-sm text-success-dark">Abra o WhatsApp e envie a mensagem de confirmação, sem alterar o texto. O link vale por 30 minutos.</p>
         <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-success px-4 py-3 font-bold text-white">Confirmar no WhatsApp</a>
+        {lista && <ListaConfirmacao codigo={lista.codigo} materiais={lista.materiais} afiliados={afiliados} calculadora={slug} />}
       </div>
     );
   }

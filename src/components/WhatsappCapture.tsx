@@ -3,6 +3,9 @@
 import { useState } from "react";
 import type { ServicoCalc } from "../oficios/types";
 import type { ValoresCalc } from "../lib/calc/servico";
+import type { ConfigMonetizacao } from "../lib/monetizacao/config";
+import type { MaterialBusca } from "../lib/monetizacao/afiliados";
+import { ListaConfirmacao } from "./ListaConfirmacao";
 
 interface Props {
   servico: ServicoCalc;
@@ -15,13 +18,15 @@ interface Props {
   valores: ValoresCalc;
   /** origem do lead enviada ao servidor. "calculadora_cta" quando veio do botão de pedir orçamento (fase 7). */
   origem?: "calculadora" | "calculadora_cta";
+  /** links de afiliado (fase 18): usados no bloco "Sua lista de materiais" da confirmação. */
+  afiliados?: ConfigMonetizacao["afiliados"];
 }
 
 /**
  * Captura do lead: 1 campo (WhatsApp) + opcional "quero orçamentos reais".
  * Sem cadastro, sem senha — a conversão mora no WhatsApp.
  */
-export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cidadesDaUF = [], resumo: resumoDoCalculo, valores, origem = "calculadora" }: Props) {
+export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cidadesDaUF = [], resumo: resumoDoCalculo, valores, origem = "calculadora", afiliados }: Props) {
   // Quem calculou sem cidade pode informá-la aqui: sem ela o pedido não tem a quem ser encaminhado.
   const semCidade = territorioDoCalculo.slug.startsWith("uf-");
   const [cidadeAqui, setCidadeAqui] = useState("");
@@ -34,6 +39,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
   const [querOrcamentos, setQuerOrcamentos] = useState(false);
   const [enviado, setEnviado] = useState(false);
   const [verificationUrl, setVerificationUrl] = useState("");
+  const [lista, setLista] = useState<{ codigo: string; materiais: MaterialBusca[] } | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [erro, setErro] = useState("");
 
@@ -62,6 +68,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
       const data = await resp.json();
       if (!resp.ok || !data.ok || !data.verificationUrl) { setErro(data.error ?? "Não foi possível preparar o envio."); return; }
       setVerificationUrl(data.verificationUrl);
+      setLista(data.lista && Array.isArray(data.lista.materiais) && typeof data.lista.codigo === "string" ? data.lista : null);
       setEnviado(true);
     } catch {
       setErro("Não conseguimos registrar agora. Tente de novo em instantes.");
@@ -78,6 +85,7 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
           Abra o WhatsApp e envie a mensagem de confirmação, sem alterar o texto. Você recebe a simulação na hora{querOrcamentos ? " e a mensagem já leva a sua autorização de contato (\"AUTORIZO CONTATO\"): respondemos dizendo se há profissional ativo na sua cidade" : ""}. O link vale por 30 minutos.
         </p>
         <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-success px-4 py-3 font-bold text-white">Confirmar e receber no WhatsApp</a>
+        {lista && <ListaConfirmacao codigo={lista.codigo} materiais={lista.materiais} afiliados={afiliados} calculadora={servico.slug} />}
       </div>
     );
   }

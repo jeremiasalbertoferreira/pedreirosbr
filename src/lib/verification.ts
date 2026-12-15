@@ -3,7 +3,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { CONSENT_VERSION, canonicoWhatsApp, normalizarWhatsApp } from "./public-request";
 import { descricaoPropostaPedreiro, ofertaVagaCidadeHabilitada, ofertaProTexto } from "./proposta";
-import { getOficioAtivo } from "../oficios";
+import { getOficioAtivo, SITE_URL } from "../oficios";
+import { listaDisponivel, listaDoResultado, urlLista } from "./lista-compras";
 import { JANELA_ENTREGA_DIAS, cidadeTemAssinanteAtivo, contarPedidosValidos, recontarLeadsTerritorio } from "./pedidos";
 import { distribuirLeadModeloNovo } from "./modelo-novo";
 import { registrarEventoNegocio, type EntradaEvento } from "./metricas/eventos";
@@ -153,6 +154,15 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
       // Pedido do link /ir não traz estimativa (não há cálculo): o disclaimer de estimativa fica de fora.
       const disclaimer = ehProprioLead ? "" : "Estimativa orientativa do PedreirosBR, não orçamento técnico. Confirme quantidades e preços com um profissional. ";
       response = `${data.summary}\n\n${data.materials || ""}\n\n${disclaimer}${situacao}`.replace(/\n{3,}/g, "\n\n");
+      // Lista de materiais do pedido (fase 18): UMA linha, só aqui (resposta à mensagem que o próprio cliente
+      // acabou de enviar, janela de 24 h aberta), só quando há lista disponível (há cálculo, token, dentro de
+      // 60 dias e com o kill switch ligado). Não é mensagem separada, não usa template, nunca é reenviada nem
+      // sai fora da janela, e nunca vai a quem não confirmou. Pedido sem cálculo (link /ir, nominal) não tem lista.
+      const itensLista = listaDisponivel(lead) ? listaDoResultado(lead.resultado) : [];
+      if (itensLista.length > 0 && lead.listaToken) {
+        response += `\n\nSua lista de materiais estimada, para conferir com o profissional e comparar preços: ${urlLista(SITE_URL, lead.listaToken)}`;
+        eventos.push({ tipo: "lista_compras_oferecida", territorySlug: lead.territorySlug, leadId: lead.id, dados: { servico: lead.servico } });
+      }
       if (autorizado) {
         // Territory.leads vem sempre da tabela Lead (pedidos válidos, pessoas distintas), nunca de incremento.
         const pessoas = await contarPedidosValidos(tx, lead.territorySlug, { dias: null });

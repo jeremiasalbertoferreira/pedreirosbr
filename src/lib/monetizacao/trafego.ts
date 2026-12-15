@@ -36,7 +36,10 @@ function etiqueta(v: unknown, max = 60): string | null {
 function paginaLimpa(v: unknown): string | null {
   if (typeof v !== "string") return null;
   const s = v.split(/[?#]/)[0];
-  return /^\/[a-z0-9\-_/.]*$/i.test(s) && s.length <= 120 ? s : null;
+  if (!/^\/[a-z0-9\-_/.]*$/i.test(s) || s.length > 120) return null;
+  // A página /lista/[codigo] carrega um token secreto no caminho: nunca o guardamos na medição.
+  // Colapsamos qualquer /lista/<token> em "/lista", mesmo que o navegador tenha enviado o caminho real.
+  return /^\/lista\/.+/.test(s) ? "/lista" : s;
 }
 
 function hostLimpo(v: unknown): string | null {

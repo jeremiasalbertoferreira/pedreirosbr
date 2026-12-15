@@ -14,6 +14,7 @@ Todas são lidas no **build** (as páginas são estáticas). No Coolify: marcar 
 | `AFILIADO_ML_MATT_TOOL` / `AFILIADO_ML_MATT_WORD` | vazio | Mercado Livre. Precisa dos dois. Copiar de um link gerado no painel de afiliados. |
 | `AFILIADO_AMAZON_TAG` | vazio | Tag do Programa de Associados da Amazon (aceita também `TAG_AMAZON`). |
 | `MEDICAO_ORIGEM_ENABLED` | `false` | Liga a medição de origem e cliques e o banner de consentimento correspondente. |
+| `LISTA_COMPRAS_CLIENTE` | `on` | Lista de materiais do pedido (fase 18). `off` desliga a linha no WhatsApp, o bloco da confirmação e faz a página `/lista` responder 404. |
 
 Valores inválidos são ignorados (o recurso fica desligado), nunca quebram a página.
 
@@ -21,13 +22,38 @@ Valores inválidos são ignorados (o recurso fica desligado), nunca quebram a p�
 
 - **Anúncio (`AdSlot`)**: só aparece em calculadoras, depois dos blocos de texto, longe do formulário e do resultado (o botão "Calcular" e o resultado ficam no topo; o anúncio vem depois de "Como a conta é feita"/"Exemplo" e depois das perguntas frequentes). Nunca na home, nas páginas de cidade, em formulários nem em páginas noindex. O espaço é reservado (altura mínima) só depois do aceite, e antes de o anúncio chegar, para não haver salto de layout. Sem aceite de publicidade, nada é renderizado nem carregado.
 - **Banner de consentimento (LGPD)**: aparece só se anúncio ou medição estiverem ligados. "Recusar opcionais" é tão visível quanto "Aceitar tudo". Escolha guardada no navegador por 180 dias; o rodapé tem "Preferências de cookies" para mudar. Retirar o aceite de publicidade recarrega a página.
-- **Afiliados**: após calcular, o bloco "Materiais para esta obra" lista os materiais da própria conta, com links de **busca** no Mercado Livre e na Amazon (`rel="sponsored nofollow noopener noreferrer"`, nova aba), e o aviso de afiliado no próprio bloco. Sem tag configurada, o bloco não existe.
+- **Afiliados**: após calcular, o bloco "Materiais para esta obra" lista os materiais da própria conta, com links de **busca** no Mercado Livre e na Amazon (`rel="sponsored nofollow noopener noreferrer"`, nova aba), e o aviso de afiliado no próprio bloco. Sem tag configurada, o bloco não existe (nas calculadoras). O aviso base (`AVISO_AFILIADO`) **não** traz mais a frase da Amazon; ela (`AVISO_AMAZON`, "Como Associado da Amazon, ganhamos com compras qualificadas.") só aparece quando há link da Amazon no bloco — ver `avisoAfiliado(temAmazon)` em `src/lib/monetizacao/afiliados.ts`. Assim, com só o Mercado Livre ligado (estado atual), a frase da Amazon nunca é exibida.
   - **Onde aparece**: em todas as calculadoras de serviço (home, `/calculadoras/<slug>`, páginas de cidade `/pedreiro-em/*` e `/quanto-cobrar`) e nas de quantidade. A configuração é lida no build por `lerConfigMonetizacao()` em cada página e passada como `afiliados` à calculadora.
   - **Posição e botões**: o bloco vem logo abaixo do resultado (acima da lista longa de materiais e do pedido por WhatsApp). Cada item tem um botão de 44 px de altura: "Ver cimento no Mercado Livre" (o nome curto vem de `curto` em `MaterialBusca`).
   - **Termos de busca** (`src/lib/monetizacao/materiais.ts`): só o que se compra em loja online, em embalagem de venda. Cimento em saco de 50 kg, areia e brita em saco de 20 kg, vergalhão em barra de 12 m, tinta em lata de 18 L. Concreto usinado não vai para a busca: no muro, o cimento do concreto da cinta e das colunas é somado ao cimento do assentamento. As conversões para embalagem são **estimativas** e aparecem escritas no texto: areia 1,5 t/m³ e brita 1,45 t/m³ (as mesmas massas da calculadora de areia, brita e terra) e 350 kg de cimento por m³ de argamassa (o valor usual de partida da calculadora de concreto). Quando mudar um desses valores, mude a constante em `materiais.ts` e o texto da calculadora correspondente.
   - **Etiqueta por calculadora (preparado, desligado)**: hoje todo link usa `AFILIADO_ML_MATT_WORD`. `ETIQUETA_POR_CALCULADORA` em `src/lib/monetizacao/afiliados.ts` está vazio; para medir uma calculadora à parte no painel do Mercado Livre, crie a etiqueta no painel e acrescente `{ reboco: "etiqueta-criada" }` ali. Etiqueta fora do formato `[A-Za-z0-9_-]{1,60}` é ignorada e o link volta à da env. Não confirmei no painel se o `matt_word` precisa existir como etiqueta antes de ser usado.
 - **Medição**: quatro eventos (`visita` uma vez por sessão com utm/referrer, `calculo`, `clique_afiliado`, `anuncio_exibido`), gravados em `EventoTrafego` (migration 0011, aditiva). `calculo` é "uma calculadora foi usada" (serviço ou quantidade): leva só a página e o nome da calculadora, nunca as medidas digitadas, e passa pelo mesmo canal com aceite e flag (a contagem `calculo` de `TerritoryEvent`, das calculadoras de serviço, continua separada e sem aceite). `clique_afiliado` leva parceiro, item (termo buscado), página e calculadora. Sem cookie, sem IP, sem identificador, só depois do aceite de medição, com limite por origem. Apagados após 13 meses pelo job interno.
 - **Cliques em anúncio**: o Google não deixa o site ver cliques dentro do anúncio. Cliques e receita ficam no relatório do AdSense; aqui medimos só "anúncio exibido".
+
+## Lista de materiais do pedido (fase 18)
+
+Quem pede orçamento a partir de uma calculadora recebe a **lista de materiais estimada do próprio cálculo**, para comparar preço. É serviço ("guarde sua lista"), não venda; nada de pop-up ou insistência.
+
+- **Como nasce**: no `POST /api/lead`, quando há cálculo, o servidor monta a lista com as **mesmas** funções da calculadora (`materiaisDoServico` / `materiaisDaQuantidade` em `src/lib/monetizacao/materiais.ts`), a partir das medidas que ele já valida. **Nunca** confia em lista vinda do navegador. A lista é gravada em `Lead.resultado.materiaisLista` e um token aleatório de 256 bits vai em `Lead.listaToken` (coluna nova, nula, única; migração aditiva `20261214220000_fase18_lead_lista_token`). Sem cálculo (link `/ir`, nominal, legado) → sem lista, nada muda.
+- **Página `/lista/[codigo]`**: `codigo` é o token (nunca o id interno nem o código do pedido). `noindex,nofollow`, fora do sitemap, em `robots.txt` (`Disallow: /lista/`). **Não mostra nada pessoal** (sem nome, telefone, endereço ou descrição): só serviço, cidade/UF, data, a lista e os botões de loja, com o aviso de afiliado. Sem afiliado, mostra a lista sem botões. Token inválido/inexistente, pedido com mais de **60 dias** (`LISTA_COMPRAS_DIAS`), kill switch `off` ou pedido anonimizado pela retenção → **404**.
+- **Confirmação no site**: bloco discreto "Sua lista de materiais" (reutiliza `MateriaisParaObra`) e o link "Guardar a lista", **abaixo** do botão de confirmar no WhatsApp, sem cor de destaque (`src/components/ListaConfirmacao.tsx`).
+- **WhatsApp (só transacional)**: na resposta automática ao CONFIRMAR do cliente (`src/lib/verification.ts`, dentro da janela de 24 h aberta pela própria mensagem), acrescenta **uma única linha** com o link `/lista/<codigo>`, só quando há lista. Não é mensagem separada, não usa template, nunca é reenviada nem sai fora da janela, nunca vai a quem não confirmou e nunca a pedidos antigos.
+- **E-mail**: fora de escopo. O projeto não coleta e-mail do cliente nem envia e-mail — nada disso foi criado nesta fase.
+- **Medição**: cliques na página saem como `clique_afiliado` com `pagina = "/lista"` (o token **nunca** entra na medição — `sanitizarEventoTrafego` colapsa `/lista/<token>` em `/lista`). Quando a linha sai no WhatsApp, grava-se um `Evento` de negócio sem PII `lista_compras_oferecida` (`leadId`, `servico`).
+- **Kill switch**: `LISTA_COMPRAS_CLIENTE` (padrão `on`; `off` desliga a linha, o bloco e a página). O dono aprovou ligar.
+
+## Kits de materiais por serviço (fase 18)
+
+Páginas indexáveis `/materiais/[servico]` (reboco, muro, pintura, telhado) e o índice `/materiais`. Cada kit tem três grupos — **Materiais** (com o consumo por m²/unidade da **própria** calculadora, citando as constantes de `src/lib/calc/engines.ts`/`materiais.ts`), **Ferramentas** e **EPI** —, botões de loja (mesmas regras dos afiliados), aviso de afiliado no bloco, CTA para a calculadora e para pedir orçamento, e FAQ curtas. Conteúdo em `src/lib/materiais-kit/conteudo.ts` (fonte única). SEO: título/descrição próprios, canonical, JSON-LD (`BreadcrumbList` + `ItemList` + `FAQPage`), entrada no sitemap, link da calculadora do serviço ("Ver o kit completo de <serviço>") e da `/lista`. O `AdSlot` pode aparecer (mesmas regras de hoje; desligado → nada). A etiqueta do ML por página de kit usa o mesmo mecanismo `ETIQUETA_POR_CALCULADORA` (a chave é o slug do serviço) — nada extra é preciso.
+
+## Amazon pronta (sem ligar) — passo para ligar
+
+Todas as superfícies de afiliado (calculadoras de serviço e de quantidade, `/lista`, `/materiais`) já mostram o botão da Amazon ao lado do Mercado Livre **quando** `AFILIADO_AMAZON_TAG` for válida, e nada da Amazon sem tag. Para ligar:
+
+1. No Coolify, defina `AFILIADO_AMAZON_TAG` com a tag do Programa de Associados (formato `[A-Za-z0-9-]{3,40}`, ex.: `pedreirosbr-20`), marcando como variável de **build e de runtime** (as páginas são estáticas). Aceita também a variável antiga `TAG_AMAZON`.
+2. Redeploy. Confira uma calculadora, uma `/lista` e um kit: o botão "na Amazon" aparece e a frase "Como Associado da Amazon…" passa a ser exibida (e some de novo se a tag for removida).
+
+Hoje a conta da Amazon está bloqueada, então a tag fica vazia e nada da Amazon aparece. Nada aqui define tag nenhuma.
 
 ## Como ler a medição (SQL, somente leitura)
 
@@ -68,7 +94,8 @@ Para desligar tudo: esvaziar as variáveis e redeploy. Nada no banco precisa ser
 - `/politica-de-privacidade`: seção "Cookies, publicidade, afiliados e medição" (comentário `REVISAR` no código) e a frase do fornecedor.
 - `/politica-de-cookies`: página nova inteira (tabelas, prazos de 180 dias e 13 meses, texto sobre o Google).
 - `/termos`: parágrafo sobre publicidade e links de afiliados.
-- Aviso de afiliado (`AVISO_AFILIADO` em `src/lib/monetizacao/afiliados.ts`), inclusive a frase "Como Associado da Amazon, ganhamos com compras qualificadas" (conferir a redação exigida no contrato da Amazon).
+- Aviso de afiliado (`AVISO_AFILIADO` em `src/lib/monetizacao/afiliados.ts`) e a frase da Amazon (`AVISO_AMAZON`, "Como Associado da Amazon, ganhamos com compras qualificadas"), exibida só quando há link da Amazon (conferir a redação exigida no contrato da Amazon).
+- Textos legais da lista de materiais do pedido e dos kits (fase 18): trechos marcados `REVISAR` em `/termos` e `/politica-de-privacidade`.
 - Banner de cookies (`src/components/ConsentimentoCookies.tsx`).
 - Perguntas frequentes e dicas: `src/lib/quantidades/conteudo.ts` e `src/lib/conteudo/servicos.ts`. Nenhum preço ou estatística externa foi usado; uma exceção a conferir: os intervalos de espelho e piso da ABNT NBR 9050 citados em "escada".
 

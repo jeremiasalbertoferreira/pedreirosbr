@@ -203,6 +203,7 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
               resumo={resumoDoResultado(servico, territorio.nome, resultado)}
               valores={valores as ValoresCalc}
               origem={ctaAtivo ? "calculadora_cta" : "calculadora"}
+              afiliados={afiliados}
             />
           </div>
         </div>

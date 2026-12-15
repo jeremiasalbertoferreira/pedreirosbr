@@ -93,6 +93,12 @@ model Lead {
   whatsapp    String
   origem      String   // "calculadora" | "orcamento_pdf" | "pagina_cidade"
   resultado   Json?    // snapshot do cálculo que originou o lead
+  // Lista de materiais do pedido (fase 18): token aleatório (>=128 bits) para a página pública /lista/[codigo].
+  // NUNCA é o id interno nem o código público do pedido. Opcional e único; só é gerado quando há cálculo e a
+  // lista de compras do cliente está ligada (LISTA_COMPRAS_CLIENTE). Nulo = pedido sem lista (link /ir, pedido
+  // nominal sem cálculo, legado) → a página /lista não existe para ele. A lista some com a retenção (quando o
+  // pedido é anonimizado, dadosApagadosEm deixa de exibir). Ver src/lib/lista-compras.ts.
+  listaToken  String?  @unique
   distribuido Boolean  @default(false)
   // Pedido NOMINAL (fase 8): "Pedir orçamento a [Nome]". Quando preenchido, o pedido vai PRIMEIRO a este
   // profissional (mesmo medidor grátis → pago → assinatura, mesma trava de repasse). Nulo = pedido comum.
