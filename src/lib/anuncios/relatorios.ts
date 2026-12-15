@@ -52,3 +52,48 @@ export async function relatorioAnunciante(anuncianteId: string, dias: 30 | 90 = 
   }).sort((a, b) => b.gastoCentavos - a.gastoCentavos || b.impressoes - a.impressoes);
   return { dias, totalImpressoes, totalCliques, totalContatos, totalGastoCentavos, linhas };
 }
+
+export type AgruparRelatorio = "dia" | "campanha" | "posicao" | "cidade";
+
+export interface LinhaRelatorioApi {
+  chave: string;
+  impressoes: number;
+  cliques: number;
+  contatos: number;
+  gastoCentavos: number;
+  ctr: number;
+  cpcMedioCentavos: number;
+}
+
+/**
+ * Relatório para a API: janela [de, ate] (YYYY-MM-DD, America/Sao_Paulo) e dimensão de agrupamento. Sem PII;
+ * só agregados de AnuncioMetricaDia das campanhas do anunciante. A campanha é identificada pelo código público.
+ */
+export async function relatorioApi(anuncianteId: string, opts: { de: string; ate: string; agrupar: AgruparRelatorio }): Promise<{ de: string; ate: string; agrupar: AgruparRelatorio; totalImpressoes: number; totalCliques: number; totalContatos: number; totalGastoCentavos: number; linhas: LinhaRelatorioApi[] }> {
+  const campanhas = await prisma.anuncioCampanha.findMany({ where: { anuncianteId }, select: { id: true, codigo: true } });
+  const codigoPorId = new Map(campanhas.map((c) => [c.id, c.codigo]));
+  const metricas = campanhas.length
+    ? await prisma.anuncioMetricaDia.findMany({
+        where: { campanhaId: { in: campanhas.map((c) => c.id) }, dia: { gte: opts.de, lte: opts.ate } },
+        select: { dia: true, campanhaId: true, posicao: true, cidadeSlug: true, impressoes: true, cliques: true, contatos: true, gastoCentavos: true },
+      })
+    : [];
+  const mapa = new Map<string, { impressoes: number; cliques: number; contatos: number; gastoCentavos: number }>();
+  let totalImpressoes = 0, totalCliques = 0, totalContatos = 0, totalGastoCentavos = 0;
+  for (const m of metricas) {
+    const chave = opts.agrupar === "dia" ? m.dia
+      : opts.agrupar === "campanha" ? (codigoPorId.get(m.campanhaId) ?? m.campanhaId)
+      : opts.agrupar === "posicao" ? m.posicao
+      : (m.cidadeSlug || "(sem cidade)");
+    const acc = mapa.get(chave) ?? { impressoes: 0, cliques: 0, contatos: 0, gastoCentavos: 0 };
+    acc.impressoes += m.impressoes; acc.cliques += m.cliques; acc.contatos += m.contatos; acc.gastoCentavos += m.gastoCentavos;
+    mapa.set(chave, acc);
+    totalImpressoes += m.impressoes; totalCliques += m.cliques; totalContatos += m.contatos; totalGastoCentavos += m.gastoCentavos;
+  }
+  const linhas: LinhaRelatorioApi[] = [...mapa.entries()].map(([chave, v]) => ({
+    chave, impressoes: v.impressoes, cliques: v.cliques, contatos: v.contatos, gastoCentavos: v.gastoCentavos,
+    ctr: v.impressoes > 0 ? v.cliques / v.impressoes : 0,
+    cpcMedioCentavos: v.cliques > 0 ? Math.round(v.gastoCentavos / v.cliques) : 0,
+  })).sort((a, b) => b.gastoCentavos - a.gastoCentavos || b.impressoes - a.impressoes || (a.chave < b.chave ? -1 : 1));
+  return { de: opts.de, ate: opts.ate, agrupar: opts.agrupar, totalImpressoes, totalCliques, totalContatos, totalGastoCentavos, linhas };
+}

@@ -742,6 +742,8 @@ model Anunciante {
   recargas           AnuncioRecarga[]
   lancamentos        AnuncioLancamento[]
   sessoes            AnuncianteSessao[]
+  chaves             AnuncioChaveApi[]
+  propostas          AnuncioProposta[]
 
   @@index([status])
 }
@@ -889,4 +891,57 @@ model AnuncioMetricaDia {
   @@unique([dia, campanhaId, posicao, cidadeSlug])
   @@index([campanhaId, dia])
   @@index([dia])
+}
+
+/// Chave de API do anunciante (fase 21). O segredo é mostrado UMA vez na criação; só o hash (sha256) fica
+/// aqui. `prefixo` é a parte pública e visível ("pbr_ads_" + 8 chars). Até 5 chaves ativas por anunciante.
+model AnuncioChaveApi {
+  id            String   @id @default(cuid())
+  anuncianteId  String
+  anunciante    Anunciante @relation(fields: [anuncianteId], references: [id], onDelete: Cascade)
+  prefixo       String   @unique
+  hash          String   // sha256 do segredo completo
+  nome          String
+  escopos       String[] @default([]) // leitura | gestao
+  tetoGastoDiarioCentavos Int @default(0) // teto de compromisso diário que o agente pode comprometer sozinho
+  ultimoUsoEm   DateTime?
+  revogadaEm    DateTime?
+  createdAt     DateTime @default(now())
+  idempotencias AnuncioApiIdempotencia[]
+  propostas     AnuncioProposta[]
+
+  @@index([anuncianteId])
+}
+
+/// Proposta "propor e confirmar" (fase 21): operação do agente que passaria do teto da chave. Fica PENDENTE
+/// até um humano aceitar/recusar no painel; expira em 48 h. Nada é aplicado enquanto PENDENTE.
+model AnuncioProposta {
+  id            String   @id @default(cuid())
+  anuncianteId  String
+  anunciante    Anunciante @relation(fields: [anuncianteId], references: [id], onDelete: Cascade)
+  chaveId       String?
+  chave         AnuncioChaveApi? @relation(fields: [chaveId], references: [id], onDelete: SetNull)
+  acao          Json     // operação normalizada a aplicar na aceitação
+  resumo        String   // texto legível do que será feito
+  estado        String   @default("PENDENTE") // PENDENTE | ACEITA | RECUSADA | EXPIRADA
+  expiraEm      DateTime
+  resolvidaEm   DateTime?
+  createdAt     DateTime @default(now())
+
+  @@index([anuncianteId, estado])
+}
+
+/// Idempotency-Key das escritas da API (fase 21). Único por chave; a resposta é guardada e devolvida igual
+/// quando a mesma chave repete a mesma Idempotency-Key (por 24 h).
+model AnuncioApiIdempotencia {
+  id             String   @id @default(cuid())
+  chaveId        String
+  chave          AnuncioChaveApi @relation(fields: [chaveId], references: [id], onDelete: Cascade)
+  idempotencyKey String
+  statusHttp     Int
+  respostaJson   Json
+  createdAt      DateTime @default(now())
+
+  @@unique([chaveId, idempotencyKey])
+  @@index([createdAt])
 }

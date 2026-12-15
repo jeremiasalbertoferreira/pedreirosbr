@@ -30,6 +30,7 @@
     "test:recrutamento": "node --test tests/recrutamento.test.cjs",
     "test:extras": "node --test tests/extras.test.cjs",
     "test:anuncios": "node --test tests/anuncios.test.cjs",
+    "test:anuncios-api": "node --test tests/anuncios-api.test.cjs",
     "captacao:dry-run": "node scripts/captacao-dry-run.cjs"
   },
   "dependencies": {

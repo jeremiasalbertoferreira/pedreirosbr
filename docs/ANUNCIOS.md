@@ -111,9 +111,100 @@ Aditiva: tabelas `Anunciante`, `AnuncianteSessao`, `AnuncioCriativo`, `AnuncioCa
 (DROP NOT NULL) e ganhou `anuncianteId` (nulo) para a origem `RECARGA_ANUNCIO` — as notas antigas seguem com
 `professionalId`. Índice único `(tipo, referencia)` em `AnuncioLancamento` garante idempotência de crédito/débito.
 
-## Fora de escopo (próximas fases)
-API pública, chaves de API e servidor MCP; CPM; lead form; Pix Automático (mandato); consulta CNPJ obrigatória;
-OAuth 2.1. A lógica já vive em `src/lib/anuncios/` para a API/MCP reaproveitar.
+## Fora de escopo (fase 20)
+CPM; lead form; Pix Automático (mandato); consulta CNPJ obrigatória; OAuth 2.1. A API pública, as chaves de API
+e o servidor MCP foram entregues na fase 21 (abaixo).
+
+---
+
+# Fase 21 — API pública v1, OpenAPI e servidor MCP do anunciante (para agentes de IA)
+
+A empresa (ou o agente de IA dela) cria e administra campanhas por conta própria, com as **mesmas regras,
+moderação, preços, mínimos, segmentação, saldo, limites e teto** do painel humano. Toda a regra vive em
+`src/lib/anuncios/*` e é reaproveitada pela API REST e pelo MCP (as rotas são cascas finas).
+
+Código: `src/lib/anuncios/chaves.ts` (chaves/auth), `teto.ts` (compromisso diário), `propostas.ts`
+(propor-e-confirmar), `api.ts` (funções de serviço compartilhadas), `api-http.ts` (casca HTTP: flags, auth,
+limite, idempotência, erro estável), `erros.ts`, `openapi.ts`, `mcp.ts`; rotas em `src/app/api/v1/*` e
+`src/app/mcp/anunciantes`. Teste: `tests/anuncios-api.test.cjs`.
+
+## Invariantes (fase 21)
+1. **Desligado por padrão.** Sem `ADS_HABILITADO=true` **e** `ADS_API_HABILITADA=true`, a API e o MCP respondem
+   `404 {erro:{codigo:"desligado"}}` e nada muda. `GET /api/v1/openapi.json` também fica 404.
+2. **Mesmas regras do painel.** Cada rota chama a mesma função de serviço (moderação, preços do config, mínimos,
+   segmentação, saldo nunca negativo, flags de cobrança e disjuntor). Nenhuma rota pula verificação do painel.
+3. **Sem dado pessoal.** A API só devolve o que é do anunciante (nome de exibição, categoria, **CNPJ mascarado**),
+   nunca dado de cliente/pedreiro/pedido, e **nunca o segredo da chave** depois de criada (só o hash fica no banco).
+4. **Agente não gasta sem limite.** Cada chave tem `tetoGastoDiarioCentavos`. Ativar/retomar campanha ou subir
+   orçamento que faça o **compromisso diário estimado** passar do teto → resposta `confirmacaoNecessaria` com uma
+   `proposta` e `painelUrl`, **sem aplicar** (modelo propor-e-confirmar). A recarga só **cria** a cobrança Pix e
+   devolve o link — quem paga é humano.
+5. **Erro estável** `{erro:{codigo,mensagem}}`, sem stack. Códigos: `desligado`, `nao_autenticado`, `sem_escopo`,
+   `limite_de_taxa`, `nao_encontrado`, `entrada_invalida`, `metodo_nao_suportado`, `idempotencia_em_conflito`,
+   `indisponivel`, `erro_interno`.
+
+## Chaves de API (`AnuncioChaveApi`)
+Prefixo público `pbr_ads_` + 8 chars; o segredo completo (`prefixo_` + 32 chars) é mostrado **uma única vez** na
+criação; o banco guarda só o `hash` sha256. Escopos `leitura` e `gestao` (gestão inclui leitura). Até **5 chaves
+ativas** por anunciante. Autenticação por `Authorization: Bearer <segredo>` com comparação do hash em tempo
+constante. Limite de taxa por chave (leitura/escrita) e por IP para falhas de autenticação. Gerencie no painel
+(`/anuncie/painel`, seção **API e agentes de IA**): criar, listar (prefixo, escopo, teto, último uso) e revogar.
+
+## Propor-e-confirmar (`AnuncioProposta`)
+Operação do agente que passaria do teto vira uma `AnuncioProposta` **PENDENTE** (expira em 48 h) com a operação
+normalizada e um resumo legível. No painel, a seção **Confirmações pendentes** permite **aceitar** (aplica a
+operação uma única vez, com as regras do painel) ou **recusar** (CSRF em cada POST). `GET
+/api/v1/anunciante/propostas/{id}` consulta o estado.
+
+## API REST v1 (`/api/v1/anunciante/…`, JSON, dinâmica, `no-store`)
+| Método e rota | Escopo | O que faz |
+|---|---|---|
+| `GET /conta` | leitura | nome de exibição, categoria, status, saldo, CNPJ mascarado |
+| `GET /inventario?cidade&servico` | leitura | posições, produtos, preços/mínimos do config, UFs/serviços aceitos, vagas |
+| `GET /estimativa?posicao&cidade&servico` | leitura | estimativa de exibições (30 d), com aviso "sem garantia" |
+| `GET/POST /criativos`, `PATCH /criativos/{codigo}` | leitura/gestão | listar, criar (moderação), editar (volta à moderação); logo por base64 ou multipart |
+| `GET/POST /campanhas`, `GET/PATCH /campanhas/{codigo}` | leitura/gestão | criar (rascunho); pausar/retomar/ativar/encerrar/editar (respeita o teto) |
+| `GET /relatorios?de&ate&agrupar=dia\|campanha\|posicao\|cidade` | leitura | agregados sem PII |
+| `GET/POST /recargas` | leitura/gestão | listar; criar cobrança Pix e devolver o link (humano paga) |
+| `GET /propostas/{id}` | leitura | estado de uma confirmação pendente |
+| `GET /api/v1/openapi.json` | público | especificação OpenAPI 3.1 (sem segredo) |
+
+Escritas (`POST`/`PATCH`) exigem escopo `gestao` e o cabeçalho **`Idempotency-Key`** (único por chave; repetir a
+mesma chave devolve a mesma resposta e não reaplica).
+
+## Servidor MCP (`/mcp/anunciantes`)
+Streamable HTTP (MCP 2025-11-25) por JSON-RPC 2.0 feito à mão (sem dependência nova): `POST` responde
+`application/json`; `GET` → 405; sem sessão obrigatória; aceita `MCP-Protocol-Version`; valida `Origin` quando
+presente (anti DNS rebinding). Métodos: `initialize` (serverInfo `pedreirosbr-anuncios`, `capabilities.tools`),
+`notifications/initialized`, `ping`, `tools/list`, `tools/call`. Autenticação por Bearer com a chave de API (sem
+chave → erro JSON-RPC que explica como criar a chave em `/anuncie/painel`). Ferramentas (inputSchema estrito,
+descrições em pt-BR dizendo o que custa dinheiro): `ver_conta`, `ver_inventario`, `estimar_alcance`,
+`listar_criativos`, `criar_criativo`, `listar_campanhas`, `criar_campanha`, `alterar_campanha`, `relatorio`,
+`criar_recarga`, `ver_proposta`. As que gastam têm `annotations` com `destructiveHint`/`openWorldHint` e
+devolvem a mensagem de confirmação quando passam do teto.
+
+### Como conectar (Claude, ChatGPT, Cursor e outros clientes MCP)
+1. Crie uma chave no painel (`/anuncie/painel` → **API e agentes de IA**) com escopo e teto diário.
+2. Aponte o cliente MCP para o endpoint `https://pedreirosbr.com.br/mcp/anunciantes` (transporte HTTP) com o
+   cabeçalho `Authorization: Bearer <segredo>`.
+3. Para a API REST, a base é `https://pedreirosbr.com.br/api/v1/anunciante` e a especificação está em
+   `/api/v1/openapi.json`.
+> Citamos a API e o MCP em `/llms.txt` quando ligados; isso **não promete** que buscadores/assistentes vão usar.
+
+## Variáveis de ambiente (fase 21)
+| Env | Padrão | Efeito |
+|---|---|---|
+| `ADS_API_HABILITADA` | `false` | Liga a API v1 e o MCP. Exige TAMBÉM `ADS_HABILITADO=true`. Desligado → 404 "desligado". |
+| `ADS_API_LIMITE_LEITURA_MIN` | `120` | Limite de requisições de leitura por chave, por minuto. |
+| `ADS_API_LIMITE_ESCRITA_MIN` | `30` | Limite de requisições de escrita por chave, por minuto. |
+| `ADS_API_LIMITE_FALHA_AUTH_MIN` | `30` | Limite de falhas de autenticação por IP, por minuto. |
+
+## Migração (fase 21)
+Aditiva (só tabelas novas): `AnuncioChaveApi`, `AnuncioProposta`, `AnuncioApiIdempotencia`. Nenhuma coluna
+existente mudou; seguro para produção com dados.
+
+## Fora de escopo (fase 21)
+OAuth 2.1, Pix Automático/mandato, MCP do cliente (intermediação), CPM, lead form.
 
 ---
 
