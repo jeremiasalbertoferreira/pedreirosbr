@@ -9,7 +9,7 @@ import { getQuantidade } from "../../../lib/quantidades";
 import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 import { MateriaisParaObra } from "../../../components/MateriaisParaObra";
 import { listaDisponivel, listaDoResultado, LISTA_COMPRAS_DIAS } from "../../../lib/lista-compras";
-import { temKitDeMateriais } from "../../../lib/materiais-kit/conteudo";
+import { temKitDeMateriais } from "../../../lib/conteudo/kits";
 
 // Lista de materiais do pedido (fase 18): lida no runtime (banco + kill switch). noindex, fora do sitemap,
 // sem PII na página — só serviço, cidade/UF, data, a lista e os botões de loja.
@@ -18,6 +18,9 @@ export const dynamic = "force-dynamic";
 export const metadata: Metadata = {
   title: "Sua lista de materiais",
   robots: { index: false, follow: false },
+  // O token vai no caminho da URL: no-referrer evita que ele vaze no cabeçalho Referer de navegações internas.
+  // (Os links de loja já usam rel="...noreferrer".)
+  referrer: "no-referrer",
 };
 
 /** Token hexadecimal de 64 caracteres (256 bits). Formato inválido não bate com nenhum pedido. */

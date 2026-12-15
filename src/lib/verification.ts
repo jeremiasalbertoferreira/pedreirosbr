@@ -69,6 +69,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
     if (!claimed.count) return;
     const data = request.data as Record<string, string>;
     let response: string;
+    // Lista de materiais (fase 18): linha anexada ao FIM da resposta ao CONFIRMAR, montada à parte para
+    // sobreviver ao corte de tamanho (a URL com o token nunca é truncada no meio).
+    let linhaListaExtra = "";
     if (request.kind === "PROFESSIONAL") {
       const existing = await tx.professional.findUnique({ where: { whatsapp } });
       const billing = existing ? await tx.billingSubscription.findUnique({ where: { professionalId: existing.id } }) : null;
@@ -160,7 +163,7 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
       // sai fora da janela, e nunca vai a quem não confirmou. Pedido sem cálculo (link /ir, nominal) não tem lista.
       const itensLista = listaDisponivel(lead) ? listaDoResultado(lead.resultado) : [];
       if (itensLista.length > 0 && lead.listaToken) {
-        response += `\n\nSua lista de materiais estimada, para conferir com o profissional e comparar preços: ${urlLista(SITE_URL, lead.listaToken)}`;
+        linhaListaExtra = `\n\nSua lista de materiais estimada, para conferir com o profissional e comparar preços: ${urlLista(SITE_URL, lead.listaToken)}`;
         eventos.push({ tipo: "lista_compras_oferecida", territorySlug: lead.territorySlug, leadId: lead.id, dados: { servico: lead.servico } });
       }
       if (autorizado) {
@@ -188,7 +191,9 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
         }
       }
     }
-    await tx.outboundMessage.create({ data: { key: `verification:${tokenHash}`, recipient: sender, kind: "TEXT", payload: { text: response.slice(0, 3900) } } });
+    // Corta o miolo e preserva a linha da lista inteira (a URL com o token nunca é truncada).
+    const texto = (linhaListaExtra ? response.slice(0, 3900 - linhaListaExtra.length) : response.slice(0, 3900)) + linhaListaExtra;
+    await tx.outboundMessage.create({ data: { key: `verification:${tokenHash}`, recipient: sender, kind: "TEXT", payload: { text: texto } } });
   });
   // Funil (fase 7): grava os eventos coletados DEPOIS do commit. Nunca quebra o fluxo.
   for (const ev of eventos) await registrarEventoNegocio(ev);

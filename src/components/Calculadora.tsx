@@ -11,6 +11,7 @@ import { WhatsappCapture } from "./WhatsappCapture";
 import { brlFmt } from "../lib/format";
 import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import { materiaisDoServico } from "../lib/monetizacao/materiais";
+import { temKitDeMateriais } from "../lib/conteudo/kits";
 import { MateriaisParaObra } from "./MateriaisParaObra";
 import { registrarTrafego, registrarEventoFunil } from "../lib/monetizacao/cliente";
 
@@ -174,6 +175,12 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
           </button>
           <p className="mt-2 text-center text-xs text-ink-soft">Seu cálculo já vai junto. No formulário você confirma o WhatsApp, escolhe a cidade (se faltar) e autoriza o compartilhamento. Sem garantia de contratação.</p>
           {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDoServico(resultado)} afiliados={afiliados} calculadora={servico.slug} />}
+          {temKitDeMateriais(servico.slug) && (
+            <p className="mt-3 text-sm">
+              <Link href={`/materiais/${servico.slug}`} className="font-semibold text-accent-dark underline">Ver o kit completo de {servico.nome.toLowerCase()}</Link>
+              <span className="text-ink-soft"> — materiais, ferramentas e EPI para o serviço.</span>
+            </p>
+          )}
           <details className="mt-4 rounded-xl bg-white p-4">
             <summary className="cursor-pointer text-sm font-semibold text-accent-dark">Ver lista de materiais ({resultado.materiais.length} itens)</summary>
             <ul className="mt-3 divide-y divide-ink/10 text-sm">

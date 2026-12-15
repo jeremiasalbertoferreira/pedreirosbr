@@ -1,4 +1,4 @@
-import type { FaqItem } from "../conteudo/tipos";
+import type { FaqItem } from "./tipos";
 
 /**
  * Kits de materiais por serviço (fase 18): páginas indexáveis /materiais/[servico] que listam o que é preciso
@@ -44,7 +44,7 @@ const EPI_COMUM: KitItem[] = [
   { nome: "Máscara contra poeira", curto: "máscara", termo: "máscara respiratória poeira pff2" },
 ];
 
-export const KITS: Record<string, KitMateriais> = {
+const KITS: Record<string, KitMateriais> = {
   reboco: {
     servico: "reboco",
     nome: "Reboco",
@@ -84,7 +84,7 @@ export const KITS: Record<string, KitMateriais> = {
       { nome: "Cimento CP II (saco de 50 kg)", curto: "cimento", termo: "cimento CP II 50kg", consumo: "cerca de 0,55 saco por m² (assentamento), mais o cimento do concreto de cinta e colunas" },
       { nome: "Areia média lavada", curto: "areia média", termo: "areia média lavada 20kg", consumo: "cerca de 0,08 m³ por m²" },
       { nome: "Vergalhão 8 mm (barra de 12 m)", curto: "vergalhão", termo: "vergalhão 8mm 12m", consumo: "cerca de 3,5 m de aço por m² (cinta e pilaretes)" },
-      { nome: "Brita 1 (saco de 20 kg)", curto: "brita 1", termo: "brita 1 20kg", consumo: "para o concreto da cinta e das colunas (~0,015 m³ por m²)" },
+      { nome: "Brita 1 (saco de 20 kg)", curto: "brita 1", termo: "brita 1 20kg", consumo: "para o concreto da cinta e das colunas (~0,015 m³ de concreto por m²; a quantidade de brita é uma fração disso, conforme o traço)" },
     ],
     ferramentas: [
       { nome: "Colher de pedreiro", curto: "colher de pedreiro", termo: "colher de pedreiro" },
@@ -97,7 +97,7 @@ export const KITS: Record<string, KitMateriais> = {
     faq: [
       { pergunta: "Quantos blocos por m² de muro?", resposta: "A calculadora usa 13 blocos de concreto de 14 × 19 × 39 cm por m², ou 16,7 tijolos cerâmicos de 14 × 19 × 29 cm por m², considerando junta de 1 cm. A calculadora de tijolos e blocos permite escolher outras peças." },
       { pergunta: "O muro já inclui o reboco das faces?", resposta: "Não. A conta e o kit cobrem a alvenaria, a cinta e as colunas, com fundação corrida simples. Para rebocar as duas faces, use o kit e a calculadora de reboco." },
-      { pergunta: "O concreto da cinta e das colunas vem pronto?", resposta: "Em muros pequenos é comum virar na obra, por isso o kit sugere brita (a areia e o cimento já estão na lista). Em obras maiores o concreto usinado pode compensar; combine com o profissional." },
+      { pergunta: "O concreto da cinta e das colunas vem pronto?", resposta: "Em muros pequenos é comum virar na obra, por isso o kit sugere brita (a areia e o cimento já estão na lista). A quantidade de brita depende do traço do concreto. Em obras maiores o concreto usinado pode compensar; combine com o profissional." },
     ],
   },
   pintura: {
@@ -137,7 +137,7 @@ export const KITS: Record<string, KitMateriais> = {
     titulo: "Kit de telhado: telhas, madeiramento, manta e ferramentas",
     descricao: "O que comprar para o telhado: telhas, caibros, ripas, manta de subcobertura e fixadores pelo consumo por m² da calculadora, mais ferramentas e EPI.",
     h1: "O que é preciso para fazer um telhado",
-    intro: "Lista de materiais, ferramentas e EPI para o telhado. Os consumos por m² são os mesmos da calculadora de telhado; use-a (ou a calculadora de telhas) para a quantidade exata conforme a área e a inclinação.",
+    intro: "Lista de materiais, ferramentas e EPI para o telhado. Os consumos por m² são os mesmos da calculadora de telhado (que usa inclinação média de 35%); para a inclinação e o beiral da sua obra, a calculadora de telhas detalha a quantidade de telhas.",
     materiais: [
       { nome: "Telhas cerâmicas", curto: "telha cerâmica", termo: "telha cerâmica", consumo: "cerca de 16 telhas cerâmicas por m² de telhado (fibrocimento e metálica têm contagem própria)" },
       { nome: "Caibros de madeira", curto: "caibros", termo: "caibro madeira", consumo: "cerca de 2 m por m² (caibros a cada ~50 cm)" },
@@ -160,7 +160,7 @@ export const KITS: Record<string, KitMateriais> = {
     ],
     faq: [
       { pergunta: "Quantas telhas por m²?", resposta: "A calculadora usa cerca de 16 telhas cerâmicas por m² de telhado. Telhas de fibrocimento e metálicas são contadas por chapa ou por m², conforme o tipo. A calculadora de telhas detalha por modelo e inclinação." },
-      { pergunta: "Como a inclinação muda a quantidade?", resposta: "A área do telhado é maior que a da planta. A calculadora multiplica a área em planta por um fator de inclinação (1,06 para 35%), e o madeiramento e as telhas acompanham essa área maior." },
+      { pergunta: "Como a inclinação muda a quantidade?", resposta: "A área do telhado é maior que a da planta. A calculadora de telhado usa uma inclinação média de 35% (fator 1,06); se a sua inclinação ou o beiral forem diferentes, a calculadora de telhas recalcula a área e a quantidade de telhas." },
       { pergunta: "A estrutura (terças e tesouras) está no kit?", resposta: "Não. O kit considera caibros, ripas, manta e fixadores. Terças, tesouras e estrutura metálica mudam o custo e precisam de projeto; consulte um profissional." },
     ],
   },
@@ -168,6 +168,9 @@ export const KITS: Record<string, KitMateriais> = {
 
 export const KITS_LISTA = Object.values(KITS);
 
-export const getKit = (servico: string): KitMateriais | undefined => KITS[servico];
+/** Só chaves PRÓPRIAS do mapa (slug inexistente ou herdado de Object.prototype → undefined, nunca 500). */
+export const getKit = (servico: string): KitMateriais | undefined =>
+  Object.prototype.hasOwnProperty.call(KITS, servico) ? KITS[servico] : undefined;
 
-export const temKitDeMateriais = (servico: string): boolean => servico in KITS;
+export const temKitDeMateriais = (servico: string): boolean =>
+  Object.prototype.hasOwnProperty.call(KITS, servico);

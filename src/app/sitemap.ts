@@ -3,7 +3,7 @@ import { getOficioAtivo, SITE_URL } from "../oficios";
 import { CIDADES } from "../lib/data/cidades";
 import { UFS } from "../lib/data/ufs";
 import { QUANTIDADES } from "../lib/quantidades";
-import { KITS_LISTA } from "../lib/materiais-kit/conteudo";
+import { KITS_LISTA } from "../lib/conteudo/kits";
 import { cidadesIndexaveis } from "../lib/seo/indexacao";
 
 // Fase 13: o sitemap lista só as células indexáveis, decididas em runtime (indexavel + disjuntor

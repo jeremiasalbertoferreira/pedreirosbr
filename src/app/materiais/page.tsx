@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { SITE_URL } from "../../oficios";
 import { JsonLd } from "../../components/JsonLd";
-import { KITS_LISTA } from "../../lib/materiais-kit/conteudo";
+import { KITS_LISTA } from "../../lib/conteudo/kits";
 
 export const metadata: Metadata = {
   title: "Kits de materiais por serviço de obra",

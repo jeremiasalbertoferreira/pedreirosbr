@@ -34,7 +34,7 @@ const { calcularServico } = require('../src/lib/calc/servico.ts');
 const { getUF } = require('../src/lib/data/ufs.ts');
 const { getOficioAtivo, SITE_URL } = require('../src/oficios/index.ts');
 const { sanitizarEventoTrafego } = require('../src/lib/monetizacao/trafego.ts');
-const kit = require('../src/lib/materiais-kit/conteudo.ts');
+const kit = require('../src/lib/conteudo/kits.ts');
 const afil = require('../src/lib/monetizacao/afiliados.ts');
 
 const VARS = ['LISTA_COMPRAS_CLIENTE', 'ADSENSE_ENABLED', 'NEXT_PUBLIC_ADSENSE_CLIENT', 'NEXT_PUBLIC_ADSENSE_SLOT', 'AFILIADO_ML_MATT_TOOL', 'AFILIADO_ML_MATT_WORD', 'AFILIADO_AMAZON_TAG', 'TAG_AMAZON', 'MEDICAO_ORIGEM_ENABLED'];
@@ -218,6 +218,41 @@ test('WhatsApp: a linha da lista sai UMA vez na resposta ao CONFIRMAR, só com l
   assert.equal(ev[0].dados.servico, 'reboco');
   // Sem PII no evento.
   assert.ok(!JSON.stringify(ev[0]).includes('11955557777'));
+});
+
+test('WhatsApp: CONFIRMAR repetido não reenvia a linha (idempotente); a URL chega inteira no outbox', async () => {
+  await prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP' } });
+  const token = listaLib.gerarListaToken();
+  const materiais = [{ rotulo: 'Cimento CP II (saco de 50 kg)', termo: 'cimento CP II 50kg', curto: 'cimento', quantidade: '20 sacos' }];
+  const lead = await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'sao-paulo-sp', whatsapp: '11955557777',
+    origem: 'calculadora', listaToken: token, resultado: { summary: 'Reboco', materiaisLista: materiais } } });
+  const url = await criarVerificacao('LEAD', '11955557777', { leadId: lead.id, summary: 'Reboco', materials: 'Cimento', city: 'São Paulo', uf: 'SP' }, {});
+  const tok = decodeURIComponent(url.split('text=')[1]).replace('CONFIRMAR ', '');
+  // Duas confirmações (retry do cliente): a segunda cai na trava de idempotência (consumedAt), nada novo sai.
+  await confirmarWhatsApp('5511955557777', `CONFIRMAR ${tok}`);
+  await confirmarWhatsApp('5511955557777', `CONFIRMAR ${tok}`);
+  const msgs = await prisma.outboundMessage.findMany({ where: { recipient: '5511955557777', kind: 'TEXT' } });
+  const linha = `https://pedreirosbr.com.br/lista/${token}`;
+  const texto = msgs.map(m => (m.payload || {}).text || '').join('\n');
+  assert.equal(texto.split(linha).length - 1, 1, 'a URL sai uma única vez, mesmo com CONFIRMAR repetido');
+  // A mensagem gravada no outbox (o que o worker enviará) carrega o link completo.
+  assert.ok(msgs.some(m => (m.payload || {}).text.includes(linha)));
+  assert.equal((await prisma.evento.findMany({ where: { tipo: 'lista_compras_oferecida' } })).length, 1);
+});
+
+test('WhatsApp: a linha da lista nunca é truncada, mesmo com a resposta no limite de tamanho', async () => {
+  await prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP' } });
+  const token = listaLib.gerarListaToken();
+  const lead = await prisma.lead.create({ data: { servico: 'reboco', territorySlug: 'sao-paulo-sp', whatsapp: '11955557777',
+    origem: 'calculadora', listaToken: token, resultado: { summary: 'x', materiaisLista: [{ rotulo: 'Cimento', termo: 'cimento CP II 50kg', curto: 'cimento' }] } } });
+  // summary gigante (acima do limite de 3900): o corte não pode comer a URL do fim.
+  const url = await criarVerificacao('LEAD', '11955557777', { leadId: lead.id, summary: 'A'.repeat(4200), materials: '', city: 'São Paulo', uf: 'SP' }, {});
+  const tok = decodeURIComponent(url.split('text=')[1]).replace('CONFIRMAR ', '');
+  await confirmarWhatsApp('5511955557777', `CONFIRMAR ${tok}`);
+  const msg = await prisma.outboundMessage.findFirst({ where: { recipient: '5511955557777', kind: 'TEXT' } });
+  const linha = `https://pedreirosbr.com.br/lista/${token}`;
+  assert.ok(msg.payload.text.endsWith(linha), 'a resposta termina com a URL completa da lista');
+  assert.ok(msg.payload.text.length <= 3900 + 2, 'respeita o tamanho máximo usado');
 });
 
 test('WhatsApp: sem lista (pedido sem cálculo) e com kill switch off, nenhuma linha sai', async () => {

@@ -9,7 +9,7 @@ import { PerguntasFrequentes } from "../../../components/BlocosDeConteudo";
 import { faqJsonLd } from "../../../lib/conteudo/schema";
 import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 import type { MaterialBusca } from "../../../lib/monetizacao/afiliados";
-import { KITS_LISTA, getKit, type KitItem } from "../../../lib/materiais-kit/conteudo";
+import { KITS_LISTA, getKit, type KitItem } from "../../../lib/conteudo/kits";
 
 export function generateStaticParams() {
   return KITS_LISTA.map((k) => ({ servico: k.servico }));
@@ -62,12 +62,9 @@ export default async function KitPage({ params }: { params: Promise<{ servico: s
       <div data-answer-block>
         <h1 className="font-display text-3xl font-extrabold text-ink">{kit.h1}</h1>
         <p className="mt-2 text-ink-soft">{kit.intro}</p>
-        <div className="mt-4 flex flex-wrap gap-2">
+        <div className="mt-4">
           <Link href={`/calculadoras/${kit.servico}`} className="inline-flex min-h-11 items-center rounded-xl bg-accent px-5 py-2.5 font-semibold text-white hover:bg-accent-dark">
             Calcule a quantidade para a sua obra
-          </Link>
-          <Link href={`/calculadoras/${kit.servico}`} className="inline-flex min-h-11 items-center rounded-xl border border-line bg-white px-5 py-2.5 font-semibold text-accent-dark hover:bg-accent-soft">
-            Pedir orçamento a um pedreiro
           </Link>
         </div>
       </div>
@@ -87,14 +84,14 @@ export default async function KitPage({ params }: { params: Promise<{ servico: s
         <MateriaisParaObra materiais={kit.epi.map(paraBusca)} afiliados={afiliados} calculadora={kit.servico} titulo="EPI" mostrarSemAfiliado notaRodape={NOTA_KIT} />
       </section>
 
-      {/* Anúncio só depois do conteúdo e longe dos botões. Desligado por padrão. */}
-      <AdSlot posicao="fim" calculadora={kit.servico} />
-
       <PerguntasFrequentes itens={kit.faq} />
 
+      {/* Anúncio só DEPOIS de todo o conteúdo (grupos + perguntas) e longe dos botões. Desligado por padrão. */}
+      <AdSlot posicao="fim" calculadora={kit.servico} />
+
       <section className="rounded-2xl bg-ink p-6 text-paper">
-        <h2 className="font-display text-xl font-black">Calcule a quantidade exata</h2>
-        <p className="mt-2 text-sm text-paper/80">Os consumos acima são por m² ou por unidade. A calculadora de {kit.nome.toLowerCase()} converte nas medidas da sua obra.</p>
+        <h2 className="font-display text-xl font-black">Calcule a quantidade e peça orçamento</h2>
+        <p className="mt-2 text-sm text-paper/80">Os consumos acima são por m² ou por unidade. Na calculadora de {kit.nome.toLowerCase()} você calcula a quantidade para a sua obra e, se quiser, pede orçamento a um pedreiro com esse cálculo.</p>
         <Link href={`/calculadoras/${kit.servico}`} className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-accent px-5 py-2.5 font-display font-bold text-white hover:bg-accent-dark">
           Ir para a calculadora de {kit.nome.toLowerCase()}
         </Link>

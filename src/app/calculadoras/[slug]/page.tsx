@@ -14,7 +14,6 @@ import { CONTEUDO_QUANTIDADE } from "../../../lib/quantidades/conteudo";
 import { CONTEUDO_SERVICO } from "../../../lib/conteudo/servicos";
 import { faqJsonLd, howToJsonLd } from "../../../lib/conteudo/schema";
 import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
-import { temKitDeMateriais } from "../../../lib/materiais-kit/conteudo";
 
 const oficio = getOficioAtivo();
 
@@ -75,13 +74,6 @@ export default async function CalculadoraPage({ params }: { params: Promise<{ sl
       </div>
 
       <Calculadora servico={servico} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
-
-      {temKitDeMateriais(servico.slug) && (
-        <p className="text-sm">
-          <Link href={`/materiais/${servico.slug}`} className="font-semibold text-accent-dark underline">Ver o kit completo de {servico.nome.toLowerCase()}</Link>
-          <span className="text-ink-soft"> — materiais, ferramentas e EPI para o serviço.</span>
-        </p>
-      )}
 
       {conteudo && (
         <section className="rounded-xl bg-white p-6">
