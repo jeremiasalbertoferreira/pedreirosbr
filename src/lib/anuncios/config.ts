@@ -36,6 +36,27 @@ export function adsCobrancaHabilitada(env: Env = process.env): boolean {
 }
 
 /**
+ * API pública v1 e servidor MCP do anunciante estão ligados? (padrão não). Exige TAMBÉM adsHabilitado():
+ * sem a vitrine ligada não há o que a API exponha. Desligado → a API e o MCP respondem 404/"desligado".
+ */
+export function adsApiHabilitada(env: Env = process.env): boolean {
+  return adsHabilitado(env) && flag(env.ADS_API_HABILITADA);
+}
+
+/** Limite de requisições de LEITURA por chave, por minuto (padrão 120). */
+export function adsApiLimiteLeituraMin(env: Env = process.env): number {
+  return inteiroEntre(env.ADS_API_LIMITE_LEITURA_MIN, 1, 100000, 120);
+}
+/** Limite de requisições de ESCRITA por chave, por minuto (padrão 30). */
+export function adsApiLimiteEscritaMin(env: Env = process.env): number {
+  return inteiroEntre(env.ADS_API_LIMITE_ESCRITA_MIN, 1, 100000, 30);
+}
+/** Limite de FALHAS de autenticação por IP, por minuto (padrão 30). */
+export function adsApiLimiteFalhaAuthMin(env: Env = process.env): number {
+  return inteiroEntre(env.ADS_API_LIMITE_FALHA_AUTH_MIN, 1, 100000, 30);
+}
+
+/**
  * Segredo HMAC dos tokens de clique/impressão e do hash de visitante. Usa ADS_SEGREDO; se vazio, deriva de
  * RETENCAO_PSEUDONIMO_SEGREDO com HMAC e rótulo "anuncios". Sem nenhum dos dois → null: não serve anúncio.
  */

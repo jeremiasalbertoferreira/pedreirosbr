@@ -9,6 +9,9 @@ import { adsRecargaMinCentavos, adsRecargaMaxCentavos, adsCpcMinCentavos, adsOrc
 import { CHAMADAS } from "../../../lib/anuncios/politica";
 import { relatorioAnunciante } from "../../../lib/anuncios/relatorios";
 import { vagasPatrocinioLocal } from "../../../lib/anuncios/campanhas";
+import { listarChaves } from "../../../lib/anuncios/chaves";
+import { propostasPendentes } from "../../../lib/anuncios/propostas";
+import { adsApiHabilitada } from "../../../lib/anuncios/config";
 
 export const metadata: Metadata = { title: "Painel do anunciante — PedreirosBR", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
@@ -28,7 +31,7 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
     );
   }
   const { msg } = await searchParams;
-  const [anunciante, saldo, criativos, campanhas, lancamentos, recargas, relatorio] = await Promise.all([
+  const [anunciante, saldo, criativos, campanhas, lancamentos, recargas, relatorio, chaves, propostas] = await Promise.all([
     prisma.anunciante.findUnique({ where: { id: sessao.anuncianteId } }),
     saldoReal(sessao.anuncianteId),
     prisma.anuncioCriativo.findMany({ where: { anuncianteId: sessao.anuncianteId }, orderBy: { createdAt: "desc" } }),
@@ -36,7 +39,10 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
     prisma.anuncioLancamento.findMany({ where: { anuncianteId: sessao.anuncianteId }, orderBy: { createdAt: "desc" }, take: 30 }),
     prisma.anuncioRecarga.findMany({ where: { anuncianteId: sessao.anuncianteId }, orderBy: { criadaEm: "desc" }, take: 10 }),
     relatorioAnunciante(sessao.anuncianteId, 30),
+    listarChaves(sessao.anuncianteId),
+    propostasPendentes(sessao.anuncianteId),
   ]);
+  const apiLigada = adsApiHabilitada();
   if (!anunciante) notFound();
   const csrf = sessao.csrf;
   // Vagas restantes de patrocínio local por cidade das campanhas locais do anunciante.
@@ -198,6 +204,60 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
         <p className="mt-2 text-xs text-ink-soft">Ativar um patrocínio debita o mês do saldo e mostra o preço, o período e a estimativa antes de confirmar. Encerrar não devolve o mês corrente.</p>
       </section>
 
+      {propostas.length > 0 && (
+        <section className="rounded-xl border border-warning bg-warning-soft p-4">
+          <h2 className="text-lg font-semibold text-ink">Confirmações pendentes</h2>
+          <p className="mt-1 text-sm">Um agente de IA propôs operações que passam do teto de gasto diário da chave. Nada foi aplicado até você confirmar.</p>
+          <ul className="mt-2 space-y-2 text-sm">
+            {propostas.map((p) => (
+              <li key={p.id} className="border-b border-ink/10 pb-2">
+                <p>{p.resumo}</p>
+                <p className="text-xs text-ink-soft">Expira em {p.expiraEm.toLocaleString("pt-BR", { timeZone: "America/Sao_Paulo" })}.</p>
+                <span className="mt-1 flex gap-1">
+                  <PropostaBtn csrf={csrf} acao="aceitar-proposta" propostaId={p.id} label="Aceitar e aplicar" />
+                  <PropostaBtn csrf={csrf} acao="recusar-proposta" propostaId={p.id} label="Recusar" />
+                </span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section className="rounded-xl border border-ink/10 bg-white p-4">
+        <h2 className="text-lg font-semibold text-ink">API e agentes de IA</h2>
+        <p className="mt-1 text-sm">Crie uma chave de API para o seu agente de IA (Claude, ChatGPT, Cursor e outros clientes MCP) administrar campanhas com as <strong>mesmas regras, moderação, preços e limites</strong> deste painel. Cada chave tem um teto de gasto diário: operações que passam do teto viram uma confirmação para você aprovar aqui. {apiLigada ? "A API e o MCP estão ligados." : "A API e o MCP ainda não estão ligados publicamente — você já pode criar chaves."}</p>
+        <ul className="mt-2 space-y-1 text-sm">
+          {chaves.length === 0 && <li>Nenhuma chave ainda.</li>}
+          {chaves.map((k) => (
+            <li key={k.id} className="flex flex-wrap items-center justify-between gap-2 border-b border-ink/5 py-1">
+              <span><code>{k.prefixo}…</code> · {k.nome} · escopo {k.escopos.join(", ")} · teto {reaisDeCentavos(k.tetoGastoDiarioCentavos)}/dia · {k.ativa ? "ativa" : "revogada"}{k.ultimoUsoEm ? ` · último uso ${k.ultimoUsoEm.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}` : ""}</span>
+              {k.ativa && (
+                <form method="post" action="/anuncie/painel/acao" className="inline">
+                  <input type="hidden" name="csrf" value={csrf} />
+                  <input type="hidden" name="acao" value="revogar-chave" />
+                  <input type="hidden" name="chaveId" value={k.id} />
+                  <button className="rounded-lg border border-ink/20 px-2 py-1 text-xs">Revogar</button>
+                </form>
+              )}
+            </li>
+          ))}
+        </ul>
+        <form method="post" action="/anuncie/painel/acao" className="mt-3 flex flex-wrap items-end gap-2">
+          <input type="hidden" name="csrf" value={csrf} />
+          <input type="hidden" name="acao" value="criar-chave" />
+          <label className="text-sm">Nome<input name="nome" maxLength={80} required className={campo} placeholder="Agente de campanhas" /></label>
+          <label className="text-sm">Escopo
+            <select name="escopo" className={campo} defaultValue="leitura">
+              <option value="leitura">Leitura (ver)</option>
+              <option value="gestao">Gestão (criar/alterar/recarregar)</option>
+            </select>
+          </label>
+          <label className="text-sm">Teto de gasto diário (R$)<input name="tetoReais" type="number" min={0} step="1" required className={campo} defaultValue={100} /></label>
+          <button className="inline-flex min-h-11 items-center rounded-xl bg-accent px-4 font-bold text-white">Criar chave</button>
+        </form>
+        <p className="mt-1 text-xs text-ink-soft">Até 5 chaves ativas. O segredo é mostrado uma única vez na criação. A recarga pela API só cria a cobrança Pix — quem paga é você.</p>
+      </section>
+
       <section className="rounded-xl border border-ink/10 bg-white p-4">
         <h2 className="text-lg font-semibold text-ink">Relatório ({relatorio.dias} dias)</h2>
         <p className="mt-1 text-sm">Impressões {relatorio.totalImpressoes} · cliques {relatorio.totalCliques} · contatos {relatorio.totalContatos} · gasto {reaisDeCentavos(relatorio.totalGastoCentavos)}.</p>
@@ -220,6 +280,17 @@ function AcaoBtn({ csrf, acao, campanhaId, label }: { csrf: string; acao: string
       <input type="hidden" name="csrf" value={csrf} />
       <input type="hidden" name="acao" value={acao} />
       <input type="hidden" name="campanhaId" value={campanhaId} />
+      <button className="rounded-lg border border-ink/20 px-2 py-1 text-xs">{label}</button>
+    </form>
+  );
+}
+
+function PropostaBtn({ csrf, acao, propostaId, label }: { csrf: string; acao: string; propostaId: string; label: string }) {
+  return (
+    <form method="post" action="/anuncie/painel/acao" className="inline">
+      <input type="hidden" name="csrf" value={csrf} />
+      <input type="hidden" name="acao" value={acao} />
+      <input type="hidden" name="propostaId" value={propostaId} />
       <button className="rounded-lg border border-ink/20 px-2 py-1 text-xs">{label}</button>
     </form>
   );

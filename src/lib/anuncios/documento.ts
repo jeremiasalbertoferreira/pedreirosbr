@@ -34,3 +34,13 @@ export function cnpjAnuncianteValido(cnpj: string): boolean {
   const d2 = digitoCnpj(cnpj, PESOS_2);
   return d1 === Number(cnpj[12]) && d2 === Number(cnpj[13]);
 }
+
+/**
+ * CNPJ mascarado para exposição (API/MCP): revela só os 2 primeiros e os 2 últimos caracteres, nunca o meio.
+ * Mantém o formato com asteriscos no miolo. Recebe o valor normalizado (14 chars); fora do formato vira "***".
+ */
+export function mascararCnpj(cnpj: string | null | undefined): string {
+  const c = normalizarCnpjAnuncio(cnpj);
+  if (c.length !== 14) return "***";
+  return `${c.slice(0, 2)}.***.***/****-${c.slice(12)}`;
+}

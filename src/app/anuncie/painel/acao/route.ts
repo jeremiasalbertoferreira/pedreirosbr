@@ -5,6 +5,8 @@ import { sessaoAnunciante, COOKIE_SESSAO } from "../../../../lib/anuncios/sessao
 import { criarRecarga } from "../../../../lib/anuncios/recarga";
 import { criarCriativo, editarCriativo } from "../../../../lib/anuncios/criativos";
 import { criarCampanha, ativarCampanha, pausarCampanha, encerrarCampanha, editarCampanhaCpc, estimativaExibicoes, type TipoCampanha } from "../../../../lib/anuncios/campanhas";
+import { criarChaveApi, revogarChave } from "../../../../lib/anuncios/chaves";
+import { aceitarProposta, recusarProposta } from "../../../../lib/anuncios/propostas";
 import { paginaHtml, esc, BOTAO } from "../../../../lib/anuncios/html";
 import { adsHabilitado } from "../../../../lib/anuncios/config";
 
@@ -109,6 +111,32 @@ export async function POST(req: NextRequest) {
   if (acao === "ativar-confirmar") { const r = await ativarCampanha(id, g("campanhaId")); return voltar(resultadoAtivacao(r)); }
   if (acao === "pausar") { const r = await pausarCampanha(id, g("campanhaId")); return voltar(r.ok ? "Campanha pausada." : "Não foi possível pausar."); }
   if (acao === "encerrar") { const r = await encerrarCampanha(id, g("campanhaId")); return voltar(r.ok ? "Campanha encerrada (o mês corrente não é devolvido)." : "Não foi possível encerrar."); }
+
+  // API e agentes de IA: criar/revogar chave; aceitar/recusar propostas (propor-e-confirmar). CSRF já conferido.
+  if (acao === "criar-chave") {
+    const escopo = g("escopo") === "gestao" ? "gestao" : "leitura";
+    const tetoReais = Number(g("tetoReais"));
+    const teto = Number.isFinite(tetoReais) ? Math.round(tetoReais * 100) : NaN;
+    const r = await criarChaveApi(id, { nome: g("nome"), escopos: [escopo], tetoGastoDiarioCentavos: Number.isNaN(teto) ? -1 : teto });
+    if (!r.ok) {
+      return voltar(r.erro === "limite_de_chaves" ? "Você já tem o máximo de 5 chaves ativas. Revogue uma antes de criar outra."
+        : r.erro === "teto_invalido" ? "Teto de gasto diário inválido."
+        : r.erro === "nome_invalido" ? "Nome da chave inválido." : "Não foi possível criar a chave.");
+    }
+    // Segredo mostrado UMA única vez.
+    return paginaHtml("Chave de API criada", `<h1>Chave de API criada</h1>`
+      + `<p>Guarde o segredo agora — ele <strong>não será mostrado de novo</strong>. Envie-o no cabeçalho <code>Authorization: Bearer</code>.</p>`
+      + `<p style="word-break:break-all;background:#f5f5f4;padding:0.75rem;border-radius:0.5rem;font-family:monospace">${esc(r.segredo)}</p>`
+      + `<p>Chave <strong>${esc(r.chave.nome)}</strong> · escopo ${esc(r.chave.escopos.join(", "))} · teto diário ${esc((r.chave.tetoGastoDiarioCentavos / 100).toLocaleString("pt-BR", { style: "currency", currency: "BRL" }))}.</p>`
+      + `<p><a href="${SITE_URL}/anuncie/painel">Voltar ao painel</a></p>`);
+  }
+  if (acao === "revogar-chave") { const r = await revogarChave(id, g("chaveId")); return voltar(r.ok ? "Chave revogada." : "Não foi possível revogar a chave."); }
+  if (acao === "aceitar-proposta") {
+    const r = await aceitarProposta(id, g("propostaId"));
+    if (!r.ok) return voltar("Proposta indisponível (já resolvida ou vencida).");
+    return voltar(r.aplicado?.ok ? "Proposta aceita e aplicada." : `Proposta aceita, mas não foi possível aplicar (${r.aplicado?.erro ?? "erro"}).`);
+  }
+  if (acao === "recusar-proposta") { const r = await recusarProposta(id, g("propostaId")); return voltar(r.ok ? "Proposta recusada." : "Não foi possível recusar."); }
 
   return voltar("Ação desconhecida.");
 }

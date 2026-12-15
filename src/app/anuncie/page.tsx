@@ -4,7 +4,7 @@ import { SITE_URL } from "../../oficios";
 import { ANUNCIE } from "../../lib/anuncie/conteudo";
 import { reaisDeCentavos } from "../../lib/proposta";
 import {
-  adsHabilitado, adsPrecoCidadeCentavos, adsPrecoCapitalCentavos, adsPrecoCategoriaCentavos,
+  adsHabilitado, adsApiHabilitada, adsPrecoCidadeCentavos, adsPrecoCapitalCentavos, adsPrecoCategoriaCentavos,
   adsCpcMinCentavos, adsOrcamentoDiarioMinCentavos, adsRecargaMinCentavos, adsRecargaMaxCentavos,
 } from "../../lib/anuncios/config";
 import { CATEGORIAS } from "../../lib/anuncios/categorias";
@@ -34,6 +34,7 @@ function ExemploPeca() {
 
 export default function Anuncie() {
   const auto = adsHabilitado();
+  const apiLigada = adsApiHabilitada();
   const contatoHref = `mailto:${ANUNCIE.cta.email}?subject=${encodeURIComponent("Anunciar no PedreirosBR")}`;
   return (
     <article className="mx-auto max-w-3xl space-y-6 py-12 text-ink-soft">
@@ -99,7 +100,16 @@ export default function Anuncie() {
 
           <section>
             <h2 className="text-xl font-semibold text-ink">Para agentes de IA</h2>
-            <p className="mt-2 text-sm">A API e o servidor MCP para agentes de IA criarem e administrarem campanhas estão em preparação (próxima fase).</p>
+            <p className="mt-2 text-sm">
+              Seu agente de IA pode criar e administrar campanhas por conta própria, com as <strong>mesmas regras, moderação, preços e limites</strong> deste painel. Oferecemos uma <strong>API REST v1</strong> e um <strong>servidor MCP</strong> (Model Context Protocol) próprios.
+            </p>
+            <ul className="mt-3 list-disc space-y-2 pl-6 text-sm">
+              <li>Crie uma <strong>chave de API</strong> no <Link className="underline" href="/anuncie/painel">painel</Link> (seção “API e agentes de IA”), com escopo (leitura ou gestão) e <strong>teto de gasto diário</strong>.</li>
+              <li>Conecte seu cliente MCP (Claude, ChatGPT, Cursor e outros) ao endpoint <code>{SITE_URL}/mcp/anunciantes</code> usando a chave no cabeçalho <code>Authorization: Bearer</code>.</li>
+              <li>Para a API REST, a base é <code>{SITE_URL}/api/v1/anunciante</code> e a especificação <strong>OpenAPI 3.1</strong> está em <a className="underline" href="/api/v1/openapi.json">/api/v1/openapi.json</a>.</li>
+              <li>Toda operação que <strong>gasta acima do teto</strong> da chave não é aplicada sozinha: vira uma confirmação para um humano aprovar no painel (modelo “propor e confirmar”). A recarga só cria a cobrança Pix — quem paga é um humano.</li>
+            </ul>
+            <p className="mt-2 text-xs text-ink-soft">{apiLigada ? "A API e o MCP estão ligados." : "A API e o MCP estão em implantação; a documentação acima já vale quando forem ligados."}</p>
           </section>
 
           <section className="rounded-2xl bg-ink p-6 text-paper">
