@@ -13,8 +13,8 @@ import type { Lead, Professional, Prisma } from "@prisma/client";
 import { prisma } from "./db";
 import { getCidade } from "./data/cidades";
 import {
-  pedidosGratisLimite, precoPorClienteCentavos, textoPrecoPorCliente, textoAssinaturaMensal,
-  assinaturaValorCentavos, reaisDeCentavos,
+  pedidosGratisLimite, precoPorClienteCentavos, textoAssinaturaMensal,
+  assinaturaValorCentavos, reaisDeCentavos, textoFaixaCobranca, descricaoPorte,
 } from "./proposta";
 import { JANELA_ENTREGA_DIAS, inicioDaJanelaDeEntrega, recontarLeadsTerritorio } from "./pedidos";
 import { podeRepassar } from "./repasse";
@@ -31,6 +31,7 @@ import {
 } from "./roteamento";
 import { saldoCreditos, consumirCreditoNaEntrega, estornoCreditoArg, reconciliarIndicacaoPorCpf } from "./creditos";
 import { precoDoContato, type PrecoContato } from "./experimentos";
+import { prioridadesAtivas } from "./extras";
 
 /** Teto de pedidos ENTREGUES a um profissional em 24 h. O excedente espera, dentro do prazo. */
 function tetoDiario(): number {
@@ -107,15 +108,15 @@ function notaGratis(ordinal: number, limite: number): string {
   let nota = `Este foi o ${ordinal}º de ${limite} ${plural}.`;
   const cobrandoAtiva = cobrancaAutomaticaHabilitada();
   const comoDepois = cobrandoAtiva
-    ? `${textoPrecoPorCliente()} por cliente (só recebe o telefone depois de aceitar) ou a assinatura mensal de ${textoAssinaturaMensal()}, sem pagar por contato`
-    : "por enquanto, os próximos contatos ficam em espera até liberarmos o modelo pago (R$ por cliente ou assinatura); avisaremos por aqui";
+    ? `${textoFaixaCobranca()} (só recebe o telefone depois de aceitar) ou a assinatura mensal de ${textoAssinaturaMensal()}, sem pagar por contato`
+    : "por enquanto, os próximos contatos ficam em espera até liberarmos o modelo pago (por cliente ou assinatura); avisaremos por aqui";
   if (ordinal >= limite) {
     nota += cobrandoAtiva
       ? ` Foi o último grátis. A partir do próximo cliente, você vê o serviço e a região e decide antes de pagar: ${comoDepois}. Responda MEUS PEDIDOS para ver sua situação.`
       : ` Foi o último grátis. Depois dos grátis, ${comoDepois}. Responda MEUS PEDIDOS para ver sua situação.`;
   } else if (ordinal === limite - 2 && limite >= 2) {
     nota += cobrandoAtiva
-      ? ` Faltam ${limite - ordinal} grátis. Depois, ${textoPrecoPorCliente()} por cliente ou a assinatura de ${textoAssinaturaMensal()}/mês — sempre com o seu aceite antes de pagar.`
+      ? ` Faltam ${limite - ordinal} grátis. Depois, ${textoFaixaCobranca()} ou a assinatura de ${textoAssinaturaMensal()}/mês — sempre com o seu aceite antes de pagar.`
       : ` Faltam ${limite - ordinal} grátis. Depois deles, ${comoDepois}.`;
   }
   return nota;
@@ -233,12 +234,20 @@ export async function distribuirLeadModeloNovo(leadId: string): Promise<Resultad
   const teto = tetoDiario();
   const limite = pedidosGratisLimite();
   const billing = cobrancaAutomaticaHabilitada();
+  // Prioridade no raio (extra pago, fase 19): entre os profissionais JÁ APTOS, quem tem prioridade ativa
+  // recebe a oferta ANTES dos demais. Não torna ninguém apto (o conjunto `profs` já é o apto), não muda
+  // preço e não afeta o nominal/próprio (que vão direto ao escolhido em distribuirNominal/comprometerEntrega).
+  const prioridadeIds = await prioridadesAtivas(prisma, ids);
+  const prioTier = (id: string) => (prioridadeIds.has(id) ? 0 : 1);
   // Ordem (fase 9): mesma cidade antes de vizinha e, entre iguais, RODÍZIO justo — quem recebeu/foi
   // oferecido há mais tempo primeiro; empate por id estável. A assinatura NÃO dá prioridade de fila (ela
   // decide só o TIPO da entrega em comprometerEntrega); assim um assinante não fura o rodízio de quem
-  // espera há mais tempo na mesma cidade.
+  // espera há mais tempo na mesma cidade. A prioridade paga entra como primeiro critério; dentro de cada
+  // grupo (prioritários / não prioritários) a ordem atual (cidade, rodízio) se mantém.
   const mesmaCidade = (slug: string) => (slug === lead.territorySlug ? 0 : 1);
   const ordenados = [...profs].sort((a, b) => {
+    const prio = prioTier(a.id) - prioTier(b.id);
+    if (prio !== 0) return prio;
     const tier = mesmaCidade(a.territorySlug) - mesmaCidade(b.territorySlug);
     if (tier !== 0) return tier;
     const rodizio = (lastMap.get(a.id) ?? 0) - (lastMap.get(b.id) ?? 0);
@@ -491,10 +500,14 @@ async function comprometerEntrega(
         const expo = preco.info?.atribuicao.ligado
           ? { experimento: preco.info.atribuicao.chave, variante: preco.info.atribuicao.variante, holdout: preco.info.atribuicao.holdout, ...(preco.info.porte ? { porte: preco.info.porte } : {}) }
           : {};
+        // Preço por tamanho da obra (fase 19): o profissional vê o porte e o preço ANTES de aceitar. O texto
+        // do porte viaja no payload da oferta; a mensagem o mostra no envio (ver outbox).
+        const comEstimativa = typeof (lead.resultado as { valorMaxCentavos?: unknown } | null)?.valorMaxCentavos === "number";
+        const portePayload = preco.info?.porte ? { porteTexto: descricaoPorte(preco.info.porte, comEstimativa) } : {};
         await tx.outboundMessage.create({ data: {
           key: `oferta:${entrega.id}`, recipient: prof.whatsapp, kind: "OFERTA",
-          // Preço vindo do experimento (fase 12): desligado/holdout ⇒ textoPrecoPorCliente() de hoje.
-          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, territorySlug: lead.territorySlug, city, servico: servicoComData, preco: reaisDeCentavos(preco.info?.valorCentavos ?? precoPorClienteCentavos()), ...expo },
+          // Preço vindo de precoDoContato (fase 19): por porte com PRECO_POR_PORTE=on; senão o fixo/experimento.
+          payload: { leadDeliveryId: entrega.id, leadId: lead.id, professionalId: prof.id, territorySlug: lead.territorySlug, city, servico: servicoComData, preco: reaisDeCentavos(preco.info?.valorCentavos ?? precoPorClienteCentavos()), ...portePayload, ...expo },
         } });
       }
       return tipo;
@@ -830,8 +843,8 @@ export async function resumoMeusPedidos(professional: Professional): Promise<str
     linhas.push(linhaGratis);
   } else if (cobrancaAutomaticaHabilitada()) {
     linhas.push(restantes > 0
-      ? `${linhaGratis} Depois dos grátis, ${textoPrecoPorCliente()} por cliente ou a assinatura de ${textoAssinaturaMensal()}/mês (responda ASSINAR).`
-      : `${linhaGratis} Agora, ${textoPrecoPorCliente()} por cliente (você aceita QUERO ESTE antes de pagar) ou a assinatura de ${textoAssinaturaMensal()}/mês (responda ASSINAR).`);
+      ? `${linhaGratis} Depois dos grátis, ${textoFaixaCobranca()} ou a assinatura de ${textoAssinaturaMensal()}/mês (responda ASSINAR).`
+      : `${linhaGratis} Agora, ${textoFaixaCobranca()} (você aceita QUERO ESTE antes de pagar) ou a assinatura de ${textoAssinaturaMensal()}/mês (responda ASSINAR).`);
   } else if (restantes > 0) {
     linhas.push(`${linhaGratis} Depois deles, o recebimento pausa por enquanto — ainda estamos liberando o modelo pago; avisaremos por aqui.`);
   } else if (creditos > 0) {

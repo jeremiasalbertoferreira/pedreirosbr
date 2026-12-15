@@ -5,7 +5,8 @@ import { gerarCobrancaTerritorio, valorAssinatura, cobrancaAutomaticaHabilitada,
 import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
-import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos, ehComandoPainel, ehComandoMeuLink, ehComandoOrcamento, ehComandoClienteNaoRespondeu, lerIndicadoPor } from "../../../../lib/comandos-whatsapp";
+import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos, ehComandoPainel, ehComandoMeuLink, ehComandoOrcamento, ehComandoClienteNaoRespondeu, lerIndicadoPor, ehComandoExtras, lerComandoExtra, ehComandoSimExtra } from "../../../../lib/comandos-whatsapp";
+import { listarExtrasTexto, pedirExtra, confirmarExtraPendente, tratarCpfExtra, tratarComandoSeloOperador, numeroComSeloEmConferencia } from "../../../../lib/extras";
 import { registrarCredito72h, definirIndicador } from "../../../../lib/creditos";
 import { perfilPublicoHabilitado } from "../../../../lib/perfil-publico/config";
 import { criarLinkEdicao } from "../../../../lib/perfil-publico/sessao";
@@ -340,6 +341,15 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
   // profissional confirmado simplesmente não gera ação (tratarFotoRecebida devolve false).
   if (media) {
+    // Selo em conferência (fase 19): a identidade é conferida pela equipe NA CONVERSA; o sistema NÃO recebe
+    // nem guarda foto de documento. Se quem tem um selo em conferência manda QUALQUER imagem ao número
+    // oficial, orienta e NÃO baixa, guarda nem repassa — ANTES de qualquer handler de mídia (escopo/portfólio),
+    // inclusive para um número que também tenha um pedido de cliente no passo FOTOS.
+    const nac = de.slice(2);
+    if (await numeroComSeloEmConferencia([canonicoWhatsApp(nac), nac, de])) {
+      await orientarUmaVezPorHora(de, "selo-doc", "Para o selo de identidade, não é preciso enviar foto de documento por aqui — nossa equipe confere pela conversa e responde neste número. Não guardamos imagens de documento. Nada foi cobrado.");
+      return;
+    }
     // Foto do cliente no passo FOTOS do escopo (fase 11) tem PRECEDÊNCIA: a imagem de um número que também é
     // profissional não vai para o portfólio quando pertence ao pedido em curso. Sem escopo ativo no passo
     // FOTOS, a imagem segue para o portfólio do perfil (fase 8); de quem não é nenhum dos dois, é ignorada.
@@ -366,6 +376,8 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   if (await tratarComandoModeracaoFoto(de, texto, enviarMensagemTexto)) return;
   // Captação sob demanda (fase 15): CONTATADO/RECUSOU <código> do operador marcam um candidato sugerido.
   if (await tratarComandoCaptacao(de, texto, enviarMensagemTexto)) return;
+  // Selo "Identidade conferida" (fase 19): APROVAR/RECUSAR SELO <código> do operador. Fila no painel.
+  if (await tratarComandoSeloOperador(de, texto, enviarMensagemTexto)) return;
   const nacional = de.slice(2); // payload validado; somente remetente brasileiro completo
   // A Meta pode identificar o mesmo celular sem o nono dígito; o cadastro guarda a forma canônica.
   const zap = canonicoWhatsApp(nacional);
@@ -396,6 +408,17 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // mágico para gerar orçamento em PDF). Só para o profissional cadastrado; nunca cobram nada.
   if (ehComandoMeuLink(texto)) { await responderMeuLink(de, profissional, primeiroNome); return; }
   if (ehComandoOrcamento(texto)) { await responderOrcamento(de, profissional, primeiroNome); return; }
+
+  // Extras pagos opcionais (fase 19): EXTRAS lista; DESTAQUE/PRIORIDADE/SELO pedem (confirmação com SIM).
+  // Compras do próprio profissional, não cobrança por contato: nunca liberam telefone de cliente.
+  if (ehComandoExtras(texto)) { await enviarMensagemTexto(de, await listarExtrasTexto(profissional)); return; }
+  const tipoExtra = lerComandoExtra(texto);
+  if (tipoExtra) { await enviarMensagemTexto(de, await pedirExtra(profissional, tipoExtra)); return; }
+  // SIM confirma um extra pendente (só age se houver um aguardando confirmação).
+  if (ehComandoSimExtra(texto)) {
+    const resp = await confirmarExtraPendente(profissional, msgTimestamp);
+    if (resp) { await enviarMensagemTexto(de, resp); return; }
+  }
 
   // Indicação (fase 12): INDICADO POR <slug> registra quem indicou este profissional, antes de publicar o
   // perfil. Quem indicou ganha créditos quando ESTE publicar (uma vez; auto-indicação bloqueada). Não cobra.
@@ -450,8 +473,11 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
     if (comandoConfirmarAssinatura) { await enviarMensagemTexto(de, await confirmarAssinaturaModeloNovo(profissional)); return; }
     const soNumeros = texto.replace(/\D/g, "");
     if ((soNumeros.length === 11 || soNumeros.length === 14) && texto.replace(/[\d\s.\-/]/g, "") === "") {
+      // Contato de cliente / assinatura primeiro (pedido é tempo-sensível); depois um extra aguardando CPF.
       const resposta = await tratarCpfModeloNovo(profissional, soNumeros);
       if (resposta) { await enviarMensagemTexto(de, resposta); return; }
+      const respExtra = await tratarCpfExtra(profissional, soNumeros);
+      if (respExtra) { await enviarMensagemTexto(de, respExtra); return; }
     }
     // Número de duplo papel (profissional + cliente): se nada acima era comando de profissional e este
     // número tem um escopo de cliente ativo (fase 11), a mensagem é resposta do escopo. Não captura o opt-in

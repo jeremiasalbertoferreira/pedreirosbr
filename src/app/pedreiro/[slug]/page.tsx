@@ -137,8 +137,21 @@ export default async function PerfilPedreiroPage({ params }: { params: Promise<{
             {p.oficios.length > 0 && (
               <p className="mt-1 text-sm text-ink-soft">{p.oficios.join(" · ")}</p>
             )}
+            {p.seloConferidoEm && (
+              <p className="mt-2">
+                <span
+                  title="Conferimos nome e CPF/CNPJ. Não é garantia de qualidade do serviço."
+                  className="inline-flex items-center gap-1 rounded-full bg-success-soft px-2.5 py-1 text-xs font-semibold text-success-dark"
+                >
+                  ✓ Identidade conferida pelo PedreirosBR em {p.seloConferidoEm.toLocaleDateString("pt-BR", { month: "long", year: "numeric", timeZone: "America/Sao_Paulo" })}
+                </span>
+              </p>
+            )}
           </div>
         </div>
+        {p.seloConferidoEm && (
+          <p className="mt-3 text-xs text-ink-soft">Conferimos o nome e o CPF/CNPJ deste profissional. Não é garantia de qualidade do serviço nem recomendação.</p>
+        )}
 
         <div className="mt-5 flex flex-col gap-2 sm:flex-row">
           {/* CTA principal: "Pedir orçamento" (nunca "Contratar"). Leva ao pedido nominal. */}

@@ -47,7 +47,7 @@ async function limparBanco() {
   await prisma.notaFiscal.deleteMany();
   await prisma.billingPayment.deleteMany();
   await prisma.billingSubscription.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.extraCompra.deleteMany(); await prisma.professional.deleteMany();
   await prisma.systemState.deleteMany();
   indexacao._limparCacheIndexacao();
 }

@@ -436,6 +436,113 @@ export async function cancelarCobrancaCliente(leadDeliveryId: string): Promise<b
   }
 }
 
+// ===========================================================================
+// Extras pagos do profissional (fase 19): destaque, prioridade e selo. Cobrança avulsa Pix pelo MESMO
+// cliente Asaas (externalReference=professionalId) e padrão durável de gerarCobrancaCliente, mas com
+// externalReference "extra:<ExtraCompra.id>" e sem liberar telefone de cliente. NÃO é cobrança por contato.
+// ===========================================================================
+
+/** Descrição da cobrança do extra para o Asaas (sem segredo, texto de catálogo). */
+function descricaoCobrancaExtra(tipo: string): string {
+  if (tipo === "DESTAQUE") return "PedreirosBR — Destaque na cidade";
+  if (tipo === "PRIORIDADE") return "PedreirosBR — Prioridade no raio";
+  if (tipo === "SELO") return "PedreirosBR — Selo Identidade conferida";
+  return "PedreirosBR — extra";
+}
+
+export interface ResultadoCobrancaExtra {
+  ok: boolean;
+  link?: string;
+  motivo?: string;
+  extraId?: string;
+}
+
+/** Link (invoiceUrl / Pix) de uma cobrança de extra já emitida. */
+async function linkDaCobrancaExtra(paymentId: string, extraId: string): Promise<ResultadoCobrancaExtra> {
+  try {
+    const pay = await asaasFetch<{ invoiceUrl?: string }>(`/payments/${encodeURIComponent(paymentId)}`, { method: "GET" });
+    return pay.invoiceUrl ? { ok: true, link: pay.invoiceUrl, extraId } : { ok: false, motivo: "sem_link", extraId };
+  } catch {
+    return { ok: false, motivo: "consulta_pagamento_falhou", extraId };
+  }
+}
+
+/**
+ * Cobrança avulsa Pix de UM extra do profissional (fase 19). Registro durável ANTES do POST (estado
+ * AGUARDANDO_CPF → EMITINDO → AGUARDANDO_PAGAMENTO; REVIEW em timeout/ambiguidade, bloqueando novo POST).
+ * Idempotente: um extra já emitido devolve o link existente. Vencimento/expiração em 24 h (cancelado no job).
+ */
+export async function gerarCobrancaExtra(extraId: string): Promise<ResultadoCobrancaExtra> {
+  if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada", extraId };
+  // Flag dos extras (fase 19): sem import de extras.ts (evita ciclo) — lê o env com o mesmo padrão on/off.
+  if (["off", "false", "0"].includes((process.env.EXTRAS_PROFISSIONAL ?? "on").trim().toLowerCase())) return { ok: false, motivo: "cobranca_desabilitada", extraId };
+  const e = await prisma.extraCompra.findUnique({ where: { id: extraId }, include: { professional: true } });
+  if (!e) return { ok: false, motivo: "extra_invalido", extraId };
+  if (e.estado === "AGUARDANDO_PAGAMENTO" && e.paymentId) return linkDaCobrancaExtra(e.paymentId, extraId);
+  // EMITINDO (POST em curso/incerto) ou REVIEW: nunca repetir o POST às cegas — exige conciliação.
+  if (e.estado === "EMITINDO" || e.estado === "REVIEW") return { ok: false, motivo: "cobranca_requer_revisao", extraId };
+  if (e.estado !== "AGUARDANDO_CPF") return { ok: false, motivo: "estado_invalido", extraId };
+  const prof = e.professional;
+  if (!prof.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado", extraId };
+  if (!prof.cpf) return { ok: false, motivo: "cpf_ausente", extraId };
+  // Reserva durável ANTES do POST: UMA única transição AGUARDANDO_CPF → EMITINDO. Uma segunda chamada
+  // concorrente não casa (estado já EMITINDO) e NÃO dispara um segundo POST (evita Pix duplicado).
+  const claimed = await prisma.extraCompra.updateMany({
+    where: { id: extraId, estado: "AGUARDANDO_CPF", paymentId: null },
+    data: { estado: "EMITINDO", environment: process.env.ASAAS_ENV },
+  });
+  if (!claimed.count) {
+    const again = await prisma.extraCompra.findUnique({ where: { id: extraId } });
+    if (again?.estado === "AGUARDANDO_PAGAMENTO" && again.paymentId) return linkDaCobrancaExtra(again.paymentId, extraId);
+    return { ok: false, motivo: "cobranca_requer_revisao", extraId };
+  }
+  try {
+    const customerId = e.customerId ?? await obterOuCriarCustomerAsaas({ professionalId: prof.id, nome: prof.nome, whatsapp: prof.whatsapp, cpf: prof.cpf });
+    if (!e.customerId) await prisma.extraCompra.update({ where: { id: extraId }, data: { customerId } });
+    // Disjuntor: pausa entre o gate e agora não emite o Pix. Volta para AGUARDANDO_CPF (sem cobrança criada).
+    if (disjuntorPausado()) {
+      await prisma.extraCompra.updateMany({ where: { id: extraId, estado: "EMITINDO", paymentId: null }, data: { estado: "AGUARDANDO_CPF" } });
+      return { ok: false, motivo: "cobranca_desabilitada", extraId };
+    }
+    const payment = await asaasFetch<{ id?: string; invoiceUrl?: string }>("/payments", { method: "POST", body: JSON.stringify({
+      customer: customerId, billingType: "PIX", value: e.valorCentavos / 100,
+      dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),
+      description: descricaoCobrancaExtra(e.tipo), externalReference: `extra:${extraId}`,
+    }) });
+    if (!payment.id) throw new Error("cobranca_sem_id");
+    await prisma.extraCompra.update({ where: { id: extraId }, data: {
+      paymentId: payment.id, estado: "AGUARDANDO_PAGAMENTO", link: payment.invoiceUrl ?? null, emitidoEm: new Date(),
+    } });
+    return payment.invoiceUrl ? { ok: true, link: payment.invoiceUrl, extraId } : linkDaCobrancaExtra(payment.id, extraId);
+  } catch {
+    await prisma.extraCompra.update({ where: { id: extraId }, data: { estado: "REVIEW" } }).catch(() => {});
+    console.warn("[asaas] cobrança de extra requer reconciliacao; nova emissao bloqueada");
+    return { ok: false, motivo: "cobranca_requer_revisao", extraId };
+  }
+}
+
+/**
+ * Cancela (DELETE) a cobrança Pix de um extra não paga no prazo. Idempotente: só chama o Asaas quando há
+ * paymentId. Devolve true quando é seguro expirar/cancelar o extra; false quando exige revisão humana.
+ */
+export async function cancelarCobrancaExtra(extraId: string): Promise<boolean> {
+  const e = await prisma.extraCompra.findUnique({ where: { id: extraId } });
+  if (!e) return false;
+  if (!e.paymentId) return true; // nada emitido: seguro cancelar sem chamar o provedor
+  if (!asaasConfigurado()) { console.warn("[asaas] cobrança de extra com paymentId e Asaas não configurado"); return false; }
+  try {
+    const result = await asaasFetch<{ deleted?: boolean; id?: string }>(`/payments/${encodeURIComponent(e.paymentId)}`, { method: "DELETE" });
+    if (result.deleted !== true || (result.id && result.id !== e.paymentId)) throw new Error("cancelamento_ambiguo");
+    return true;
+  } catch {
+    // Só marca REVIEW se a compra AINDA está aguardando pagamento: se o webhook ativou (ATIVO) entre a
+    // seleção e o DELETE, NÃO sobrescreve o benefício já pago. Conciliação humana resolve o resto.
+    await prisma.extraCompra.updateMany({ where: { id: extraId, estado: "AGUARDANDO_PAGAMENTO" }, data: { estado: "REVIEW" } }).catch(() => {});
+    console.warn("[asaas] cancelamento de cobrança de extra requer reconciliacao");
+    return false;
+  }
+}
+
 /**
  * Assinatura mensal do modelo novo: recebe todos os contatos sem pagar por cliente. SEM assento/
  * exclusividade por cidade e sem a demanda mínima. Reaproveita o registro durável BillingSubscription

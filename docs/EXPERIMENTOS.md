@@ -36,15 +36,22 @@ O `GET /api/internal/operations` lista o estado de cada experimento registrado.
 
 ## Experimentos registrados
 
-### `preco_por_porte` — implementado, DESLIGADO
+### `preco_por_porte` — implementado, SEM EFEITO com `PRECO_POR_PORTE=on` (padrão da fase 19)
+
+> **Fase 19:** desde 15/12/2026 o preço por tamanho da obra passou a valer para **TODOS** os contatos PAGO
+> (sem holdout), controlado por `PRECO_POR_PORTE` (padrão `on`) — ver `docs/MONETIZACAO.md`. Com
+> `PRECO_POR_PORTE=on`, este experimento fica **sem efeito**: `precoDoContato` precifica por porte direto e
+> **não atribui braço nem registra exposição**. O experimento continua **registrado** (o endpoint de
+> operações não quebra) e só volta a ter efeito com `PRECO_POR_PORTE=off` (quando o preço vira fixo e o
+> experimento decide, como antes). Os padrões por porte mudaram na fase 19 (ver tabela).
 
 O preço do contato varia pelo **porte** do pedido:
 
 | porte   | padrão | variável |
 |---------|--------|----------|
 | pequeno | R$ 20  | `PRECO_PORTE_PEQUENO_CENTAVOS` (2000) |
-| médio   | R$ 30  | `PRECO_PORTE_MEDIO_CENTAVOS` (3000) |
-| grande  | R$ 45  | `PRECO_PORTE_GRANDE_CENTAVOS` (4500) |
+| médio   | R$ 35  | `PRECO_PORTE_MEDIO_CENTAVOS` (3500) |
+| grande  | R$ 50  | `PRECO_PORTE_GRANDE_CENTAVOS` (5000) |
 
 **Piso**: nenhum porte fica **abaixo de `PRECO_POR_CLIENTE_CENTAVOS`** (que agora tem piso de R$ 20 na
 própria config — ver src/lib/proposta.ts). O porte é derivado de um **sinal numérico que o SERVIDOR grava**
@@ -72,7 +79,9 @@ implementado, este experimento fica apenas registrado para planejamento.
 | variável | padrão | efeito |
 |----------|--------|--------|
 | `PRECO_PORTE_PEQUENO_CENTAVOS` | `2000` | preço do porte pequeno (nunca abaixo do piso). |
-| `PRECO_PORTE_MEDIO_CENTAVOS`   | `3000` | preço do porte médio. |
-| `PRECO_PORTE_GRANDE_CENTAVOS`  | `4500` | preço do porte grande. |
+| `PRECO_PORTE_MEDIO_CENTAVOS`   | `3500` | preço do porte médio. |
+| `PRECO_PORTE_GRANDE_CENTAVOS`  | `5000` | preço do porte grande. |
+| `PRECO_POR_PORTE`              | `on`   | fase 19: `on` aplica o preço por porte a todos os contatos PAGO; `off` volta ao preço fixo `PRECO_POR_CLIENTE_CENTAVOS` e reativa o experimento. |
 
-O piso é sempre `PRECO_POR_CLIENTE_CENTAVOS` (ver docs/MONETIZACAO.md / src/lib/proposta.ts).
+O piso é sempre `PRECO_POR_CLIENTE_CENTAVOS` e há um teto de segurança por porte de **R$ 200** (um valor de
+env acima disso cai no padrão). Ver docs/MONETIZACAO.md / src/lib/proposta.ts.

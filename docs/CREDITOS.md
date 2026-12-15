@@ -9,6 +9,10 @@ Os **N clientes grátis iniciais** (`PEDIDOS_GRATIS_LIMITE`, padrão 10) **conti
 DERIVADO de `LeadDelivery` (entregas `GRATIS`/`ENTREGUE`), contado por profissional. O ledger **não**
 conta, migra nem altera esses grátis — ele cuida só dos créditos EXTRAS.
 
+O **preço por tamanho da obra** (fase 19, ver docs/MONETIZACAO.md) **não afeta** o crédito: **1 crédito = 1
+cliente de qualquer porte** (entrega `CREDITO`, telefone sem cobrança), e o **assinante** em dia recebe
+qualquer porte sem pagar por contato. O porte só muda o valor de um contato `PAGO`.
+
 ## Ordem de uso numa entrega
 
 Em `comprometerEntrega` (src/lib/modelo-novo.ts), para cada contato distribuído a um profissional, na

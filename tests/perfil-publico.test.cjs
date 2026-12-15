@@ -46,6 +46,12 @@ const fakePrisma = {
     findMany: async ({ where }) => fotosLinhas.filter(r => casa(r, where)),
     count: async ({ where }) => fotosLinhas.filter(r => casa(r, where)).length,
   },
+  // Extras (fase 19): sem compras neste teste — destaque/selo nunca aparecem aqui.
+  extraCompra: {
+    findMany: async () => [],
+    findFirst: async () => null,
+    count: async () => 0,
+  },
 };
 const dbPath = require.resolve('../src/lib/db.ts');
 require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { prisma: fakePrisma } };

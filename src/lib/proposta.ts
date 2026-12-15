@@ -13,10 +13,17 @@
  * repete número fixo: todo texto voltado ao pedreiro usa só estes helpers.
  */
 
+import type { Lead } from "@prisma/client";
 import { CONSENT_VERSION_PROFISSIONAL } from "./public-request";
 import { disjuntorPausado } from "./disjuntor";
 
 type Env = Record<string, string | undefined>;
+
+/**
+ * Data da mudança para preço por tamanho da obra (fase 19). O aviso de novidade só vale para profissionais
+ * cadastrados ANTES desta data; o banner do painel/para-pedreiros aparece por 30 dias a partir daqui.
+ */
+export const DATA_PRECO_POR_PORTE = new Date("2026-12-15T00:00:00-03:00");
 
 /** Inteiro dentro da faixa, ou o padrão. Nunca parseInt: "20abc" e "0" caem no padrão (fail-closed). */
 function inteiroEntre(valor: string | undefined, min: number, max: number, padrao: number): number {
@@ -37,6 +44,131 @@ export function pedidosGratisLimite(env: Env = process.env): number {
  */
 export function precoPorClienteCentavos(env: Env = process.env): number {
   return inteiroEntre(env.PRECO_POR_CLIENTE_CENTAVOS, 2000, 100000000, 2000);
+}
+
+// ---------------------------------------------------------------------------
+// Preço por tamanho da obra (fase 19). Substitui o R$ 20 fixo por cliente: o preço do contato PAGO varia
+// com o porte do pedido (pequeno/médio/grande). Piso = PRECO_POR_CLIENTE_CENTAVOS (nunca abaixo de R$ 20);
+// teto de segurança por porte de R$ 200 (um valor de env acima disso cai no padrão, fail-closed). Mora aqui
+// (nível baixo, puro, por ambiente) para experimentos.ts e os textos derivarem da mesma fonte, sem ciclo.
+// ---------------------------------------------------------------------------
+
+/**
+ * Preço por tamanho da obra ATIVO? Padrão "on" (vale para TODOS os contatos PAGO). "off" volta ao preço
+ * fixo PRECO_POR_CLIENTE_CENTAVOS, idêntico ao de hoje. Parse fail-closed (qualquer "off"/"false"/"0" desliga).
+ */
+export function precoPorPorteAtivo(env: Env = process.env): boolean {
+  const v = (env.PRECO_POR_PORTE ?? "on").trim().toLowerCase();
+  return v !== "off" && v !== "false" && v !== "0";
+}
+
+/** Teto de segurança por porte: R$ 200. Um valor de env acima disso é ignorado (cai no padrão). */
+const TETO_PORTE_CENTAVOS = 20000;
+
+/** Inteiro de porte com teto: dentro de [1, teto] ou o padrão (fail-closed). */
+function porteCentavos(valor: string | undefined, padrao: number): number {
+  return inteiroEntre(valor, 1, TETO_PORTE_CENTAVOS, padrao);
+}
+
+/**
+ * Preços por porte, em centavos. Piso = PRECO_POR_CLIENTE_CENTAVOS: nenhum porte fica abaixo dele. Padrões
+ * da fase 19: pequeno R$ 20, médio R$ 35, grande R$ 50. Teto de segurança por porte de R$ 200.
+ */
+export function precosPorPorte(env: Env = process.env): { pequeno: number; medio: number; grande: number; piso: number } {
+  // Piso = PRECO_POR_CLIENTE_CENTAVOS, porém NUNCA acima do teto de segurança no modo por porte: assim um
+  // piso mal configurado (ex.: R$ 250) não empurra todos os portes acima de R$ 200.
+  const piso = Math.min(precoPorClienteCentavos(env), TETO_PORTE_CENTAVOS);
+  const comPiso = (v: number) => Math.max(piso, v);
+  return {
+    piso,
+    pequeno: comPiso(porteCentavos(env.PRECO_PORTE_PEQUENO_CENTAVOS, 2000)),
+    medio: comPiso(porteCentavos(env.PRECO_PORTE_MEDIO_CENTAVOS, 3500)),
+    grande: comPiso(porteCentavos(env.PRECO_PORTE_GRANDE_CENTAVOS, 5000)),
+  };
+}
+
+/**
+ * Porte do pedido, derivado do snapshot que o SERVIDOR grava em Lead.resultado na criação do pedido
+ * (src/app/api/lead/route.ts): `valorMaxCentavos` (teto estimado da faixa) e `areaM2` (área efetiva). São
+ * os ÚNICOS sinais numéricos persistidos — nada de texto livre. Usa o valor quando houver; senão a área; na
+ * falta de qualquer sinal (pedido legado, calculadora de quantidade sem área, link /ir sem cálculo),
+ * "pequeno" (conservador — cai no piso). Nunca lança. Faixas: grande ≥ R$ 5.000, médio ≥ R$ 1.500.
+ */
+export function porteDoPedido(lead: Pick<Lead, "resultado">): "pequeno" | "medio" | "grande" {
+  const r = (lead.resultado ?? null) as Record<string, unknown> | null;
+  if (r && typeof r === "object") {
+    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+    const valor = num(r.valorMaxCentavos);
+    if (valor !== undefined) {
+      if (valor >= 500000) return "grande";   // >= R$ 5.000 estimados
+      if (valor >= 150000) return "medio";     // >= R$ 1.500 estimados
+      return "pequeno";
+    }
+    const area = num(r.areaM2);
+    if (area !== undefined) {
+      if (area >= 100) return "grande";
+      if (area >= 30) return "medio";
+      return "pequeno";
+    }
+  }
+  return "pequeno";
+}
+
+/** "de R$ 20 a R$ 50" — faixa de preço por porte (do menor ao maior porte, derivada da config). */
+export function textoFaixaPorPorte(env: Env = process.env): string {
+  const p = precosPorPorte(env);
+  return `de ${reaisDeCentavos(p.pequeno)} a ${reaisDeCentavos(p.grande)}`;
+}
+
+/**
+ * Fragmento "... por cliente" SEM o parêntese do aceite — para sentenças que já explicam o aceite. Porte
+ * ligado: "de R$ 20 a R$ 50 por cliente, conforme o tamanho da obra". Desligado: "R$ 20 por cliente".
+ */
+export function textoFaixaCobranca(env: Env = process.env): string {
+  if (precoPorPorteAtivo(env)) return `${textoFaixaPorPorte(env)} por cliente, conforme o tamanho da obra`;
+  return `${textoPrecoPorCliente(env)} por cliente`;
+}
+
+/**
+ * Fragmento canônico "... por cliente" para textos curtos e standalone (fonte única). Porte ligado:
+ * "de R$ 20 a R$ 50 por cliente, conforme o tamanho da obra (você vê o valor antes de aceitar)".
+ * Desligado: "R$ 20 por cliente".
+ */
+export function textoCobrancaPorCliente(env: Env = process.env): string {
+  if (precoPorPorteAtivo(env)) return `${textoFaixaCobranca(env)} (você vê o valor antes de aceitar)`;
+  return `${textoPrecoPorCliente(env)} por cliente`;
+}
+
+/**
+ * Descrição do porte de um pedido para a oferta. A faixa MONETÁRIA só entra quando o porte veio de uma
+ * estimativa de valor (`comEstimativa`); quando veio da área ou da falta de dados, mostra só o tamanho —
+ * não afirma uma estimativa em reais que não existe.
+ */
+export function descricaoPorte(porte: "pequeno" | "medio" | "grande", comEstimativa = true): string {
+  if (!comEstimativa) {
+    return porte === "grande" ? "Obra grande" : porte === "medio" ? "Obra média" : "Obra pequena";
+  }
+  switch (porte) {
+    case "grande": return "Obra grande (estimativa de R$ 5.000 ou mais)";
+    case "medio": return "Obra média (estimativa entre R$ 1.500 e R$ 5.000)";
+    default: return "Obra pequena (estimativa abaixo de R$ 1.500)";
+  }
+}
+
+/** Aviso único (dentro do produto) da mudança para preço por tamanho da obra. Deriva os números da config. */
+export function textoNovidadePrecoPorPorte(env: Env = process.env): string {
+  const p = precosPorPorte(env);
+  const g = pedidosGratisLimite(env);
+  return `Novidade: desde 15/12/2026 o valor por cliente varia com o tamanho da obra ` +
+    `(${reaisDeCentavos(p.pequeno)}, ${reaisDeCentavos(p.medio)} ou ${reaisDeCentavos(p.grande)}). ` +
+    `Os ${g} grátis e a assinatura não mudaram.`;
+}
+
+/** Banner discreto do aviso de novidade vale por 30 dias a partir da mudança (fase 19b). Só com porte ligado. */
+export function avisoPrecoPorteVigente(env: Env = process.env, agora: Date = new Date()): boolean {
+  if (!precoPorPorteAtivo(env)) return false;
+  const fim = DATA_PRECO_POR_PORTE.getTime() + 30 * 86400000;
+  return agora.getTime() >= DATA_PRECO_POR_PORTE.getTime() && agora.getTime() < fim;
 }
 
 /**
@@ -109,7 +241,7 @@ export function fraseCobrancaCurta(env: Env = process.env): string {
   const gratis = pedidosGratisLimite(env);
   switch (estadoCobranca(env)) {
     case "ativa":
-      return `Os primeiros ${gratis} clientes são grátis; depois, ${textoPrecoPorCliente(env)} por cliente ou a assinatura mensal de ${textoAssinaturaMensal(env)}.`;
+      return `Os primeiros ${gratis} clientes são grátis; depois, ${textoCobrancaPorCliente(env)} ou a assinatura mensal de ${textoAssinaturaMensal(env)}.`;
     case "pausada":
       return `A cobrança está temporariamente pausada: os primeiros ${gratis} clientes são grátis e, por enquanto, nada é cobrado depois deles.`;
     default:
@@ -180,6 +312,7 @@ export function propostaFormulario(env: Env = process.env) {
   return {
     gratisLimite: pedidosGratisLimite(env),
     precoCliente: textoPrecoPorCliente(env),
+    cobrancaCliente: textoFaixaCobranca(env),
     assinatura: textoAssinaturaMensal(env),
     modeloAtivo: modeloPorClienteAtivo(env),
     estadoCobranca: estadoCobranca(env),
@@ -197,7 +330,7 @@ export function propostaFormulario(env: Env = process.env) {
 export function descricaoPropostaPedreiro(env: Env = process.env): string {
   const comoVaiFuncionar =
     `Como a cobrança vai funcionar: os primeiros ${textoClientesGratis(env)}; depois, ` +
-    `${textoPrecoPorCliente(env)} por cliente ou uma assinatura mensal de ${textoAssinaturaMensal(env)}. ` +
+    `${textoFaixaCobranca(env)} ou uma assinatura mensal de ${textoAssinaturaMensal(env)}. ` +
     `Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem ` +
     `garantia de quantidade. Cada pedido vai a um único profissional.`;
   if (cobrancaTemporariamentePausada(env)) {
@@ -215,8 +348,8 @@ export function descricaoPropostaPedreiro(env: Env = process.env): string {
   }
   return (
     `Você entra de graça e recebe os primeiros ${textoClientesGratis(env)}. Depois, ` +
-    `${textoPrecoPorCliente(env)} por cliente (você vê o serviço e a região e só recebe o telefone ` +
-    `depois de aceitar) ou a assinatura mensal de ${textoAssinaturaMensal(env)}, sem pagar por contato. ` +
+    `${textoFaixaCobranca(env)} — você vê o serviço, a região e o valor, e só recebe o telefone ` +
+    `depois de aceitar — ou a assinatura mensal de ${textoAssinaturaMensal(env)}, sem pagar por contato. ` +
     `Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade e sem ` +
     `garantia de quantidade. Cada pedido vai a um único profissional.`
   );

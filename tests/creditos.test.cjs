@@ -46,7 +46,7 @@ beforeEach(async () => {
   await prisma.billingSubscription.deleteMany();
   await prisma.experimento.deleteMany();
   await prisma.territory.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.extraCompra.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.create({ data: { slug: 'sao-paulo-sp', nome: 'São Paulo', tipo: 'cidade', uf: 'SP', assinaturaAtiva: true } });
   Object.assign(process.env, {
     WHATSAPP_APP_SECRET: 'test-app-secret', WHATSAPP_PHONE_NUMBER_ID: 'test-phone',
@@ -61,6 +61,7 @@ beforeEach(async () => {
   delete process.env.PRECO_PORTE_PEQUENO_CENTAVOS;
   delete process.env.PRECO_PORTE_MEDIO_CENTAVOS;
   delete process.env.PRECO_PORTE_GRANDE_CENTAVOS;
+  delete process.env.PRECO_POR_PORTE;
   delete process.env.OWNER_ALERT_WHATSAPP;
   delete process.env.PERFIL_PUBLICO_ENABLED;
   delete process.env.INDICACAO_CREDITOS;
@@ -362,6 +363,7 @@ async function prof(id) { return prisma.professional.findUnique({ where: { id } 
 
 test('experimento desligado = preço idêntico ao de hoje (R$ 20) e sem exposição', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  process.env.PRECO_POR_PORTE = 'off'; // fase 19: sem preço por porte, o experimento (desligado) = preço fixo
   await criarProfissional({ cpf: CPF });
   await esgotarGratis('p1', 1);
   // Shape REAL gravado pela rota de lead: valorMaxCentavos (porte grande).
@@ -375,6 +377,7 @@ test('experimento desligado = preço idêntico ao de hoje (R$ 20) e sem exposiç
 
 test('preco_por_porte ligado: preço pelo porte (shape real), nunca < piso; exposição no envio, com deliveryId', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  process.env.PRECO_POR_PORTE = 'off'; // fase 19: exercita o EXPERIMENTO (só tem efeito com o preço por porte desligado)
   // holdout 0 ⇒ todo mundo no tratamento, para o teste ser determinístico.
   await prisma.experimento.create({ data: { chave: 'preco_por_porte', ligado: true, percentualHoldout: 0 } });
   await criarProfissional({ cpf: CPF });
@@ -384,7 +387,7 @@ test('preco_por_porte ligado: preço pelo porte (shape real), nunca < piso; expo
   const r = await distribuirLeadModeloNovo(l.id);
   assert.equal(r.tipo, 'PAGO');
   const d = await prisma.leadDelivery.findFirst({ where: { leadId: l.id } });
-  assert.equal(d.valorCentavos, 4500); // porte grande
+  assert.equal(d.valorCentavos, 5000); // porte grande (padrão fase 19)
   assert.ok(d.valorCentavos >= 2000); // nunca abaixo do piso
   // Exposição só quando a oferta SAI ao profissional (não na seleção).
   assert.equal(await prisma.evento.count({ where: { tipo: 'experimento_exposicao' } }), 0);
@@ -399,6 +402,7 @@ test('preco_por_porte ligado: preço pelo porte (shape real), nunca < piso; expo
 
 test('porte vem do shape REAL gravado pela rota de lead (área grande → preço grande)', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  process.env.PRECO_POR_PORTE = 'off'; // fase 19: exercita o EXPERIMENTO (preço por porte desligado)
   await prisma.experimento.create({ data: { chave: 'preco_por_porte', ligado: true, percentualHoldout: 0 } });
   const body = { whatsapp: '11955550000', uf: 'SP', territorySlug: 'sao-paulo-sp', servico: 'reboco',
     valores: { area: 300, acabamento: 'liso' }, consentVersion: CONSENT_VERSION_CLIENTE, quoteConsent: true };
@@ -412,7 +416,7 @@ test('porte vem do shape REAL gravado pela rota de lead (área grande → preço
   assert.equal(exp.porteDoPedido(lead), 'grande'); // 300 m² de reboco → obra grande
   // E o preço do contato segue o porte (tratamento), nunca abaixo do piso.
   const pc = await exp.precoDoContato(prisma, lead, 'pX');
-  assert.equal(pc.valorCentavos, 4500);
+  assert.equal(pc.valorCentavos, 5000); // porte grande (padrão fase 19)
   assert.ok(pc.valorCentavos >= 2000);
 });
 

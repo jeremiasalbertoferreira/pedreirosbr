@@ -271,9 +271,14 @@ model Professional {
   // ESTE profissional PUBLICA o perfil, quem indicou ganha INDICACAO_CREDITOS no ledger (uma vez só;
   // auto-indicação pelo mesmo telefone/CPF é bloqueada). Nulo = sem indicação. Ver src/lib/creditos.ts.
   indicadoPorProfessionalId   String?
+  // Preço por tamanho da obra (fase 19): quando o aviso ÚNICO de novidade (preço varia com o porte) foi
+  // enviado a este profissional, na primeira oferta paga depois da mudança. Nulo = ainda não avisado. Só
+  // vale para quem foi cadastrado ANTES de DATA_PRECO_POR_PORTE. Marcador durável, sem PII.
+  avisoPrecoPorteEm           DateTime?
   fotos                       ProfilePhoto[]
   entregas                    LeadDelivery[]
   creditoMovimentos           CreditoMovimento[]
+  extras                      ExtraCompra[]
   // Captação sob demanda (fase 16): candidatos locais que viraram este cadastro (vínculo explícito; o
   // conteúdo do Google da linha do candidato é removido ao vincular — os dados passam a vir daqui).
   candidatosCaptacao          CandidatoCaptacao[]
@@ -506,6 +511,47 @@ model CreditoMovimento {
   createdAt      DateTime @default(now())
 
   @@index([professionalId, createdAt])
+}
+
+/// Extra pago OPCIONAL do profissional (fase 19): destaque na cidade (30 dias), prioridade no raio de 40 km
+/// (30 dias) e selo "Identidade conferida" (único, enquanto o cadastro estiver ativo). Pago por Pix avulso
+/// pelo MESMO fluxo Asaas da cobrança por contato (externalReference "extra:<id>", mesma etapa de CPF/CNPJ),
+/// sem renovação automática. NÃO é cobrança por contato: é compra que o próprio profissional pede por
+/// comando, então pode ser pedida antes mesmo dos clientes grátis. Registro durável ANTES do POST ao Asaas
+/// (EMITINDO → AGUARDANDO_PAGAMENTO; REVIEW em timeout/ambiguidade). O webhook só ativa com correspondência
+/// ESTRITA (paymentId, customer, valor, externalReference, ambiente). NUNCA libera telefone de cliente.
+/// No máximo UMA compra "em aberto" por (profissional, tipo) — índice parcial único na migração, cobrindo
+/// AGUARDANDO_CONFIRMACAO|AGUARDANDO_CPF|EMITINDO|AGUARDANDO_PAGAMENTO|REVIEW (REVIEW bloqueia nova compra
+/// até conciliação). Comprar de novo um extra ATIVO estende a partir do fim atual (nova linha).
+model ExtraCompra {
+  id             String       @id @default(cuid())
+  professionalId String
+  professional   Professional @relation(fields: [professionalId], references: [id], onDelete: Restrict)
+  tipo           String // DESTAQUE | PRIORIDADE | SELO
+  valorCentavos  Int
+  // Código curto aleatório para o operador referenciar o SELO no WhatsApp (APROVAR/RECUSAR SELO <codigo>);
+  // nunca o id interno. Gerado só para a fila do selo. Nulo nos demais extras.
+  codigo         String?      @unique
+  // AGUARDANDO_CONFIRMACAO (pediu, aguarda SIM) | AGUARDANDO_CPF (confirmado, aguarda CPF/emissão) |
+  // EMITINDO | AGUARDANDO_PAGAMENTO | PAGO | ATIVO | EXPIRADO | CANCELADO | REVIEW |
+  // AGUARDANDO_OPERADOR (selo pago, na fila do operador) | REEMBOLSO_PENDENTE (selo recusado) | RECUSADO
+  estado         String       @default("AGUARDANDO_CONFIRMACAO")
+  paymentId      String?      @unique
+  customerId     String?
+  // invoiceUrl do Pix (link de pagamento, sem segredo). Nulo até emitir.
+  link           String?
+  // Ambiente Asaas (sandbox | production) gravado na emissão; o webhook exige igualdade.
+  environment    String?
+  emitidoEm      DateTime?
+  pagoEm         DateTime?
+  // Vigência do extra (DESTAQUE/PRIORIDADE). Selo aprovado: inicio = aprovação, fim = null (enquanto ativo).
+  inicio         DateTime?
+  fim            DateTime?
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  @@index([professionalId, tipo, estado])
+  @@index([tipo, estado, fim])
 }
 
 /// Experimento de produto com holdout (fase 12). Guarda só o on/off e o % de holdout; a ATRIBUIÇÃO é

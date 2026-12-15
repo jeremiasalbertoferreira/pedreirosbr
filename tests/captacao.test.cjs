@@ -42,7 +42,7 @@ beforeEach(async () => {
   await prisma.messageDelivery.deleteMany();
   await prisma.leadDelivery.deleteMany();
   await prisma.lead.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.extraCompra.deleteMany(); await prisma.professional.deleteMany();
   await prisma.territory.deleteMany();
   await prisma.contatoWhatsapp.deleteMany();
 
