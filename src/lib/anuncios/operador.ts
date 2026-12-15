@@ -33,17 +33,19 @@ export interface PainelAnuncios {
   saldoCustodiaCentavos: number;
   receitaMesCentavos: number;
   topCampanhas: { codigo: string; anunciante: string; tipo: string; gastoCentavos: number }[];
+  cnpjPendentes: string[]; // códigos de anunciantes com consulta de CNPJ pendente (conferência manual)
 }
 
 export async function anunciosOperador(agora: Date = new Date()): Promise<PainelAnuncios> {
   const inicioMes = inicioMesSP(agora);
-  const [porStatusRows, fila, recargas, custodia, receita, top] = await Promise.all([
+  const [porStatusRows, fila, recargas, custodia, receita, top, cnpjPend] = await Promise.all([
     prisma.anunciante.groupBy({ by: ["status"], _count: { _all: true } }),
     prisma.anuncioCriativo.findMany({ where: { status: "EM_ANALISE" }, include: { anunciante: true }, orderBy: { updatedAt: "asc" }, take: 50 }),
     prisma.anuncioRecarga.findMany({ where: { estado: "REVISAO" }, include: { anunciante: true }, orderBy: { criadaEm: "asc" }, take: 50 }),
     prisma.anuncioLancamento.aggregate({ _sum: { valorCentavos: true } }),
     prisma.anuncioLancamento.aggregate({ _sum: { valorCentavos: true }, where: { tipo: { in: ["DEBITO_CLIQUE", "DEBITO_MENSAL"] }, createdAt: { gte: inicioMes } } }),
     prisma.anuncioMetricaDia.groupBy({ by: ["campanhaId"], where: { dia: { gte: diaSaoPaulo(new Date(agora.getTime() - 30 * 86400000)) } }, _sum: { gastoCentavos: true }, orderBy: { _sum: { gastoCentavos: "desc" } }, take: 10 }),
+    prisma.anunciante.findMany({ where: { cnpjConsultaPendente: true }, select: { codigo: true }, take: 50 }),
   ]);
   const campanhas = top.length ? await prisma.anuncioCampanha.findMany({ where: { id: { in: top.map((t) => t.campanhaId) } }, include: { anunciante: true } }) : [];
   const campById = new Map(campanhas.map((c) => [c.id, c]));
@@ -58,6 +60,7 @@ export async function anunciosOperador(agora: Date = new Date()): Promise<Painel
       const c = campById.get(t.campanhaId);
       return { codigo: c?.codigo ?? t.campanhaId, anunciante: c?.anunciante.codigo ?? "?", tipo: c?.tipo ?? "?", gastoCentavos: t._sum.gastoCentavos ?? 0 };
     }).filter((x) => x.gastoCentavos > 0),
+    cnpjPendentes: cnpjPend.map((a) => a.codigo),
   };
 }
 
@@ -85,9 +88,9 @@ export async function reativarAnunciante(anuncianteId: string): Promise<{ ok: bo
   return { ok: r.count > 0 };
 }
 
-/** Ajuste/estorno manual de saldo (devolução de saldo não usado, correção). */
-export async function ajustarSaldoManual(anuncianteId: string, deltaCentavos: number, motivo: string, estorno = false) {
-  return ajusteManual(anuncianteId, deltaCentavos, motivo, estorno);
+/** Ajuste/estorno manual de saldo (devolução de saldo não usado, correção). `referencia` torna idempotente. */
+export async function ajustarSaldoManual(anuncianteId: string, deltaCentavos: number, motivo: string, estorno = false, referencia?: string | null) {
+  return ajusteManual(anuncianteId, deltaCentavos, motivo, estorno, referencia);
 }
 
 export { labelCategoria };

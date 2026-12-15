@@ -19,7 +19,8 @@ export default function Transparencia() {
 
       <section>
         <h2 className="text-xl font-semibold text-ink">Sem cookie, sem perfil, sem dado pessoal</h2>
-        <p className="mt-2">Não usamos cookie de terceiros, não montamos perfil seu e não rastreamos você entre sites. O anunciante nunca recebe seu telefone, seu nome, seu pedido nem seu endereço de IP. Ele só sabe, de forma agregada, em que cidade e serviço o anúncio apareceu.</p>
+        <p className="mt-2">Não usamos cookie de terceiros, não montamos perfil seu e não rastreamos você entre sites. O anunciante nunca recebe seu telefone, seu nome, seu pedido nem seu endereço de IP. Ele só vê números agregados (quantas vezes o anúncio apareceu e foi clicado), por dia, posição e cidade.</p>
+        <p className="mt-2">Se você clicar no anúncio e começar uma conversa no WhatsApp ou no site do anunciante, a partir daí você compartilha seus dados diretamente com a empresa, que passa a tratá-los conforme a política dela.</p>
       </section>
 
       <section>

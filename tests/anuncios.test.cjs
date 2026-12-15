@@ -543,7 +543,7 @@ test('resposta do servidor não contém PII e traz o nome do anunciante', async 
   assert.equal(data.nomeAnunciante, 'Loja Beta');
   assert.ok(data.urlClique.startsWith('/a/c/'));
   // Só estes campos (os tokens são opacos, HMAC, e carregam apenas campanha/posição/cidade/serviço/preço).
-  const permitidos = new Set(['titulo', 'texto', 'chamada', 'nomeAnunciante', 'logoUrl', 'destinoTipo', 'tokenImpressao', 'urlClique']);
+  const permitidos = new Set(['titulo', 'texto', 'chamada', 'nomeAnunciante', 'logoUrl', 'destinoTipo', 'categoria', 'tokenImpressao', 'urlClique']);
   assert.deepEqual(Object.keys(data).filter((k) => !permitidos.has(k)), []);
   // Confere PII do CLIENTE (o nome do anunciante é público e intencional).
   const conteudo = JSON.stringify({ titulo: data.titulo, texto: data.texto, chamada: data.chamada, logoUrl: data.logoUrl, destinoTipo: data.destinoTipo });
@@ -613,4 +613,97 @@ test('impressão conta uma vez por token (dedup)', async () => {
   const call = () => impressaoRoute.POST(new NextRequest('http://localhost/api/anuncios/impressao', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: tok }) }));
   await call(); await call();
   assert.equal(await prisma.anuncioEvento.count({ where: { campanhaId: camp.id, tipo: 'impressao' } }), 1);
+});
+
+// ===========================================================================
+// 19. Correções da revisão (fase 20)
+// ===========================================================================
+test('clique leva a campanha a SEM_SALDO quando o saldo cai abaixo do lance', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 120);
+  const c = await novoCriativo(a.id);
+  const camp = await novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 100, orcamentoDiarioCentavos: 100000 });
+  const r = await registrarClique(tokenClique(camp.id, 100), reqComUa('Mozilla/5.0', '77.1.1.1'));
+  assert.equal(r.cobrado, true);
+  assert.equal(await saldoReal(a.id), 20);
+  assert.equal((await prisma.anuncioCampanha.findUnique({ where: { id: camp.id } })).status, 'SEM_SALDO');
+});
+test('cache Anunciante.saldoCentavos bate com a soma do livro-razão', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 500);
+  const c = await novoCriativo(a.id);
+  const camp = await novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 50, orcamentoDiarioCentavos: 100000 });
+  await registrarClique(tokenClique(camp.id, 50), reqComUa('Mozilla/5.0', '77.2.2.2'));
+  const cache = (await prisma.anunciante.findUnique({ where: { id: a.id } })).saldoCentavos;
+  assert.equal(cache, await saldoReal(a.id));
+  assert.equal(cache, 450);
+});
+test('campanha pausada/criativo reprovado não cobra o clique (peça já exibida)', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 1000);
+  const c = await novoCriativo(a.id);
+  const camp = await novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 50, orcamentoDiarioCentavos: 100000 });
+  const tok = tokenClique(camp.id, 50);
+  await prisma.anuncioCampanha.update({ where: { id: camp.id }, data: { status: 'PAUSADA' } });
+  const r = await registrarClique(tok, reqComUa('Mozilla/5.0', '77.3.3.3'));
+  assert.equal(r.destino, 'https://loja.com.br'); // redireciona (peça foi exibida), mas não cobra
+  assert.equal(r.cobrado, false);
+  assert.equal(await saldoReal(a.id), 1000);
+});
+test('webhook: pagamento antes de persistir o paymentId é reprocessável (503)', async () => {
+  const a = await novoAnunciante({ customerIdAsaas: 'cus_test' });
+  const rec = await prisma.anuncioRecarga.create({ data: { anuncianteId: a.id, valorCentavos: 10000, estado: 'CRIANDO', customerId: 'cus_test', environment: 'sandbox' } });
+  const resp = await asaasAvulsa('PAYMENT_CONFIRMED', 'evcedo', { id: 'pay_cedo', customer: 'cus_test', value: 100, externalReference: 'anuncio:' + rec.id });
+  assert.equal(resp.status, 503);
+  assert.equal(await saldoReal(a.id), 0);
+});
+test('recarga FALHOU paga depois: o Pix com vínculo exato ainda credita', async () => {
+  const { a, recarga } = await recargaEmitida(10000);
+  await prisma.anuncioRecarga.update({ where: { id: recarga.id }, data: { estado: 'FALHOU' } }); // reconciliada
+  const pay = { id: recarga.paymentId, customer: 'cus_test', value: 100, externalReference: 'anuncio:' + recarga.id };
+  await asaasAvulsa('PAYMENT_CONFIRMED', 'evfalhou', pay);
+  assert.equal(await saldoReal(a.id), 10000);
+  assert.equal((await prisma.anuncioRecarga.findUnique({ where: { id: recarga.id } })).estado, 'PAGA');
+});
+test('duplo envio de recarga do mesmo valor reaproveita a cobrança (um só Pix)', async () => {
+  const a = await novoAnunciante();
+  const r1 = await criarRecarga(a.id, 10000);
+  const antes = calls.filter((c) => c.path === '/v3/payments' && c.method === 'POST').length;
+  const r2 = await criarRecarga(a.id, 10000);
+  const depois = calls.filter((c) => c.path === '/v3/payments' && c.method === 'POST').length;
+  assert.equal(r1.recargaId, r2.recargaId);
+  assert.equal(depois, antes); // não emitiu um segundo Pix
+  assert.equal(await prisma.anuncioRecarga.count({ where: { anuncianteId: a.id } }), 1);
+});
+test('retomar patrocínio dentro do período pago NÃO debita de novo', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 80000);
+  const c = await novoCriativo(a.id);
+  const r = await criarCampanha(a.id, { criativoId: c.id, nome: 'Cat', tipo: 'PATROCINIO_CATEGORIA', posicoes: ['servico'], servicos: ['reboco'] });
+  assert.equal((await ativarCampanha(a.id, r.campanhaId)).ok, true);
+  assert.equal(await saldoReal(a.id), 80000 - 29000);
+  await prisma.anuncioCampanha.update({ where: { id: r.campanhaId }, data: { status: 'PAUSADA' } });
+  assert.equal((await ativarCampanha(a.id, r.campanhaId)).ok, true);
+  assert.equal(await saldoReal(a.id), 80000 - 29000); // sem segundo débito
+});
+test('impressão com a flag desligada responde 204 sem corpo (não lança)', async () => {
+  delete process.env.ADS_HABILITADO;
+  const resp = await impressaoRoute.POST(new NextRequest('http://localhost/api/anuncios/impressao', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ token: 'x' }) }));
+  assert.equal(resp.status, 204);
+});
+test('categoria usa a faixa "Oferecido por"; patrocínio/CPC usam "Anúncio de"', () => {
+  const base = { titulo: 'T', texto: 'X', chamada: 'Ver ofertas', nomeAnunciante: 'Marca Z', logoUrl: null, urlClique: '/a/c/t' };
+  const cat = renderToStaticMarkup(React.createElement(PecaAnuncio, { peca: { ...base, categoria: true } }));
+  assert.match(cat, /Patrocinado · Oferecido por Marca Z/);
+  const cpc = renderToStaticMarkup(React.createElement(PecaAnuncio, { peca: { ...base, categoria: false } }));
+  assert.match(cpc, /Patrocinado · Anúncio de Marca Z/);
+});
+test('moderação barra telefone também no título e no nome', () => {
+  const base = { titulo: 'Loja', texto: 'Cimento e areia.', chamada: 'Ver ofertas', destinoTipo: 'site', destinoUrl: 'https://loja.com.br', categoria: 'materiais-construcao', nomeExibicao: 'Loja' };
+  assert.equal(avaliarCriativo({ ...base, titulo: 'Ligue 11 99999-9999' }).status, 'REPROVADO');
+  assert.equal(avaliarCriativo({ ...base, nomeExibicao: 'Loja 11999999999' }).status, 'REPROVADO');
+});
+test('reprovar criativo pausa as campanhas que o usam', async () => {
+  const a = await novoAnunciante(); await creditar(a.id, 1000);
+  const c = await novoCriativo(a.id);
+  const camp = await novaCampanha(a.id, c.id, { tipo: 'CPC', lanceCentavos: 50, orcamentoDiarioCentavos: 1000, status: 'ATIVA' });
+  const { reprovarCriativoOperador } = require('../src/lib/anuncios/criativos.ts');
+  await reprovarCriativoOperador(c.id, 'fora da política');
+  assert.equal((await prisma.anuncioCampanha.findUnique({ where: { id: camp.id } })).status, 'PAUSADA');
 });

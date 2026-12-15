@@ -3,14 +3,17 @@
  * externalReference com prefixo "anuncio:". NÃO altera os ramos de LeadDelivery, assinatura e "extra:".
  *
  * A recarga só credita o saldo com VÍNCULO EXATO: paymentId gravado = payment.id, externalReference =
- * "anuncio:<id da recarga>", customer = customerId gravado, valor presente e igual, ambiente igual.
- * Qualquer divergência → recarga em REVISAO + aviso ao operador (sem PII) e NENHUM crédito. Idempotente
- * (WebhookReceipt via processarUmaVez no chamador). Evento de outro sistema (sem recarga) é ignorado (200).
+ * "anuncio:<id da recarga>", customer = customerId gravado, valor presente e igual, ambiente igual, e a
+ * recarga em EMITIDA ou FALHOU (reconciliada, mas o Pix continua pagável). Crédito + NFS-e + estado na
+ * MESMA transação. Divergência de uma recarga CORRELACIONADA (pela ref ou pelo paymentId) → REVISAO + aviso
+ * ao operador, sem crédito. Pagamento chegando antes da persistência do paymentId → reprocessável (lança,
+ * para retomar depois). Idempotente (WebhookReceipt via processarUmaVez no chamador). Evento sem recarga
+ * correlacionada é ignorado (200).
  */
 import { prisma } from "../db";
 import { normalizarWhatsApp } from "../public-request";
 import { registrarNotaFiscal } from "../nfse";
-import { creditarRecarga } from "./saldo";
+import { aplicarLancamentoTx } from "./saldo";
 
 type EventoPagamento = {
   payment?: { id?: string; customer?: string; externalReference?: string; value?: number };
@@ -18,41 +21,44 @@ type EventoPagamento = {
 
 export type ResultadoRecargaWebhook = "ok" | "ignorado" | "retry";
 
-/**
- * Trata um evento de pagamento correlacionado a uma recarga de anúncio. `recargaId` foi resolvido pelo
- * paymentId gravado (autoritativo) ou pela ref "anuncio:<id>". A ativação exige o vínculo COMPLETO.
- * Deve rodar DENTRO de processarUmaVez (idempotência por eventId).
- */
 export async function processarRecargaAnuncio(body: EventoPagamento, evento: string, recargaId: string, refRecargaId: string | null): Promise<ResultadoRecargaWebhook> {
   const pay = body.payment;
   if (!pay || typeof pay.id !== "string" || typeof pay.customer !== "string") return "ignorado";
-  const r = await prisma.anuncioRecarga.findUnique({ where: { id: recargaId }, include: { anunciante: true } });
-  if (!r) return "ignorado"; // id desconhecido (conta compartilhada): não é nossa
   const paid = evento === "PAYMENT_RECEIVED" || evento === "PAYMENT_CONFIRMED";
   if (!paid) return "ignorado"; // atraso/estorno: conciliação manual/worker
 
-  // Correlação autoritativa: o paymentId desta cobrança foi gravado nesta recarga.
-  const mesmoPagamento = r.paymentId === pay.id;
-  if (!mesmoPagamento) return "ignorado"; // evento de outra cobrança
+  const r = await prisma.anuncioRecarga.findUnique({ where: { id: recargaId }, include: { anunciante: true } });
+  if (!r) return "ignorado"; // id desconhecido (conta compartilhada): não é nossa
+
+  const refAponta = refRecargaId === r.id;
+  const correlaciona = r.paymentId === pay.id || refAponta;
+  if (!correlaciona) return "ignorado"; // evento de outra cobrança
+
+  // Estados terminais já tratados: idempotente, sem re-alertar.
+  if (r.estado === "PAGA") return "ok";
+  if (r.estado === "REVISAO") return "ok";
+
+  // Pagamento chegou antes de a emissão persistir o paymentId (recarga ainda em curso): reprocessável.
+  if (!r.paymentId && ["CRIANDO", "EMITINDO"].includes(r.estado)) throw new Error("recarga_pagamento_antecipado");
 
   const valorConfere = typeof pay.value === "number" && Math.round(pay.value * 100) === r.valorCentavos;
-  const vinculoExato = r.estado === "EMITIDA" && r.paymentId === pay.id && refRecargaId === r.id &&
+  const vinculoExato = ["EMITIDA", "FALHOU"].includes(r.estado) && r.paymentId === pay.id && refAponta &&
     !!r.customerId && r.customerId === pay.customer && valorConfere && r.environment === process.env.ASAAS_ENV;
 
-  if (!vinculoExato) {
-    // Pagamento desta cobrança porém divergente: REVISAO (só em aberto), aviso ao operador sem PII. Sem crédito.
-    if (["CRIANDO", "EMITIDA"].includes(r.estado)) {
-      await prisma.anuncioRecarga.update({ where: { id: r.id }, data: { estado: "REVISAO" } });
-      await avisarOperadorRevisao(r.anunciante.codigo, r.valorCentavos);
-    }
+  if (vinculoExato) {
+    // Crédito (idempotente por paymentId) + NFS-e pendente + estado PAGA, atômicos.
+    await prisma.$transaction(async (tx) => {
+      const deb = await aplicarLancamentoTx(tx, { anuncianteId: r.anuncianteId, tipo: "CREDITO_RECARGA", valorCentavos: r.valorCentavos, referencia: pay.id! });
+      if (!deb.ok) throw new Error("credito_recarga_falhou");
+      await registrarNotaFiscal(tx, { origem: "RECARGA_ANUNCIO", paymentId: pay.id!, valorCentavos: r.valorCentavos, anuncianteId: r.anuncianteId });
+      await tx.anuncioRecarga.updateMany({ where: { id: r.id, estado: { in: ["EMITIDA", "FALHOU"] } }, data: { estado: "PAGA", pagaEm: new Date() } });
+    });
     return "ok";
   }
 
-  // Vínculo exato: credita o saldo (idempotente por paymentId), registra a pendência de NFS-e e marca PAGA.
-  const credito = await creditarRecarga(r.anuncianteId, r.valorCentavos, pay.id);
-  if (!credito.ok) return "retry";
-  await registrarNotaFiscal(prisma, { origem: "RECARGA_ANUNCIO", paymentId: pay.id, valorCentavos: r.valorCentavos, anuncianteId: r.anuncianteId });
-  await prisma.anuncioRecarga.updateMany({ where: { id: r.id, estado: "EMITIDA" }, data: { estado: "PAGA", pagaEm: new Date() } });
+  // Divergente, porém correlacionada a ESTA recarga (ref ou paymentId): REVISAO + aviso, sem crédito.
+  await prisma.anuncioRecarga.updateMany({ where: { id: r.id, estado: { in: ["CRIANDO", "EMITINDO", "EMITIDA", "FALHOU"] } }, data: { estado: "REVISAO" } });
+  await avisarOperadorRevisao(r.anunciante.codigo, r.valorCentavos);
   return "ok";
 }
 

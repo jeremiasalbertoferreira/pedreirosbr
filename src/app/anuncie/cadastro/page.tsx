@@ -1,11 +1,19 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
 import { adsHabilitado } from "../../../lib/anuncios/config";
 import { CATEGORIAS } from "../../../lib/anuncios/categorias";
 
 export const metadata: Metadata = { title: "Criar conta de anunciante — PedreirosBR", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
+
+function EmBreve() {
+  return (
+    <article className="mx-auto max-w-xl space-y-4 py-12 text-ink-soft">
+      <h1 className="font-display text-3xl font-bold text-ink">Em breve</h1>
+      <p>O autoatendimento de anunciantes ainda não está disponível. Quer conversar sobre anunciar no PedreirosBR? Veja a página <Link className="underline" href="/anuncie">Anuncie</Link>.</p>
+    </article>
+  );
+}
 
 const ERROS: Record<string, string> = {
   cnpj_invalido: "CNPJ inválido. Confira os dígitos.",
@@ -21,7 +29,7 @@ const ERROS: Record<string, string> = {
 };
 
 export default async function CadastroAnunciante({ searchParams }: { searchParams: Promise<{ erro?: string }> }) {
-  if (!adsHabilitado()) notFound();
+  if (!adsHabilitado()) return <EmBreve />;
   const { erro } = await searchParams;
   return (
     <article className="mx-auto max-w-xl space-y-5 py-12 text-ink-soft">

@@ -150,13 +150,14 @@ export function avaliarCriativo(c: CriativoEntrada): Moderacao {
   checagens.caixa_alta_ok = ratio <= 0.3 || c.texto.replace(/[^a-zA-Z]/g, "").length < 8;
   if (!checagens.caixa_alta_ok) return reprovar("Evite texto em CAIXA ALTA (máximo 30% das letras).");
 
-  // 7) Telefone / e-mail / URL no texto (o contato vai no destino)
-  checagens.sem_telefone = !RE_TELEFONE.test(c.texto);
-  if (!checagens.sem_telefone) return reprovar("Não inclua telefone no texto — o contato vai no destino.");
-  checagens.sem_email = !RE_EMAIL.test(c.texto);
-  if (!checagens.sem_email) return reprovar("Não inclua e-mail no texto — o contato vai no destino.");
-  checagens.sem_url = !RE_URL.test(c.texto);
-  if (!checagens.sem_url) return reprovar("Não inclua endereço de site no texto — o destino é configurado à parte.");
+  // 7) Telefone / e-mail / URL em QUALQUER campo público (título, texto e nome): o contato vai no destino.
+  const publico = `${c.titulo} ${c.texto} ${c.nomeExibicao}`;
+  checagens.sem_telefone = !RE_TELEFONE.test(publico);
+  if (!checagens.sem_telefone) return reprovar("Não inclua telefone — o contato vai no destino.");
+  checagens.sem_email = !RE_EMAIL.test(publico);
+  if (!checagens.sem_email) return reprovar("Não inclua e-mail — o contato vai no destino.");
+  checagens.sem_url = !RE_URL.test(publico);
+  if (!checagens.sem_url) return reprovar("Não inclua endereço de site no título/texto/nome — o destino é configurado à parte.");
 
   // 8) Destino
   const dest = avaliarDestino(c.destinoTipo, c.destinoUrl, checagens);

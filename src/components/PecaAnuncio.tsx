@@ -14,6 +14,8 @@ export interface PecaAnuncioDados {
   nomeAnunciante: string;
   logoUrl: string | null;
   urlClique: string;
+  /** patrocínio de categoria → a faixa diz "Oferecido por" (mantendo o rótulo "Patrocinado"). */
+  categoria?: boolean;
 }
 
 export function PecaAnuncio({ peca, innerRef }: { peca: PecaAnuncioDados; innerRef?: Ref<HTMLElement> }) {
@@ -25,7 +27,7 @@ export function PecaAnuncio({ peca, innerRef }: { peca: PecaAnuncioDados; innerR
       className="my-4 rounded-xl border-2 border-warning bg-warning-soft p-3"
     >
       <p className="font-semibold text-warning-dark" style={{ fontSize: "12px", lineHeight: "1rem" }}>
-        Patrocinado · Anúncio de {peca.nomeAnunciante} ·{" "}
+        Patrocinado · {peca.categoria ? "Oferecido por" : "Anúncio de"} {peca.nomeAnunciante} ·{" "}
         <a className="underline" href="/anuncie/transparencia">Por que este anúncio?</a>
       </p>
       <a

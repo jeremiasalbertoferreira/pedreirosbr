@@ -37,14 +37,16 @@ export async function POST(req: NextRequest) {
   if (["suspender", "reativar", "ajustar", "devolver"].includes(acao)) {
     const anunciante = await prisma.anunciante.findUnique({ where: { codigo: g("codigo") } });
     if (!anunciante) return voltar();
+    // Referência idempotente do formulário (anti-duplo-envio) para as operações financeiras manuais.
+    const ref = g("ref") ? `op:${g("ref")}` : null;
     if (acao === "suspender") await suspenderAnunciante(anunciante.id);
     else if (acao === "reativar") await reativarAnunciante(anunciante.id);
     else if (acao === "ajustar") {
       const centavos = Math.round(Number(g("valorReais")) * 100);
-      if (Number.isFinite(centavos) && centavos !== 0) await ajustarSaldoManual(anunciante.id, centavos, g("motivo") || "Ajuste do operador", false);
+      if (Number.isFinite(centavos) && centavos !== 0) await ajustarSaldoManual(anunciante.id, centavos, g("motivo") || "Ajuste do operador", false, ref);
     } else if (acao === "devolver") {
       const centavos = Math.round(Number(g("valorReais")) * 100);
-      if (Number.isFinite(centavos) && centavos > 0) await ajustarSaldoManual(anunciante.id, -centavos, g("motivo") || "Devolução de saldo", true);
+      if (Number.isFinite(centavos) && centavos > 0) await ajustarSaldoManual(anunciante.id, -centavos, g("motivo") || "Devolução de saldo", true, ref);
     }
     return voltar();
   }

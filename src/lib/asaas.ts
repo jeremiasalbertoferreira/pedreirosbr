@@ -722,17 +722,26 @@ export async function gerarRecargaAnuncio(recargaId: string): Promise<ResultadoR
   const r = await prisma.anuncioRecarga.findUnique({ where: { id: recargaId }, include: { anunciante: true } });
   if (!r) return { ok: false, motivo: "recarga_invalida", recargaId };
   if (r.estado === "EMITIDA" && r.paymentId) return linkDaRecargaAnuncio(r.paymentId, recargaId);
-  if (r.estado === "REVISAO") return { ok: false, motivo: "recarga_requer_revisao", recargaId };
+  if (r.estado === "REVISAO" || r.estado === "EMITINDO") return { ok: false, motivo: "recarga_requer_revisao", recargaId };
   if (r.estado !== "CRIANDO") return { ok: false, motivo: "estado_invalido", recargaId };
   if (r.anunciante.status !== "ATIVO") return { ok: false, motivo: "anunciante_inativo", recargaId };
+  // Disjuntor: pausa entre o gate e agora não emite o Pix. A recarga continua CRIANDO (sem cobrança criada).
+  if (disjuntorPausado()) return { ok: false, motivo: "cobranca_desabilitada", recargaId };
+  const customerId = r.anunciante.customerIdAsaas ?? await obterOuCriarCustomerAnunciante({
+    anuncianteId: r.anunciante.id, razaoSocial: r.anunciante.razaoSocial, cnpj: r.anunciante.cnpj, whatsapp: r.anunciante.whatsappResponsavel,
+  }).catch(() => null);
+  if (!customerId) return { ok: false, motivo: "cliente_asaas_falhou", recargaId };
+  if (!r.anunciante.customerIdAsaas) await prisma.anunciante.update({ where: { id: r.anunciante.id }, data: { customerIdAsaas: customerId } });
+  // Reserva ATÔMICA antes do POST: CRIANDO → EMITINDO. Só UMA execução vence; a outra não dispara POST.
+  const claimed = await prisma.anuncioRecarga.updateMany({
+    where: { id: recargaId, estado: "CRIANDO", paymentId: null }, data: { estado: "EMITINDO", customerId, environment: process.env.ASAAS_ENV },
+  });
+  if (!claimed.count) {
+    const again = await prisma.anuncioRecarga.findUnique({ where: { id: recargaId } });
+    if (again?.estado === "EMITIDA" && again.paymentId) return linkDaRecargaAnuncio(again.paymentId, recargaId);
+    return { ok: false, motivo: "recarga_requer_revisao", recargaId };
+  }
   try {
-    const customerId = r.anunciante.customerIdAsaas ?? await obterOuCriarCustomerAnunciante({
-      anuncianteId: r.anunciante.id, razaoSocial: r.anunciante.razaoSocial, cnpj: r.anunciante.cnpj, whatsapp: r.anunciante.whatsappResponsavel,
-    });
-    if (!r.anunciante.customerIdAsaas) await prisma.anunciante.update({ where: { id: r.anunciante.id }, data: { customerIdAsaas: customerId } });
-    await prisma.anuncioRecarga.update({ where: { id: recargaId }, data: { customerId, environment: process.env.ASAAS_ENV } });
-    // Disjuntor: pausa entre o gate e agora não emite o Pix. A recarga continua CRIANDO (sem cobrança criada).
-    if (disjuntorPausado()) return { ok: false, motivo: "cobranca_desabilitada", recargaId };
     const payment = await asaasFetch<{ id?: string; invoiceUrl?: string }>("/payments", { method: "POST", body: JSON.stringify({
       customer: customerId, billingType: "PIX", value: r.valorCentavos / 100,
       dueDate: new Date(Date.now() + 86400000).toISOString().slice(0, 10),

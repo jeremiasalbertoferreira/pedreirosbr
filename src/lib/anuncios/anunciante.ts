@@ -107,7 +107,7 @@ export async function cadastrarAnunciante(entrada: EntradaCadastro): Promise<Res
   const anunciante = await prisma.anunciante.create({ data: {
     codigo: gerarCodigoPublico(), cnpj, razaoSocial, nomeExibicao, site, emailContato: entrada.emailContato.trim(),
     whatsappResponsavel: whatsapp, categoria: entrada.categoria, status: "PENDENTE_VERIFICACAO",
-    termosVersao: TERMOS_ANUNCIANTE_VERSAO, termosAceitosEm: new Date(),
+    termosVersao: TERMOS_ANUNCIANTE_VERSAO, termosAceitosEm: new Date(), cnpjConsultaPendente: emRevisao,
   } }).catch(async (error) => {
     // Corrida no índice único do CNPJ: neutro.
     if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002") return null;
@@ -130,9 +130,10 @@ async function criarLinkEntrada(anuncianteId: string, whatsapp: string): Promise
 }
 
 /**
- * /anuncie/entrar: gera um novo link de confirmação a partir do CNPJ OU WhatsApp. Resposta NEUTRA (não
- * revela se existe conta). Só gera o token quando existe; sem conta, devolve um link ao número oficial
- * sem token (abre a conversa), mantendo a resposta idêntica ao usuário.
+ * /anuncie/entrar: gera um novo link de confirmação a partir do CNPJ OU WhatsApp. Resposta NEUTRA e
+ * INDISTINGUÍVEL: existindo a conta, o link carrega um token que resolve; não existindo, carrega um token
+ * ALEATÓRIO (não gravado) com o MESMO formato — ao confirmar, a pessoa recebe a mesma mensagem genérica de
+ * "não foi possível" (igual a um link vencido). Assim a resposta não revela se há conta.
  */
 export async function iniciarEntrada(cnpjOuWhatsapp: string): Promise<{ linkConfirmacao: string }> {
   const cnpj = normalizarCnpjAnuncio(cnpjOuWhatsapp);
@@ -143,8 +144,9 @@ export async function iniciarEntrada(cnpjOuWhatsapp: string): Promise<{ linkConf
   if (anunciante && anunciante.status !== "SUSPENSO") {
     return { linkConfirmacao: await criarLinkEntrada(anunciante.id, anunciante.whatsappResponsavel) };
   }
-  // Neutro: sem token. Abre a conversa com o número oficial.
-  return { linkConfirmacao: `https://wa.me/${numeroOficial()}` };
+  // Neutro e indistinguível: token aleatório não gravado (confirmar devolve a mensagem genérica).
+  const falso = randomBytes(24).toString("hex");
+  return { linkConfirmacao: `https://wa.me/${numeroOficial()}?text=${encodeURIComponent(`CONFIRMAR ${falso}`)}` };
 }
 
 /**

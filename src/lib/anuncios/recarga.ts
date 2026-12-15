@@ -21,7 +21,12 @@ export async function criarRecarga(anuncianteId: string, valorCentavos: number):
   }
   const anunciante = await prisma.anunciante.findUnique({ where: { id: anuncianteId } });
   if (!anunciante || anunciante.status !== "ATIVO") return { ok: false, erro: "anunciante_inativo" };
-  const recarga = await prisma.anuncioRecarga.create({ data: { anuncianteId, valorCentavos, estado: "CRIANDO" } });
+  // Anti-duplo-envio: reutiliza uma recarga ABERTA do MESMO valor (EMITIDA devolve o link; CRIANDO reemite)
+  // em vez de criar outra cobrança. Recargas de valores diferentes continuam sendo cobranças distintas.
+  const aberta = await prisma.anuncioRecarga.findFirst({
+    where: { anuncianteId, valorCentavos, estado: { in: ["CRIANDO", "EMITINDO", "EMITIDA"] } }, orderBy: { criadaEm: "desc" },
+  });
+  const recarga = aberta ?? await prisma.anuncioRecarga.create({ data: { anuncianteId, valorCentavos, estado: "CRIANDO" } });
   const r = await gerarRecargaAnuncio(recarga.id);
   if (r.ok && r.link) return { ok: true, link: r.link, recargaId: recarga.id };
   return { ok: false, erro: r.motivo ?? "falha", recargaId: recarga.id };

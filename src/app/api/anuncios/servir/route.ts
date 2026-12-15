@@ -43,6 +43,7 @@ export async function GET(req: NextRequest) {
     nomeAnunciante: peca.nomeAnunciante,
     logoUrl: peca.temLogo ? `/api/anuncios/logo/${peca.criativoCodigo}` : null,
     destinoTipo: peca.destinoTipo,
+    categoria: peca.categoria,
     tokenImpressao,
     urlClique: `/a/c/${tokenClique}`,
   }, { headers: { "Cache-Control": "no-store" } });

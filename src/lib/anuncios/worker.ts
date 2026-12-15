@@ -1,43 +1,49 @@
 /**
  * Tarefas periódicas da vitrine de anúncios (fase 20), chamadas pelo worker interno:
- *  - renovação de patrocínio no fim do período (debita se renovacaoAutomatica e saldo; senão SEM_SALDO);
+ *  - renovação de patrocínio no fim do período (debita se renovacaoAutomatica e saldo; senão SEM_SALDO) —
+ *    débito e transição na MESMA transação, sob trava da campanha, só se ainda ATIVA e vencida;
  *  - agregação diária de AnuncioEvento em AnuncioMetricaDia (idempotente, valores absolutos);
+ *  - limpeza do HMAC de visitante após 48 h (mantém o evento, sem o pseudônimo);
  *  - limpeza de eventos brutos > 90 dias;
- *  - reconciliação: recarga EMITIDA há > 7 dias sem pagamento → só MARCA (FALHOU), nunca chama o Asaas.
- * A virada do orçamento diário é automática: o gasto é medido por dia (America/Sao_Paulo) a partir dos eventos.
+ *  - reconciliação: recarga EMITIDA há > 7 dias sem pagamento → só MARCA (FALHOU; o Pix pago depois ainda
+ *    credita pelo webhook), nunca chama o Asaas.
+ * A virada do orçamento diário é automática (gasto medido por dia SP a partir dos eventos). Com a vitrine
+ * DESLIGADA (ADS_HABILITADO off) as RENOVAÇÕES não debitam (nada é servido); agregação/limpeza seguem.
  */
 import { prisma } from "../db";
-import { PATROCINIO_PERIODO_DIAS, diaSaoPaulo } from "./config";
-import { debitarMensal } from "./saldo";
+import { PATROCINIO_PERIODO_DIAS, diaSaoPaulo, adsHabilitado } from "./config";
+import { aplicarLancamentoTx } from "./saldo";
 
 function inicioDoDiaSP(dia: string): Date {
   const [a, m, d] = dia.split("-").map(Number);
   return new Date(Date.UTC(a, m - 1, d, 3, 0, 0));
 }
 
-/** Renova patrocínios cujo período terminou. Idempotente por campanha+novo período. */
+/** Renova patrocínios cujo período terminou. Débito + transição atômicos, sob trava; idempotente por período. */
 export async function renovarPatrociniosDevidos(agora: Date = new Date()): Promise<number> {
+  if (!adsHabilitado()) return 0; // vitrine desligada: não cobra renovação (nada é servido)
   const devidos = await prisma.anuncioCampanha.findMany({
     where: { tipo: { in: ["PATROCINIO_LOCAL", "PATROCINIO_CATEGORIA"] }, status: "ATIVA", periodoFim: { not: null, lte: agora } },
-    take: 200,
+    select: { id: true }, take: 200,
   });
   let renovados = 0;
-  for (const c of devidos) {
-    if (!c.renovacaoAutomatica) {
-      await prisma.anuncioCampanha.updateMany({ where: { id: c.id, status: "ATIVA" }, data: { status: "SEM_SALDO" } });
-      continue;
-    }
-    const preco = c.precoMensalCentavos ?? 0;
-    const novoInicio = c.periodoFim ?? agora;
-    const novoFim = new Date(novoInicio.getTime() + PATROCINIO_PERIODO_DIAS * 86400000);
-    const ref = `${c.id}:${diaSaoPaulo(novoInicio)}`;
-    const deb = await debitarMensal(c.anuncianteId, preco, ref);
-    if (!deb.ok) {
-      await prisma.anuncioCampanha.updateMany({ where: { id: c.id, status: "ATIVA" }, data: { status: "SEM_SALDO" } });
-      continue;
-    }
-    await prisma.anuncioCampanha.updateMany({ where: { id: c.id, status: "ATIVA" }, data: { periodoInicio: novoInicio, periodoFim: novoFim } });
-    renovados++;
+  for (const { id } of devidos) {
+    const ok = await prisma.$transaction(async (tx) => {
+      await tx.$queryRaw`SELECT id FROM "AnuncioCampanha" WHERE id = ${id} FOR UPDATE`;
+      const c = await tx.anuncioCampanha.findUnique({ where: { id } });
+      // Pausa/encerramento concorrente ou período ainda vigente: não debita.
+      if (!c || c.status !== "ATIVA" || !c.periodoFim || c.periodoFim > agora) return false;
+      if (!c.renovacaoAutomatica) { await tx.anuncioCampanha.update({ where: { id }, data: { status: "SEM_SALDO" } }); return false; }
+      const preco = c.precoMensalCentavos ?? 0;
+      const novoInicio = c.periodoFim;
+      const novoFim = new Date(novoInicio.getTime() + PATROCINIO_PERIODO_DIAS * 86400000);
+      const ref = `${id}:${diaSaoPaulo(novoInicio)}`;
+      const deb = await aplicarLancamentoTx(tx, { anuncianteId: c.anuncianteId, tipo: "DEBITO_MENSAL", valorCentavos: -Math.abs(preco), referencia: ref });
+      if (!deb.ok) { await tx.anuncioCampanha.update({ where: { id }, data: { status: "SEM_SALDO" } }); return false; }
+      await tx.anuncioCampanha.update({ where: { id }, data: { periodoInicio: novoInicio, periodoFim: novoFim } });
+      return true;
+    }).catch(() => false);
+    if (ok) renovados++;
   }
   return renovados;
 }
@@ -55,7 +61,6 @@ export async function agregarMetricasDia(agora: Date = new Date()): Promise<numb
       where: { createdAt: { gte: inicio, lt: fim } },
       _count: { _all: true }, _sum: { custoCentavos: true },
     });
-    // Reduz por (campanha, posicao, cidade) somando por tipo.
     const mapa = new Map<string, { campanhaId: string; posicao: string; cidadeSlug: string; impressoes: number; cliques: number; contatos: number; gasto: number }>();
     for (const e of eventos) {
       const cidade = e.cidadeSlug ?? "";
@@ -78,13 +83,22 @@ export async function agregarMetricasDia(agora: Date = new Date()): Promise<numb
   return gravados;
 }
 
+/** Apaga o HMAC de visitante após 48 h (mantém o evento para os agregados; o pseudônimo não precisa persistir). */
+export async function limparHashVisitante(agora: Date = new Date()): Promise<number> {
+  const r = await prisma.anuncioEvento.updateMany({
+    where: { visitanteHash: { not: null }, createdAt: { lt: new Date(agora.getTime() - 48 * 3600_000) } },
+    data: { visitanteHash: null },
+  });
+  return r.count;
+}
+
 /** Remove eventos brutos com mais de 90 dias (os agregados diários são permanentes). */
 export async function limparEventosAntigos(agora: Date = new Date()): Promise<number> {
   const r = await prisma.anuncioEvento.deleteMany({ where: { createdAt: { lt: new Date(agora.getTime() - 90 * 86400000) } } });
   return r.count;
 }
 
-/** Recarga EMITIDA há mais de 7 dias sem pagamento → FALHOU (só marca; não chama o Asaas). */
+/** Recarga EMITIDA há mais de 7 dias sem pagamento → FALHOU (só marca; o Pix pago depois ainda credita). */
 export async function reconciliarRecargasAntigas(agora: Date = new Date()): Promise<number> {
   const r = await prisma.anuncioRecarga.updateMany({
     where: { estado: "EMITIDA", criadaEm: { lt: new Date(agora.getTime() - 7 * 86400000) } },
@@ -97,6 +111,7 @@ export async function reconciliarRecargasAntigas(agora: Date = new Date()): Prom
 export async function rodarWorkerAnuncios(agora: Date = new Date()): Promise<void> {
   try { await renovarPatrociniosDevidos(agora); } catch { /* não quebra o worker */ }
   try { await agregarMetricasDia(agora); } catch { /* idem */ }
+  try { await limparHashVisitante(agora); } catch { /* idem */ }
   try { await limparEventosAntigos(agora); } catch { /* idem */ }
   try { await reconciliarRecargasAntigas(agora); } catch { /* idem */ }
 }

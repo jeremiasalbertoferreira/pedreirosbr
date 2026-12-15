@@ -106,8 +106,9 @@ export async function aprovarCriativoOperador(criativoId: string): Promise<{ ok:
   return { ok: r.count > 0 };
 }
 
-/** Operador: reprova um criativo com motivo. Pausa campanhas que dependem só dele. */
+/** Operador: reprova um criativo com motivo e PAUSA as campanhas que o usam (não têm o que servir). */
 export async function reprovarCriativoOperador(criativoId: string, motivo: string): Promise<{ ok: boolean }> {
   const r = await prisma.anuncioCriativo.update({ where: { id: criativoId }, data: { status: "REPROVADO", motivo: motivo.slice(0, 300), moderadoEm: new Date(), moderadoPor: "operador" } }).catch(() => null);
+  if (r) await prisma.anuncioCampanha.updateMany({ where: { criativoId, status: { in: ["ATIVA", "SEM_SALDO"] } }, data: { status: "PAUSADA" } });
   return { ok: !!r };
 }

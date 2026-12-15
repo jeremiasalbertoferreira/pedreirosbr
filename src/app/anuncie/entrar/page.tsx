@@ -1,13 +1,19 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { notFound } from "next/navigation";
 import { adsHabilitado } from "../../../lib/anuncios/config";
 
 export const metadata: Metadata = { title: "Entrar — Anunciante PedreirosBR", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
 
 export default function EntrarAnunciante() {
-  if (!adsHabilitado()) notFound();
+  if (!adsHabilitado()) {
+    return (
+      <article className="mx-auto max-w-xl space-y-4 py-12 text-ink-soft">
+        <h1 className="font-display text-3xl font-bold text-ink">Em breve</h1>
+        <p>O acesso de anunciantes ainda não está disponível. Veja a página <Link className="underline" href="/anuncie">Anuncie</Link>.</p>
+      </article>
+    );
+  }
   return (
     <article className="mx-auto max-w-xl space-y-5 py-12 text-ink-soft">
       <h1 className="font-display text-3xl font-bold text-ink">Entrar</h1>

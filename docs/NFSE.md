@@ -6,10 +6,12 @@ cada pagamento confirmado, para o contador emitir à mão (Emissor Nacional) e d
 
 ## O que o código faz
 
-- Quando o webhook do Asaas confirma um pagamento (cobrança avulsa de contato de cliente **ou** mensalidade
-  de assinatura), o sistema cria, de forma **idempotente**, uma linha em `NotaFiscal`
-  (`origem = PAGAMENTO_AVULSO | MENSALIDADE`, `paymentId` único, `valorCentavos`, `professionalId`,
-  `estado = PENDENTE`). Repetir o webhook não duplica a nota. Isso **não altera** a lógica de entrega.
+- Quando o webhook do Asaas confirma um pagamento (cobrança avulsa de contato de cliente, mensalidade
+  de assinatura **ou**, na fase 20, **recarga de saldo de anúncio**), o sistema cria, de forma **idempotente**,
+  uma linha em `NotaFiscal` (`origem = PAGAMENTO_AVULSO | MENSALIDADE | RECARGA_ANUNCIO`, `paymentId` único,
+  `valorCentavos`, `estado = PENDENTE`). Em `RECARGA_ANUNCIO` o `professionalId` é **nulo** e o `anuncianteId`
+  é preenchido (as demais origens seguem com `professionalId`). Repetir o webhook não duplica a nota. Isso
+  **não altera** a lógica de entrega.
 - A nota **nunca** guarda CPF/CNPJ (já está no Asaas) nem telefone de cliente.
 - `/api/internal/operations` (GET, token do worker) lista as notas pendentes (PENDENTE_CONFIG / PENDENTE /
   ERRO) sem dados sensíveis, para o contador saber o que falta emitir.

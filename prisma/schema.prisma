@@ -730,6 +730,9 @@ model Anunciante {
   termosVersao       String
   termosAceitosEm    DateTime
   customerIdAsaas    String?
+  // Consulta pública de CNPJ (ADS_CONSULTA_CNPJ=brasilapi) falhou por rede no cadastro: fica pendente de
+  // conferência manual pelo operador. Padrão false (consulta desligada ou situação ATIVA confirmada).
+  cnpjConsultaPendente Boolean @default(false)
   // Cache do saldo (centavos). A VERDADE é a soma do livro-razão (AnuncioLancamento); conferido em teste.
   saldoCentavos      Int      @default(0)
   createdAt          DateTime @default(now())

@@ -5,8 +5,9 @@ import { prisma } from "../../../lib/db";
 import { reaisDeCentavos } from "../../../lib/proposta";
 import { sessaoAnunciante, COOKIE_SESSAO } from "../../../lib/anuncios/sessao";
 import { saldoReal } from "../../../lib/anuncios/saldo";
-import { adsRecargaMinCentavos, adsRecargaMaxCentavos, adsCpcMinCentavos, adsOrcamentoDiarioMinCentavos } from "../../../lib/anuncios/config";
+import { adsRecargaMinCentavos, adsRecargaMaxCentavos, adsCpcMinCentavos, adsOrcamentoDiarioMinCentavos, adsHabilitado, PORTES } from "../../../lib/anuncios/config";
 import { CHAMADAS } from "../../../lib/anuncios/politica";
+import { relatorioAnunciante } from "../../../lib/anuncios/relatorios";
 
 export const metadata: Metadata = { title: "Painel do anunciante — PedreirosBR", robots: { index: false, follow: false } };
 export const dynamic = "force-dynamic";
@@ -17,14 +18,23 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
   const cookieStore = await cookies();
   const sessao = await sessaoAnunciante(cookieStore.get(COOKIE_SESSAO)?.value);
   if (!sessao) notFound();
+  if (!adsHabilitado()) {
+    return (
+      <article className="mx-auto max-w-xl space-y-4 py-12 text-ink-soft">
+        <h1 className="font-display text-2xl font-bold text-ink">Em breve</h1>
+        <p>O autoatendimento de anúncios está temporariamente indisponível. Seus dados e saldo estão preservados.</p>
+      </article>
+    );
+  }
   const { msg } = await searchParams;
-  const [anunciante, saldo, criativos, campanhas, lancamentos, recargas] = await Promise.all([
+  const [anunciante, saldo, criativos, campanhas, lancamentos, recargas, relatorio] = await Promise.all([
     prisma.anunciante.findUnique({ where: { id: sessao.anuncianteId } }),
     saldoReal(sessao.anuncianteId),
     prisma.anuncioCriativo.findMany({ where: { anuncianteId: sessao.anuncianteId }, orderBy: { createdAt: "desc" } }),
     prisma.anuncioCampanha.findMany({ where: { anuncianteId: sessao.anuncianteId }, include: { criativo: true }, orderBy: { createdAt: "desc" } }),
     prisma.anuncioLancamento.findMany({ where: { anuncianteId: sessao.anuncianteId }, orderBy: { createdAt: "desc" }, take: 30 }),
     prisma.anuncioRecarga.findMany({ where: { anuncianteId: sessao.anuncianteId }, orderBy: { criadaEm: "desc" }, take: 10 }),
+    relatorioAnunciante(sessao.anuncianteId, 30),
   ]);
   if (!anunciante) notFound();
   const csrf = sessao.csrf;
@@ -37,7 +47,7 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
           <h1 className="font-display text-2xl font-bold text-ink">{anunciante.nomeExibicao}</h1>
           <p className="text-sm">Código {anunciante.codigo} · {anunciante.status === "ATIVO" ? "conta ativa" : anunciante.status === "SUSPENSO" ? "conta suspensa" : "aguardando verificação"}</p>
         </div>
-        <form method="post" action="/anuncie/painel/sair"><button className="rounded-lg border border-ink/20 px-3 py-2 text-sm">Sair</button></form>
+        <form method="post" action="/anuncie/painel/sair"><input type="hidden" name="csrf" value={sessao.csrf} /><button className="rounded-lg border border-ink/20 px-3 py-2 text-sm">Sair</button></form>
       </header>
 
       {msg && <p className="rounded-xl bg-warning-soft p-3 text-sm text-warning-dark">{msg}</p>}
@@ -78,8 +88,27 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
 
       <section className="rounded-xl border border-ink/10 bg-white p-4">
         <h2 className="text-lg font-semibold text-ink">Criativos</h2>
-        <ul className="mt-2 space-y-1 text-sm">
-          {criativos.map((c) => <li key={c.id}>{c.titulo} — <strong>{c.status}</strong>{c.motivo ? ` (${c.motivo})` : ""}</li>)}
+        <ul className="mt-2 space-y-2 text-sm">
+          {criativos.map((c) => (
+            <li key={c.id} className="border-b border-ink/5 pb-2">
+              <span>{c.titulo} — <strong>{c.status}</strong>{c.motivo ? ` (${c.motivo})` : ""}</span>
+              <details className="mt-1">
+                <summary className="cursor-pointer text-xs text-accent-dark">Editar (volta à moderação)</summary>
+                <form method="post" action="/anuncie/painel/acao" encType="multipart/form-data" className="mt-2 space-y-2">
+                  <input type="hidden" name="csrf" value={csrf} />
+                  <input type="hidden" name="acao" value="editar-criativo" />
+                  <input type="hidden" name="criativoId" value={c.id} />
+                  <input name="titulo" defaultValue={c.titulo} maxLength={40} required className={campo} />
+                  <input name="texto" defaultValue={c.texto} maxLength={90} required className={campo} />
+                  <select name="chamada" defaultValue={c.chamada} required className={campo}>{CHAMADAS.map((ch) => <option key={ch} value={ch}>{ch}</option>)}</select>
+                  <select name="destinoTipo" defaultValue={c.destinoTipo} required className={campo}><option value="site">Site (https)</option><option value="whatsapp">WhatsApp (wa.me/55...)</option></select>
+                  <input name="destinoUrl" defaultValue={c.destinoUrl} required className={campo} />
+                  <input name="logo" type="file" accept="image/png,image/jpeg,image/webp" className="text-sm" />
+                  <button className="rounded-lg border border-ink/20 px-3 py-1 text-xs">Salvar e remoderar</button>
+                </form>
+              </details>
+            </li>
+          ))}
           {criativos.length === 0 && <li>Nenhum criativo ainda.</li>}
         </ul>
         <form method="post" action="/anuncie/painel/acao" encType="multipart/form-data" className="mt-3 space-y-2">
@@ -123,14 +152,41 @@ export default async function PainelAnunciante({ searchParams }: { searchParams:
               <option value="PATROCINIO_CATEGORIA">Patrocínio de categoria (serviço)</option>
               <option value="CPC">Desempenho (CPC)</option>
             </select>
-            <input name="posicoes" placeholder="Posições (ex.: materiais,cidade)" required className={campo} defaultValue="materiais,cidade" />
-            <input name="cidadeSlug" placeholder="Cidade (slug, ex.: osasco-sp) — local/raio/cidade" className={campo} />
+            <input name="posicoes" placeholder="Posições (ex.: materiais,cidade,pedido_confirmado)" required className={campo} defaultValue="materiais,cidade" />
+            <input name="cidadeSlug" placeholder="Cidade (slug, ex.: osasco-sp) — local, ou CPC cidade/raio" className={campo} />
             <input name="servicos" placeholder="Serviços (slugs, vírgula) — obrigatório 1 em categoria" className={campo} />
+            <fieldset className="rounded-lg border border-ink/10 p-2">
+              <legend className="px-1 text-xs text-ink-soft">Segmentação do CPC</legend>
+              <select name="geoTipo" defaultValue="BRASIL" className={campo}>
+                <option value="BRASIL">Brasil todo</option>
+                <option value="UF">Por estado (UF)</option>
+                <option value="CIDADE">Por cidade</option>
+                <option value="RAIO">Por raio (km) da cidade</option>
+              </select>
+              <input name="uf" placeholder="UF (ex.: SP) — se geo = UF" maxLength={2} className={campo} />
+              <input name="raioKm" type="number" min={0} max={100} placeholder="Raio em km (0–100) — se geo = RAIO" className={campo} />
+              <input name="portes" placeholder="Portes (pequeno,medio,grande) — vazio = todos" className={campo} />
+              <p className="text-xs text-ink-soft">Portes válidos: {PORTES.join(", ")}. Só valem na posição materiais.</p>
+            </fieldset>
             <input name="lanceCentavos" type="number" placeholder={`Lance em centavos (CPC, ≥ ${adsCpcMinCentavos()})`} className={campo} />
             <input name="orcamentoDiarioCentavos" type="number" placeholder={`Orçamento diário em centavos (CPC, ≥ ${adsOrcamentoDiarioMinCentavos()})`} className={campo} />
             <button className="inline-flex min-h-11 items-center rounded-xl bg-accent px-4 font-bold text-white">Criar campanha (rascunho)</button>
           </form>
         )}
+        <p className="mt-2 text-xs text-ink-soft">Ativar um patrocínio debita o mês do saldo e mostra o preço, o período e a estimativa antes de confirmar. Encerrar não devolve o mês corrente.</p>
+      </section>
+
+      <section className="rounded-xl border border-ink/10 bg-white p-4">
+        <h2 className="text-lg font-semibold text-ink">Relatório ({relatorio.dias} dias)</h2>
+        <p className="mt-1 text-sm">Impressões {relatorio.totalImpressoes} · cliques {relatorio.totalCliques} · contatos {relatorio.totalContatos} · gasto {reaisDeCentavos(relatorio.totalGastoCentavos)}.</p>
+        {relatorio.linhas.length > 0 && (
+          <ul className="mt-2 space-y-0.5 text-xs text-ink-soft">
+            {relatorio.linhas.slice(0, 20).map((l, i) => (
+              <li key={i}>{l.campanhaNome || l.campanhaCodigo} · {l.posicao}{l.cidadeSlug ? ` · ${l.cidadeSlug}` : ""} — {l.impressoes} imp, {l.cliques} cli ({(l.ctr * 100).toFixed(1)}% CTR), {l.contatos} cont, {reaisDeCentavos(l.gastoCentavos)} (CPC {reaisDeCentavos(l.cpcMedioCentavos)})</li>
+            ))}
+          </ul>
+        )}
+        <p className="mt-2 text-xs"><a className="underline" href="/anuncie/painel/relatorio">Baixar CSV (90 dias)</a></p>
       </section>
     </article>
   );

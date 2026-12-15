@@ -31,6 +31,7 @@ export interface PecaEscolhida {
   temLogo: boolean;
   destinoTipo: string;
   precoCliqueCentavos: number;
+  categoria: boolean; // patrocínio de categoria → rótulo "Oferecido por"
 }
 
 type CampanhaComRel = Prisma.AnuncioCampanhaGetPayload<{ include: { criativo: true; anunciante: true } }>;
@@ -72,10 +73,10 @@ async function gastoHojeCentavos(campanhaId: string, agora: Date): Promise<numbe
   return r._sum.custoCentavos ?? 0;
 }
 
-/** Contagem de eventos de HOJE por campanha (para o rodízio uniforme: menos servido primeiro). */
-async function eventosHoje(campanhaIds: string[], agora: Date): Promise<Map<string, number>> {
+/** Impressões de HOJE por campanha (base do rodízio uniforme: menos EXIBIDO primeiro — não conta clique/contato). */
+async function impressoesHoje(campanhaIds: string[], agora: Date): Promise<Map<string, number>> {
   const inicio = inicioDoDiaSP(agora);
-  const rows = await prisma.anuncioEvento.groupBy({ by: ["campanhaId"], where: { campanhaId: { in: campanhaIds }, createdAt: { gte: inicio } }, _count: { _all: true } });
+  const rows = await prisma.anuncioEvento.groupBy({ by: ["campanhaId"], where: { campanhaId: { in: campanhaIds }, tipo: "impressao", createdAt: { gte: inicio } }, _count: { _all: true } });
   const m = new Map<string, number>();
   for (const r of rows) m.set(r.campanhaId, r._count._all);
   return m;
@@ -102,7 +103,7 @@ function pecaDe(c: CampanhaComRel, precoCliqueCentavos: number): PecaEscolhida {
     campanhaId: c.id, anuncianteId: c.anuncianteId, criativoCodigo: c.criativo.codigo,
     titulo: c.criativo.titulo, texto: c.criativo.texto, chamada: c.criativo.chamada,
     nomeAnunciante: c.anunciante.nomeExibicao, temLogo: !!c.criativo.logoTamanho,
-    destinoTipo: c.criativo.destinoTipo, precoCliqueCentavos,
+    destinoTipo: c.criativo.destinoTipo, precoCliqueCentavos, categoria: c.tipo === "PATROCINIO_CATEGORIA",
   };
 }
 
@@ -168,9 +169,14 @@ export async function escolherPeca(ctx: Contexto, agora: Date = new Date()): Pro
   return pecaDe(vencedor.c, preco);
 }
 
-/** Entre campanhas de patrocínio, a menos servida hoje (rodízio uniforme); empate estável por id. */
+/**
+ * Entre campanhas de patrocínio, a menos EXIBIDA hoje (rodízio uniforme). Empate: escolha ALEATÓRIA entre as
+ * de menor contagem — assim nenhum patrocinador fica sempre à frente por ordem de id.
+ */
 async function menosServida(campanhas: CampanhaComRel[], agora: Date): Promise<CampanhaComRel> {
   if (campanhas.length === 1) return campanhas[0];
-  const contagem = await eventosHoje(campanhas.map((c) => c.id), agora);
-  return [...campanhas].sort((a, b) => (contagem.get(a.id) ?? 0) - (contagem.get(b.id) ?? 0) || (a.id < b.id ? -1 : 1))[0];
+  const contagem = await impressoesHoje(campanhas.map((c) => c.id), agora);
+  const min = Math.min(...campanhas.map((c) => contagem.get(c.id) ?? 0));
+  const empatadas = campanhas.filter((c) => (contagem.get(c.id) ?? 0) === min);
+  return empatadas[Math.floor(Math.random() * empatadas.length)];
 }

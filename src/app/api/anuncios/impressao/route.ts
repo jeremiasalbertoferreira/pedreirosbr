@@ -8,7 +8,8 @@ export const dynamic = "force-dynamic";
 
 /** Conta uma impressão (o cliente só chama quando a peça ficou ≥ 50% visível por 1 s). Dedup por token. */
 export async function POST(req: NextRequest) {
-  if (!adsHabilitado()) return NextResponse.json({ ok: false }, { status: 204 });
+  // 204 NÃO pode ter corpo (NextResponse.json com 204 lança): devolve sem corpo.
+  if (!adsHabilitado()) return new NextResponse(null, { status: 204, headers: { "Cache-Control": "no-store" } });
   let token: unknown;
   try {
     const body = JSON.parse((await lerCorpoLimitado(req, 8192)).toString("utf8"));

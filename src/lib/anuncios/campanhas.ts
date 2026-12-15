@@ -13,7 +13,7 @@ import {
   adsCpcMinCentavos, adsOrcamentoDiarioMinCentavos, adsPatrocinioLocalMax, precoPatrocinioLocalCentavos,
   adsPrecoCategoriaCentavos, PATROCINIO_PERIODO_DIAS, POSICOES, PORTES, diaSaoPaulo,
 } from "./config";
-import { debitarMensal } from "./saldo";
+import { aplicarLancamentoTx } from "./saldo";
 
 export type TipoCampanha = "CPC" | "PATROCINIO_LOCAL" | "PATROCINIO_CATEGORIA";
 
@@ -62,9 +62,18 @@ export async function criarCampanha(anuncianteId: string, e: EntradaCampanha): P
   if ((e.servicos ?? []).some((s) => !servicoValido(s))) return { ok: false, erro: "servico_invalido" };
   const portes = (e.portes ?? []).filter((p) => (PORTES as readonly string[]).includes(p));
 
+  // Posições por tipo: categoria só entrega em "servico"; local só nas posições de contexto de cidade.
+  // (Evita cobrar por uma combinação que o servidor nunca entregaria naquele produto.)
+  let posicoes = e.posicoes;
+  if (e.tipo === "PATROCINIO_CATEGORIA") posicoes = ["servico"];
+  else if (e.tipo === "PATROCINIO_LOCAL") {
+    posicoes = e.posicoes.filter((p) => p !== "servico");
+    if (!posicoes.length) return { ok: false, erro: "posicoes_invalidas" };
+  }
+
   const base = {
     codigo: gerarCodigo(), anuncianteId, criativoId: e.criativoId, nome, tipo: e.tipo,
-    posicoes: e.posicoes, servicos, portes, renovacaoAutomatica: e.renovacaoAutomatica ?? true,
+    posicoes, servicos, portes, renovacaoAutomatica: e.renovacaoAutomatica ?? true,
     status: "RASCUNHO",
   };
 
@@ -137,11 +146,17 @@ export async function ativarCampanha(anuncianteId: string, campanhaId: string, a
       const outro = await tx.anuncioCampanha.count({ where: { tipo: "PATROCINIO_CATEGORIA", status: "ATIVA", id: { not: campanhaId }, servicos: { has: c.servicos[0] } } });
       if (outro > 0) return { ok: false, erro: "categoria_ocupada" };
     }
+    // Retomada DENTRO de um período já pago (pausa anterior): reativa SEM cobrar de novo o mês corrente.
+    if (c.periodoFim && c.periodoFim > agora) {
+      await tx.anuncioCampanha.update({ where: { id: campanhaId }, data: { status: "ATIVA" } });
+      return { ok: true, campanhaId, status: "ATIVA" };
+    }
     const preco = c.precoMensalCentavos ?? (c.tipo === "PATROCINIO_LOCAL" ? precoPatrocinioLocalCentavos(c.cidadeSlug!) : adsPrecoCategoriaCentavos());
     const periodoInicio = agora;
     const periodoFim = new Date(agora.getTime() + PATROCINIO_PERIODO_DIAS * 86400000);
     const ref = `${campanhaId}:${diaSaoPaulo(periodoInicio)}`;
-    const deb = await debitarMensal(anuncianteId, preco, ref);
+    // Débito na MESMA transação da ativação (sem transação aninhada): tudo ou nada.
+    const deb = await aplicarLancamentoTx(tx, { anuncianteId, tipo: "DEBITO_MENSAL", valorCentavos: -Math.abs(preco), referencia: ref });
     if (!deb.ok) return { ok: false, erro: "sem_saldo" };
     await tx.anuncioCampanha.update({ where: { id: campanhaId }, data: {
       status: "ATIVA", precoMensalCentavos: preco, periodoInicio, periodoFim,

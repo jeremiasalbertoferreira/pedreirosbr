@@ -117,12 +117,104 @@ OAuth 2.1. A lógica já vive em `src/lib/anuncios/` para a API/MCP reaproveitar
 
 ---
 
-# ESPECIFICAÇÃO (pesquisa de produto)
+# ESPECIFICAÇÃO (pesquisa de produto — Esteira-01, 14/12/2026)
 
-Veja o prompt da fase para a pesquisa completa (como os grandes fazem, comércio por agentes, regra brasileira de
-identificação, inventário de posições, segmentação, produtos e preços, cadastro só-CNPJ, moderação, cobrança
-pré-paga, painel, medição/fraude, API/MCP e intermediação por agentes — fases B/C/D). O núcleo (fase Anúncios 1)
-entregue aqui: modelos e migração aditiva; `/anuncie`, cadastro CNPJ, login por WhatsApp; painel do anunciante;
-campanhas CPC + patrocínio local + categoria; moderação automática + fila no painel do operador; recarga Pix +
-webhook estrito + livro-razão + NFS-e pendente; servidor nas 4 posições com "Patrocinado"; medição, fraude e
-renovação mensal no worker; termos e transparência. Tudo atrás de `ADS_HABILITADO`.
+Rótulos: **MEDIDO** (nosso dado), **FONTE** (página pública), **HIPÓTESE** (premissa a validar).
+
+## 1. Como os grandes fazem (o que copiar e o que não copiar)
+- **Mercado Ads / Amazon Sponsored Products / Google Ads**: CPC em leilão, anúncio nativo no lugar da intenção
+  de compra, selo "Patrocinado"; automático por padrão, manual para quem quer controle. Amazon/Google já têm
+  **MCP Server** oficial — a API e o MCP são o produto, com as mesmas regras e limites da interface humana;
+  modo "propor e confirmar" para o agente (gasto novo acima do teto pede confirmação humana).
+- **ChatGPT Ads (OpenAI)**: anúncio nunca muda a resposta/ranking orgânico; separa "dados do orgânico" dos "dados
+  do pago"; clique para o site converte melhor que checkout embutido (encerrado em mar/2026).
+- **Perplexity / Anthropic**: confiança é o ativo; anúncio que se confunde com recomendação destrói a plataforma —
+  por isso o nosso **nunca** entra no roteamento de pedidos.
+- **iFood/Rappi Ads (retail media)**: o ativo é a intenção de compra no momento certo (para nós: logo depois do
+  cálculo de materiais). Rappi tem autoatendimento para agências.
+- **GetNinjas (moedas)**: é exatamente o que NÃO fazemos com o pedreiro (10 grátis, um por pedido, paga só se quiser).
+- **Doctoralia First Class**: destaque pago com critério de qualidade mínima (é o "destaque do pedreiro" da fase 19,
+  não esta frente).
+- **Comércio por agentes (dez/2026)**: MCP virou padrão de ferramenta de agente; OAuth 2.1 para servidor remoto;
+  pagamento por agente via AP2/UCP/ACP; no Brasil o equivalente prático do "mandato" é o **Pix Automático** (teto
+  mensal autorizado uma vez). Conteúdo pago ao agente vem **separado, rotulado, sem dado pessoal**.
+- **Regra brasileira (CDC art. 36 / CBAP-CONAR art. 28)**: a publicidade deve ser identificável fácil e
+  imediatamente; rótulo **"Patrocinado"** em texto, acima da peça, sem fonte menor que o corpo; nome do
+  anunciante; link "Por que este anúncio?"; links `rel="sponsored noopener"`; nunca anúncio disfarçado de
+  profissional/avaliação/conteúdo.
+
+## 2. O que somos hoje (MEDIDO, 14/12/2026)
+Receita: zero. ~1.237 cliques do Google em 28 dias. 5 pedreiros verificados, 9 pedidos. Com esse tráfego, o
+leilão CPC rende pouco no começo; o que vende cedo é **patrocínio local de preço fixo** (loja da cidade) e
+**patrocínio de categoria** (marca de cimento/tinta/ferramenta). CPC e API/MCP ficam prontos para quando o
+tráfego crescer, sem retrabalho.
+
+## 3. MVP
+**Princípios**: anúncio útil e relevante (só ramos de obra), no máximo 1 peça por posição, sem pop-up/vídeo com
+som/rastreio entre sites; separação total do roteamento/ordem/preços/calculadoras; sem dado pessoal ao
+anunciante (só agregados); tudo atrás de flag, desligado por padrão, interruptor instantâneo; humano e agente com
+as mesmas regras, limites e moderação.
+
+**Inventário (posições)**: `materiais` (abaixo do resultado da calculadora e do kit; serviço/cidade/porte),
+`cidade` (`/pedreiro-em/*`), `servico` (`/calculadoras/*`, faixa "Oferecido por" para categoria; CPC se não
+houver patrocinador), `pedido_confirmado` (tela de sucesso, só cidade+serviço). Fora do MVP: perfil do pedreiro,
+WhatsApp ao cliente, e-mail.
+
+**Segmentação**: geografia (Brasil/UF/cidade/raio 0–100 km via coordenadas), serviço (slugs do ofício ou todos),
+porte (só em materiais: pequeno < R$ 5 mil, médio R$ 5–30 mil, grande > R$ 30 mil, pela estimativa da
+calculadora). Sem segmentação por pessoa — é segmentação de **contexto**.
+
+**Produtos e preços (de fundador, por env)**: recarga Pix R$ 50–5.000 (pré-pago, não expira, devolução a pedido,
+NFS-e por recarga); CPC (lance mín. R$ 0,50, orçamento diário mín. R$ 5, leilão de 2º preço, clique repetido do
+mesmo visitante em 24 h não cobra); patrocínio local R$ 39/mês (R$ 79 capital), até 3 por cidade em rodízio,
+prioridade sobre CPC; patrocínio de categoria R$ 290/mês, 1 por serviço; CPM em fase posterior. Antes de comprar,
+o painel mostra a **estimativa de exibições** (últimos 30 dias), com "estimativa, sem garantia".
+
+**Cadastro só-CNPJ**: `/anuncie` pública explica tudo; formulário com CNPJ (dígitos, aceitando o **alfanumérico**),
+razão social, nome de exibição, site https, e-mail, WhatsApp do responsável, categoria e aceite dos Termos; login
+sem senha pela confirmação por WhatsApp (o responsável envia "CONFIRMAR <token>"); sessão curta em cookie
+httpOnly; consulta pública de CNPJ (BrasilAPI) opcional por flag.
+
+**Criativos e moderação**: texto nativo + logo opcional (título ≤ 40, texto ≤ 90, chamada, destino https ou
+wa.me, logo PNG/JPG/WebP ≤ 300 KB em WebP). Verificação automática: categoria permitida; sem palavras proibidas;
+sem "garantido/100%/o melhor do Brasil"; sem CAIXA ALTA excessiva; sem telefone/e-mail/URL no texto; URL https
+sem encurtador e fora de lista de bloqueio; WhatsApp válido. Texto limpo → aprovado na hora; logo/atenção → fila
+do operador; reprovado nunca é servido. Categorias permitidas: materiais de construção, ferramentas e
+equipamentos, tintas, elétrica, hidráulica, pisos e revestimentos, locação de equipamentos/caçamba,
+marcenaria/vidraçaria/serralheria, arquitetura/engenharia, cursos do ramo, seguros de obra. Proibido:
+crédito/empréstimo, apostas, bebida, tabaco, armas, saúde/remédio, política, cripto, adulto, concorrentes de
+intermediação e "pedidos garantidos".
+
+**Cobrança pré-paga (Asaas)**: "Adicionar saldo" cria cliente Asaas (cpfCnpj=CNPJ) e cobrança PIX com
+externalReference = id da recarga; webhook credita só com **vínculo exato** (paymentId, cliente, valor, ref,
+ambiente), idempotente; divergência → revisão + aviso ao operador, nunca crédito; livro-razão com trava; saldo
+nunca negativo; flag própria `ADS_COBRANCA_HABILITADA` além do disjuntor.
+
+**Painel do anunciante**: saldo e extrato; campanhas (criar/pausar/retomar/encerrar/editar); criativos com
+status de moderação; números por dia e por posição/cidade (impressões visíveis, cliques, contatos, CTR, gasto,
+CPC); exportar CSV; chaves de API (fase B).
+
+**Medição e fraude**: impressão ≥ 50% visível por 1 s (IntersectionObserver); clique por `/a/c/<token assinado>`
+→ 302; dedup por `HMAC(ip+ua+dia)` guardado no máximo 48 h; robôs não contam nem cobram; teto de cliques cobrados
+por visitante/dia; token de clique expira em 30 min e é de uso único para cobrança; eventos brutos 90 dias,
+agregados diários permanentes.
+
+## 4. Ordem de entrega
+- **Anúncios 1 (núcleo, ESTA fase)**: modelos e migração aditiva; `/anuncie`, cadastro CNPJ, login por WhatsApp;
+  painel do anunciante; campanhas CPC + patrocínio local + categoria; moderação automática + fila no painel do
+  operador; recarga Pix + webhook estrito + livro-razão + NFS-e pendente; servidor nas 4 posições com
+  "Patrocinado"; medição, fraude e renovação mensal no worker; termos e transparência. Tudo atrás de `ADS_HABILITADO`.
+- **Anúncios 2**: chaves de API, REST v1, OpenAPI, MCP `/mcp/anunciantes`, llms.txt.
+- **Anúncios 3**: MCP público do cliente com confirmação por WhatsApp e bloco "patrocinados" separado.
+- **Depois**: Pix Automático (mandato), CPM, lead form, consulta CNPJ obrigatória, OAuth 2.1.
+
+## 5. Projeção honesta (HIPÓTESE)
+Dez/2026–fev/2027 (~1–5 mil visitas/mês): 0–5 patrocínios locais + 0–1 categoria; CPC quase irrelevante. Meados
+de 2027 (se +30%/mês): 20–60 patrocínios locais, 3–6 categorias, CPC R$ 0,5–3 mil/mês. Meta: 1º pagante em até 60
+dias depois de ligar; 10 cidades patrocinadas até mar/2027; 3 categorias até jun/2027.
+
+## Critério das estimativas (implementação)
+A estimativa de exibições usa **AnuncioMetricaDia** dos últimos 30 dias para o recorte (posição/cidade/serviço);
+com menos de 30 impressões no recorte, responde "sem histórico suficiente". `EventoTrafego` não é usado (é a
+medição de origem do visitante, outra base); quando o tráfego crescer, a fonte pode ser enriquecida sem mudar o
+contrato.

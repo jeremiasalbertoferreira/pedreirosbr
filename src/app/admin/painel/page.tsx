@@ -305,6 +305,9 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
           <p className="mt-1 text-sm text-ink-soft">
             Anunciantes: {anuncios.porStatus.map((s) => `${s.total} ${s.status}`).join(" · ") || "nenhum"}.
           </p>
+          {anuncios.cnpjPendentes.length > 0 && (
+            <p className="mt-1 text-sm text-warning-dark">CNPJ a conferir manualmente (consulta falhou): {anuncios.cnpjPendentes.join(", ")}.</p>
+          )}
 
           {anuncios.filaCriativos.length > 0 ? (
             <div className="mt-3">
@@ -312,7 +315,8 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
               <ul className="mt-2 space-y-2 text-sm">
                 {anuncios.filaCriativos.map((c) => (
                   <li key={c.criativoId} className="rounded-lg border border-line p-2">
-                    <p><strong className="text-ink">{c.titulo}</strong> — {c.texto} <span className="text-ink-soft">(anunciante {c.anunciante}{c.temLogo ? ", com logo" : ""})</span></p>
+                    <p><strong className="text-ink">{c.titulo}</strong> — {c.texto} <span className="text-ink-soft">(anunciante {c.anunciante})</span></p>
+                    {c.temLogo && <p className="mt-1"><a className="text-accent underline" href={`/admin/painel/anuncios/logo/${c.criativoId}`} target="_blank" rel="noreferrer">Ver logo para conferir</a></p>}
                     <div className="mt-1 flex flex-wrap items-center gap-2">
                       <form method="post" action="/admin/painel/anuncios" className="inline">
                         <input type="hidden" name="acao" value="aprovar-criativo" />
@@ -349,7 +353,38 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
               </ul>
             </div>
           )}
-          <p className="mt-2 text-xs text-ink-soft">Suspender anunciante e ajustar/devolver saldo: use o código do anunciante. Ver docs/ANUNCIOS.md.</p>
+          <div className="mt-3 rounded-lg border border-line p-3">
+            <h3 className="text-sm font-semibold text-ink">Gestão de anunciante (por código)</h3>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              <form method="post" action="/admin/painel/anuncios" className="flex flex-wrap items-center gap-1 text-sm">
+                <input type="hidden" name="acao" value="suspender" />
+                <input name="codigo" placeholder="código" required className="rounded border border-line px-1" />
+                <button className="rounded border border-warning/40 px-2 py-1 text-xs text-warning-dark">Suspender</button>
+              </form>
+              <form method="post" action="/admin/painel/anuncios" className="flex flex-wrap items-center gap-1 text-sm">
+                <input type="hidden" name="acao" value="reativar" />
+                <input name="codigo" placeholder="código" required className="rounded border border-line px-1" />
+                <button className="rounded border border-success/40 px-2 py-1 text-xs text-success-dark">Reativar</button>
+              </form>
+              <form method="post" action="/admin/painel/anuncios" className="flex flex-wrap items-center gap-1 text-sm">
+                <input type="hidden" name="acao" value="devolver" />
+                <input type="hidden" name="ref" value={crypto.randomUUID()} />
+                <input name="codigo" placeholder="código" required className="rounded border border-line px-1 w-20" />
+                <input name="valorReais" type="number" step="0.01" placeholder="R$" required className="rounded border border-line px-1 w-20" />
+                <input name="motivo" placeholder="motivo" className="rounded border border-line px-1" />
+                <button className="rounded border border-ink/20 px-2 py-1 text-xs">Devolver saldo</button>
+              </form>
+              <form method="post" action="/admin/painel/anuncios" className="flex flex-wrap items-center gap-1 text-sm">
+                <input type="hidden" name="acao" value="ajustar" />
+                <input type="hidden" name="ref" value={crypto.randomUUID()} />
+                <input name="codigo" placeholder="código" required className="rounded border border-line px-1 w-20" />
+                <input name="valorReais" type="number" step="0.01" placeholder="±R$" required className="rounded border border-line px-1 w-20" />
+                <input name="motivo" placeholder="motivo" className="rounded border border-line px-1" />
+                <button className="rounded border border-ink/20 px-2 py-1 text-xs">Ajustar saldo</button>
+              </form>
+            </div>
+            <p className="mt-1 text-xs text-ink-soft">Suspender pausa todas as campanhas. Devolução/ajuste lançam no livro-razão (idempotente por referência). Ver docs/ANUNCIOS.md.</p>
+          </div>
         </section>
       )}
 

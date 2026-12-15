@@ -6,6 +6,9 @@
  *    recalculando o saldo dentro da transação, e é recusado se não houver saldo;
  *  - idempotência por (tipo, referencia): índice único no banco. Repetir o mesmo lançamento (ex.: reentrega
  *    do webhook de recarga, ou retry do mesmo clique) NÃO credita/debita duas vezes.
+ *
+ * `aplicarLancamentoTx` roda DENTRO de uma transação do chamador (clique, ativação, renovação, webhook),
+ * para o evento/estado e o débito/crédito ficarem atômicos. `aplicarLancamento` abre a própria transação.
  */
 import { Prisma } from "@prisma/client";
 import { prisma } from "../db";
@@ -25,42 +28,42 @@ export async function saldoReal(anuncianteId: string, db: Prisma.TransactionClie
   return r._sum.valorCentavos ?? 0;
 }
 
-/**
- * Aplica um lançamento sob trava da linha do anunciante. Débito (valorCentavos < 0) é recusado se o saldo
- * ficaria negativo. Idempotente por (tipo, referencia). Atualiza o cache Anunciante.saldoCentavos.
- */
-export async function aplicarLancamento(opts: {
+/** Núcleo transacional: aplica o lançamento usando o `tx` do chamador (trava, idempotência, cache). */
+export async function aplicarLancamentoTx(tx: Prisma.TransactionClient, opts: {
   anuncianteId: string; tipo: TipoLancamento; valorCentavos: number; referencia?: string | null; motivo?: string;
 }): Promise<ResultadoLancamento> {
   if (!Number.isInteger(opts.valorCentavos) || opts.valorCentavos === 0) return { ok: false, motivo: "valor_invalido" };
   const referencia = opts.referencia ?? null;
-  return prisma.$transaction(async (tx) => {
-    // Trava da linha do anunciante: serializa créditos/débitos concorrentes do mesmo anunciante.
-    await tx.$queryRaw`SELECT "id" FROM "Anunciante" WHERE "id" = ${opts.anuncianteId} FOR UPDATE`;
-    // Idempotência: se já existe o lançamento com esta (tipo, referencia), não reaplica.
-    if (referencia !== null) {
+  // Trava da linha do anunciante: serializa créditos/débitos concorrentes do mesmo anunciante.
+  await tx.$queryRaw`SELECT "id" FROM "Anunciante" WHERE "id" = ${opts.anuncianteId} FOR UPDATE`;
+  if (referencia !== null) {
+    const existente = await tx.anuncioLancamento.findUnique({ where: { tipo_referencia: { tipo: opts.tipo, referencia } } });
+    if (existente) return { ok: true, idempotente: true, saldoApos: existente.saldoApos };
+  }
+  const saldo = (await tx.anuncioLancamento.aggregate({ _sum: { valorCentavos: true }, where: { anuncianteId: opts.anuncianteId } }))._sum.valorCentavos ?? 0;
+  const saldoApos = saldo + opts.valorCentavos;
+  if (saldoApos < 0) return { ok: false, motivo: "saldo_insuficiente", saldoApos: saldo };
+  try {
+    await tx.anuncioLancamento.create({ data: {
+      anuncianteId: opts.anuncianteId, tipo: opts.tipo, valorCentavos: opts.valorCentavos,
+      referencia, saldoApos, motivo: opts.motivo ?? null,
+    } });
+  } catch (error) {
+    if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && referencia !== null) {
       const existente = await tx.anuncioLancamento.findUnique({ where: { tipo_referencia: { tipo: opts.tipo, referencia } } });
       if (existente) return { ok: true, idempotente: true, saldoApos: existente.saldoApos };
     }
-    const saldo = (await tx.anuncioLancamento.aggregate({ _sum: { valorCentavos: true }, where: { anuncianteId: opts.anuncianteId } }))._sum.valorCentavos ?? 0;
-    const saldoApos = saldo + opts.valorCentavos;
-    if (saldoApos < 0) return { ok: false, motivo: "saldo_insuficiente", saldoApos: saldo };
-    try {
-      await tx.anuncioLancamento.create({ data: {
-        anuncianteId: opts.anuncianteId, tipo: opts.tipo, valorCentavos: opts.valorCentavos,
-        referencia, saldoApos, motivo: opts.motivo ?? null,
-      } });
-    } catch (error) {
-      // Corrida: outro processo inseriu o mesmo (tipo, referencia). Idempotente.
-      if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === "P2002" && referencia !== null) {
-        const existente = await tx.anuncioLancamento.findUnique({ where: { tipo_referencia: { tipo: opts.tipo, referencia } } });
-        if (existente) return { ok: true, idempotente: true, saldoApos: existente.saldoApos };
-      }
-      throw error;
-    }
-    await tx.anunciante.update({ where: { id: opts.anuncianteId }, data: { saldoCentavos: saldoApos } });
-    return { ok: true, saldoApos };
-  });
+    throw error;
+  }
+  await tx.anunciante.update({ where: { id: opts.anuncianteId }, data: { saldoCentavos: saldoApos } });
+  return { ok: true, saldoApos };
+}
+
+/** Aplica um lançamento em transação própria. */
+export function aplicarLancamento(opts: {
+  anuncianteId: string; tipo: TipoLancamento; valorCentavos: number; referencia?: string | null; motivo?: string;
+}): Promise<ResultadoLancamento> {
+  return prisma.$transaction((tx) => aplicarLancamentoTx(tx, opts));
 }
 
 /** Crédito de recarga paga (idempotente por paymentId). */
@@ -78,7 +81,7 @@ export function debitarMensal(anuncianteId: string, valorCentavos: number, refer
   return aplicarLancamento({ anuncianteId, tipo: "DEBITO_MENSAL", valorCentavos: -Math.abs(valorCentavos), referencia });
 }
 
-/** Ajuste/estorno manual do operador (crédito positivo ou débito negativo). */
-export function ajusteManual(anuncianteId: string, deltaCentavos: number, motivo: string, estorno = false): Promise<ResultadoLancamento> {
-  return aplicarLancamento({ anuncianteId, tipo: estorno ? "ESTORNO" : "AJUSTE", valorCentavos: deltaCentavos, referencia: null, motivo });
+/** Ajuste/estorno manual do operador. `referencia` única torna o ajuste idempotente (anti-duplo-envio). */
+export function ajusteManual(anuncianteId: string, deltaCentavos: number, motivo: string, estorno = false, referencia?: string | null): Promise<ResultadoLancamento> {
+  return aplicarLancamento({ anuncianteId, tipo: estorno ? "ESTORNO" : "AJUSTE", valorCentavos: deltaCentavos, referencia: referencia ?? null, motivo });
 }
