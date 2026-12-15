@@ -45,9 +45,11 @@ sem renovação automática. Registro durável em `ExtraCompra` ANTES do POST (`
 
 ## Oferta antiga (vaga por cidade) — desligada por padrão
 
-O restante deste documento descreve a assinatura de **vaga por cidade** (modelo antigo), que só roda
-com `OFERTA_VAGA_CIDADE_ENABLED=true` (padrão `false` desde 08/12/2026). Mantida para honrar assinaturas
-já existentes.
+O restante deste documento descreve a assinatura de **vaga por cidade** (modelo antigo). Desde 08/12/2026
+ela está **travada em `false` no código**: `ofertaVagaCidadeHabilitada()` retorna sempre `false` e a variável
+`OFERTA_VAGA_CIDADE_ENABLED` é **ignorada** (não religa por deploy). O fluxo remanescente existe apenas para
+honrar assinaturas já existentes (webhook e `CANCELAR ASSINATURA` compartilhados); a assinatura mensal de
+R$ 97 **sem vaga** (modelo novo) segue valendo.
 
 Regra confirmada pelo responsável em 09/09/2026: pausar pedidos quando o Asaas informar atraso, manter a vaga por sete dias completos a partir do primeiro aviso processado e solicitar cancelamento se ainda estiver inadimplente. Não liberar a cidade antes de SUBSCRIPTION_DELETED autenticado. Duplicatas não prorrogam o prazo.
 

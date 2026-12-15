@@ -520,8 +520,9 @@ model CreditoMovimento {
 /// comando, então pode ser pedida antes mesmo dos clientes grátis. Registro durável ANTES do POST ao Asaas
 /// (EMITINDO → AGUARDANDO_PAGAMENTO; REVIEW em timeout/ambiguidade). O webhook só ativa com correspondência
 /// ESTRITA (paymentId, customer, valor, externalReference, ambiente). NUNCA libera telefone de cliente.
-/// Uma compra PENDENTE (AGUARDANDO_CPF|EMITINDO|AGUARDANDO_PAGAMENTO) por (profissional, tipo) — índice
-/// parcial único na migração. Comprar de novo um extra ATIVO estende a partir do fim atual (nova linha).
+/// No máximo UMA compra "em aberto" por (profissional, tipo) — índice parcial único na migração, cobrindo
+/// AGUARDANDO_CONFIRMACAO|AGUARDANDO_CPF|EMITINDO|AGUARDANDO_PAGAMENTO|REVIEW (REVIEW bloqueia nova compra
+/// até conciliação). Comprar de novo um extra ATIVO estende a partir do fim atual (nova linha).
 model ExtraCompra {
   id             String       @id @default(cuid())
   professionalId String
@@ -531,9 +532,10 @@ model ExtraCompra {
   // Código curto aleatório para o operador referenciar o SELO no WhatsApp (APROVAR/RECUSAR SELO <codigo>);
   // nunca o id interno. Gerado só para a fila do selo. Nulo nos demais extras.
   codigo         String?      @unique
-  // AGUARDANDO_CPF | EMITINDO | AGUARDANDO_PAGAMENTO | PAGO | ATIVO | EXPIRADO | CANCELADO | REVIEW |
+  // AGUARDANDO_CONFIRMACAO (pediu, aguarda SIM) | AGUARDANDO_CPF (confirmado, aguarda CPF/emissão) |
+  // EMITINDO | AGUARDANDO_PAGAMENTO | PAGO | ATIVO | EXPIRADO | CANCELADO | REVIEW |
   // AGUARDANDO_OPERADOR (selo pago, na fila do operador) | REEMBOLSO_PENDENTE (selo recusado) | RECUSADO
-  estado         String       @default("AGUARDANDO_CPF")
+  estado         String       @default("AGUARDANDO_CONFIRMACAO")
   paymentId      String?      @unique
   customerId     String?
   // invoiceUrl do Pix (link de pagamento, sem segredo). Nulo até emitir.

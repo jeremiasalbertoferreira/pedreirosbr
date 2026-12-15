@@ -261,8 +261,11 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
       // Aviso de novidade do preço por tamanho da obra (fase 19b): UMA vez por profissional cadastrado ANTES
       // da mudança, na primeira oferta PAGA enviada em texto livre (dentro da janela) depois do deploy.
       // Marcador durável (Professional.avisoPrecoPorteEm), sem PII. Fora da janela (template) não cabe a linha.
-      const mostrarNovidade = aberta && precoPorPorteAtivo() && !entrega.professional.avisoPrecoPorteEm &&
-        entrega.professional.createdAt < DATA_PRECO_POR_PORTE;
+      // Dispara assim que o preço por porte está ativo (vale no deploy), uma vez por profissional cadastrado
+      // ANTES da mudança (createdAt < DATA). Não gatilha pela data corrente: o preço já mudou no deploy, então
+      // avisar silenciaria menos do que esperar 15/12. Marcador durável evita repetição.
+      const mostrarNovidade = aberta && precoPorPorteAtivo() &&
+        !entrega.professional.avisoPrecoPorteEm && entrega.professional.createdAt < DATA_PRECO_POR_PORTE;
       const textoOferta = mostrarNovidade
         ? `${textoNovidadePrecoPorPorte()}\n\n${textoOfertaLivre(payload.city, payload.servico, payload.preco, payload.porteTexto)}`
         : textoOfertaLivre(payload.city, payload.servico, payload.preco, payload.porteTexto);

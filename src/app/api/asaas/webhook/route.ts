@@ -180,8 +180,13 @@ async function processarCobrancaAvulsa(body: Event) {
   const ref = typeof pay.externalReference === "string" ? pay.externalReference : null;
   // Extra do profissional (fase 19): externalReference "extra:<ExtraCompra.id>". Fluxo isolado — nunca
   // libera telefone de cliente. Correspondência ESTRITA (paymentId, customer, valor, ambiente); senão REVIEW.
+  // Correlaciona pelo externalReference OU pelo paymentId gravado (um estorno/evento sem a ref ainda é nosso).
   if (ref && ref.startsWith("extra:")) {
     return processarPagamentoExtra(body, ref.slice("extra:".length));
+  }
+  const extraPorPagamento = await prisma.extraCompra.findFirst({ where: { paymentId: pay.id }, select: { id: true } });
+  if (extraPorPagamento) {
+    return processarPagamentoExtra(body, extraPorPagamento.id);
   }
   // Correlaciona com uma cobrança NOSSA pelo paymentId gravado ou pelo externalReference (id da entrega).
   const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });

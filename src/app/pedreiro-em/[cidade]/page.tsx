@@ -207,7 +207,7 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
                     )}
                     {perfil.seloConferidoEm && (
                       <span title="Conferimos nome e CPF/CNPJ. Não é garantia de qualidade do serviço." className="rounded-full bg-success-soft px-2.5 py-0.5 text-xs font-semibold text-success-dark">
-                        Identidade conferida {perfil.seloConferidoEm.toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric", timeZone: "America/Sao_Paulo" })}
+                        Identidade conferida pelo PedreirosBR em {perfil.seloConferidoEm.toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric", timeZone: "America/Sao_Paulo" })}
                       </span>
                     )}
                   </div>

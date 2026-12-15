@@ -18,6 +18,7 @@ import { prisma } from "./db";
 import { cobrancaAutomaticaHabilitada, gerarCobrancaExtra, cancelarCobrancaExtra } from "./asaas";
 import { reaisDeCentavos } from "./proposta";
 import { cpfCnpjValido } from "./documento";
+import { reconciliarIndicacaoPorCpf } from "./creditos";
 import { getCidade } from "./data/cidades";
 import { janelaAberta } from "./contato-whatsapp";
 import { paraFormatoInternacional } from "./whatsapp";
@@ -88,9 +89,14 @@ export function duracaoExtra(tipo: TipoExtra, env: Env = process.env): string {
 function ativoAgoraWhere(agora: Date): Prisma.ExtraCompraWhereInput {
   return { estado: "ATIVO", inicio: { lte: agora }, OR: [{ fim: null }, { fim: { gt: agora } }] };
 }
-const PENDENTES = ["AGUARDANDO_CPF", "EMITINDO", "AGUARDANDO_PAGAMENTO"] as const;
+// Estados "pendentes" que bloqueiam uma nova compra do mesmo tipo e viram alvo da limpeza do worker.
+// AGUARDANDO_CONFIRMACAO = pediu, aguardando o SIM (nenhuma cobrança). AGUARDANDO_CPF = confirmado (SIM
+// dado), aguardando CPF/emissão. EMITINDO = POST em curso. AGUARDANDO_PAGAMENTO = Pix emitido.
+// REVIEW também bloqueia nova compra (índice parcial único), mas não é cancelado pelo worker (conciliação).
+const AGUARDANDO_SIM = "AGUARDANDO_CONFIRMACAO";
+const PENDENTES = [AGUARDANDO_SIM, "AGUARDANDO_CPF", "EMITINDO", "AGUARDANDO_PAGAMENTO"] as const;
 
-export type SituacaoExtra = "nenhum" | "pendente" | "aguardando_operador" | "ativo" | "reembolso_pendente";
+export type SituacaoExtra = "nenhum" | "pendente" | "aguardando_operador" | "ativo" | "reembolso_pendente" | "revisao";
 
 /** Situação atual de um extra para o profissional (para EXTRAS e o painel). `fim` quando ativo com prazo. */
 export async function situacaoExtra(professionalId: string, tipo: TipoExtra, agora: Date = new Date()):
@@ -107,15 +113,18 @@ export async function situacaoExtra(professionalId: string, tipo: TipoExtra, ago
   }
   const pend = await prisma.extraCompra.count({ where: { professionalId, tipo, estado: { in: [...PENDENTES] } } });
   if (pend) return { situacao: "pendente", fim: null };
+  const review = await prisma.extraCompra.count({ where: { professionalId, tipo, estado: "REVIEW" } });
+  if (review) return { situacao: "revisao", fim: null };
   return { situacao: "nenhum", fim: null };
 }
 
 function textoSituacao(s: SituacaoExtra, fim: Date | null): string {
   switch (s) {
     case "ativo": return fim ? `ativo até ${fim.toLocaleDateString("pt-BR", { timeZone: "America/Sao_Paulo" })}` : "ativo";
-    case "pendente": return "aguardando pagamento";
+    case "pendente": return "aguardando confirmação ou pagamento";
     case "aguardando_operador": return "pago — identidade em conferência";
     case "reembolso_pendente": return "não confirmado — reembolso em andamento";
+    case "revisao": return "em conferência";
     default: return "não ativo";
   }
 }
@@ -153,72 +162,114 @@ export async function listarExtrasTexto(professional: Professional): Promise<str
   return linhas.join("\n");
 }
 
+const STATUS_SEM_PERFIL = ["recusado", "expirado", "bloqueado", "banido"];
+/** Perfil publicado e ativo (exigência do destaque). */
+function perfilPublicadoAtivo(p: Professional): boolean {
+  return !!p.perfilPublicoOptIn && !!p.slug && !!p.verifiedAt && !STATUS_SEM_PERFIL.includes(p.status);
+}
+
 /**
- * DESTAQUE/PRIORIDADE/SELO: mostra preço, efeito, duração e pede confirmação com SIM. Registra a intenção
- * (ExtraCompra AGUARDANDO_CPF) sem emitir cobrança — nada é cobrado até o SIM. Idempotente: já havendo
- * pendente do mesmo tipo, repete o pedido de confirmação (ou o link, se já emitida).
+ * DESTAQUE/PRIORIDADE/SELO: mostra preço, efeito, duração e pede confirmação com SIM. Registra a INTENÇÃO
+ * (ExtraCompra AGUARDANDO_CONFIRMACAO) sem emitir cobrança — nada é cobrado nem antes nem depois sem o SIM.
+ * Idempotente: já havendo pendente do mesmo tipo, repete o pedido de confirmação (ou o link, se já emitida);
+ * uma compra em REVIEW bloqueia nova compra até conciliação.
  */
 export async function pedirExtra(professional: Professional, tipo: TipoExtra): Promise<string> {
   const primeiroNome = professional.nome.split(" ")[0];
   if (!extrasHabilitados()) {
     return `${primeiroNome}, este extra ainda não está disponível por aqui. Nada foi cobrado.`;
   }
-  const preco = reaisDeCentavos(precoExtraCentavos(tipo));
-  // Travas por tipo.
-  if (tipo === "DESTAQUE") {
-    if (!professional.perfilPublicoOptIn || !professional.slug) {
-      return `${primeiroNome}, o destaque só aparece com o seu perfil publicado. Monte seu perfil (envie PERFIL) e publique (PUBLICAR PERFIL); depois é só enviar DESTAQUE. Nada foi cobrado.`;
+  // Compra em conferência bloqueia uma nova do mesmo tipo (nunca repetir POST às cegas).
+  if (await prisma.extraCompra.count({ where: { professionalId: professional.id, tipo, estado: "REVIEW" } })) {
+    return `${primeiroNome}, uma compra de ${labelExtra(tipo)} está em conferência. Aguarde a conclusão por aqui; em dúvida, fale em contato@jeafex.com.br. Nada foi cobrado agora.`;
+  }
+  // Pendente do mesmo tipo: reaproveita (idempotente) com o valor PERSISTIDO.
+  const pendente = await prisma.extraCompra.findFirst({ where: { professionalId: professional.id, tipo, estado: { in: [...PENDENTES] } }, orderBy: { createdAt: "desc" } });
+  if (pendente) {
+    if (pendente.estado === "AGUARDANDO_PAGAMENTO" && pendente.link) {
+      return `${primeiroNome}, sua cobrança de ${labelExtra(tipo)} (${reaisDeCentavos(pendente.valorCentavos)}, Pix) já está emitida: ${pendente.link}\n\nAssim que o pagamento for confirmado, eu ativo. A cobrança vale por 24 h.`;
     }
-    const cheia = await cidadeComDestaqueCheia(professional.territorySlug, professional.id);
-    if (cheia) {
-      return `${primeiroNome}, a sua cidade já está com o número máximo de destaques no momento. Tente de novo mais tarde; nada foi cobrado.`;
-    }
+    return mensagemConfirmacao(primeiroNome, pendente.tipo as TipoExtra, pendente.valorCentavos);
   }
   if (tipo === "SELO") {
     const { situacao } = await situacaoExtra(professional.id, "SELO");
     if (situacao === "ativo") return `${primeiroNome}, você já tem o selo “Identidade conferida”. Nada foi cobrado.`;
     if (situacao === "aguardando_operador") return `${primeiroNome}, seu selo já foi pago e está em conferência. Avisamos por aqui quando concluirmos. Nada foi cobrado agora.`;
   }
-  // Pendente do mesmo tipo: reaproveita (idempotente).
-  const pendente = await prisma.extraCompra.findFirst({ where: { professionalId: professional.id, tipo, estado: { in: [...PENDENTES] } }, orderBy: { createdAt: "desc" } });
-  if (pendente) {
-    if (pendente.estado === "AGUARDANDO_PAGAMENTO" && pendente.link) {
-      return `${primeiroNome}, sua cobrança de ${labelExtra(tipo)} (${preco}, Pix) já está emitida: ${pendente.link}\n\nAssim que o pagamento for confirmado, eu ativo. A cobrança vale por 24 h.`;
+  if (tipo === "DESTAQUE") {
+    if (!perfilPublicadoAtivo(professional)) {
+      return `${primeiroNome}, o destaque só aparece com o seu perfil publicado e ativo. Monte seu perfil (envie PERFIL) e publique (PUBLICAR PERFIL); depois é só enviar DESTAQUE. Nada foi cobrado.`;
     }
-    return mensagemConfirmacao(primeiroNome, tipo);
+    const compra = await criarIntencaoDestaque(professional);
+    if (!compra) return `${primeiroNome}, a sua cidade já está com o número máximo de destaques no momento. Tente de novo mais tarde; nada foi cobrado.`;
+    await registrarEventoNegocio({ tipo: "extra_oferecido", territorySlug: professional.territorySlug, professionalId: professional.id, dados: { extra: "destaque" } });
+    return mensagemConfirmacao(primeiroNome, tipo, compra.valorCentavos);
   }
+  const compra = await criarIntencao(professional, tipo);
+  await registrarEventoNegocio({ tipo: "extra_oferecido", territorySlug: professional.territorySlug, professionalId: professional.id, dados: { extra: tipo.toLowerCase() } });
+  return mensagemConfirmacao(primeiroNome, tipo, compra.valorCentavos);
+}
+
+/** Cria a intenção (AGUARDANDO_CONFIRMACAO) de um extra; na corrida do índice único devolve a pendente existente. */
+async function criarIntencao(professional: Professional, tipo: TipoExtra) {
   try {
-    await prisma.extraCompra.create({ data: {
-      professionalId: professional.id, tipo, valorCentavos: precoExtraCentavos(tipo), estado: "AGUARDANDO_CPF",
+    return await prisma.extraCompra.create({ data: {
+      professionalId: professional.id, tipo, valorCentavos: precoExtraCentavos(tipo), estado: AGUARDANDO_SIM,
       ...(tipo === "SELO" ? { codigo: randomBytes(6).toString("hex") } : {}),
     } });
   } catch (error) {
-    // Corrida no índice parcial único (uma pendente por tipo): já há uma intenção — segue com a confirmação.
     if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
-    return mensagemConfirmacao(primeiroNome, tipo);
+    const existente = await prisma.extraCompra.findFirst({ where: { professionalId: professional.id, tipo, estado: { in: [...PENDENTES] } }, orderBy: { createdAt: "desc" } });
+    if (existente) return existente;
+    throw error;
   }
-  await registrarEventoNegocio({ tipo: "extra_oferecido", territorySlug: professional.territorySlug, professionalId: professional.id, dados: { extra: tipo.toLowerCase() } });
-  return mensagemConfirmacao(primeiroNome, tipo);
-}
-
-function mensagemConfirmacao(primeiroNome: string, tipo: TipoExtra): string {
-  return `${primeiroNome}, ${labelExtra(tipo)} custa ${reaisDeCentavos(precoExtraCentavos(tipo))} (${duracaoExtra(tipo)}): ${efeitoExtra(tipo)} ` +
-    `É pagamento único por Pix, sem renovação automática. Responda SIM para confirmar; se faltar seu CPF/CNPJ, eu peço, e mando o link de pagamento. Para desistir, é só ignorar.`;
 }
 
 /**
- * SIM: confirma uma intenção de extra pendente (AGUARDANDO_CPF). Emite o Pix (ou pede o CPF se faltar).
- * Devolve null quando não há extra aguardando confirmação (a mensagem segue o fluxo normal).
+ * Cria a intenção de DESTAQUE sob trava da cidade (SELECT ... FOR UPDATE do Territory): serializa as compras
+ * de destaque da mesma cidade e reconta o limite DENTRO da trava — assim N pedidos concorrentes nunca
+ * ultrapassam EXTRA_DESTAQUE_MAX_CIDADE. Devolve a compra, ou null se a cidade está cheia.
+ */
+async function criarIntencaoDestaque(professional: Professional, agora: Date = new Date()) {
+  try {
+    return await prisma.$transaction(async tx => {
+      await tx.$queryRaw`SELECT slug FROM "Territory" WHERE slug = ${professional.territorySlug} FOR UPDATE`;
+      const rows = await tx.extraCompra.findMany({
+        where: { tipo: "DESTAQUE", professional: { territorySlug: professional.territorySlug }, professionalId: { not: professional.id },
+          OR: [ativoAgoraWhere(agora), { estado: { in: [...PENDENTES] } }] },
+        select: { professionalId: true },
+      });
+      if (new Set(rows.map(r => r.professionalId)).size >= extraDestaqueMaxCidade()) return null;
+      return tx.extraCompra.create({ data: { professionalId: professional.id, tipo: "DESTAQUE", valorCentavos: precoExtraCentavos("DESTAQUE"), estado: AGUARDANDO_SIM } });
+    });
+  } catch (error) {
+    if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== "P2002") throw error;
+    return prisma.extraCompra.findFirst({ where: { professionalId: professional.id, tipo: "DESTAQUE", estado: { in: [...PENDENTES] } }, orderBy: { createdAt: "desc" } });
+  }
+}
+
+function mensagemConfirmacao(primeiroNome: string, tipo: TipoExtra, valorCentavos: number): string {
+  return `${primeiroNome}, ${labelExtra(tipo)} custa ${reaisDeCentavos(valorCentavos)} (${duracaoExtra(tipo)}): ${efeitoExtra(tipo)} ` +
+    `É pagamento único por Pix, sem renovação automática. Responda SIM para confirmar; depois eu peço seu CPF/CNPJ (se faltar) e mando o link de pagamento. Para desistir, é só ignorar.`;
+}
+
+/**
+ * SIM: confirma a INTENÇÃO de extra (AGUARDANDO_CONFIRMACAO → AGUARDANDO_CPF) e segue para o CPF/emissão.
+ * A transição é atômica (uma só confirmação vence). Só então um CPF pode emitir o Pix. Devolve null quando
+ * não há extra aguardando confirmação (a mensagem segue o fluxo normal).
  */
 export async function confirmarExtraPendente(professional: Professional): Promise<string | null> {
-  const compra = await prisma.extraCompra.findFirst({ where: { professionalId: professional.id, estado: "AGUARDANDO_CPF" }, orderBy: { createdAt: "desc" } });
+  const compra = await prisma.extraCompra.findFirst({ where: { professionalId: professional.id, estado: AGUARDANDO_SIM }, orderBy: { createdAt: "desc" } });
   if (!compra) return null;
-  return emitirOuPedirCpf(professional, compra.id, compra.tipo as TipoExtra);
+  const claim = await prisma.extraCompra.updateMany({ where: { id: compra.id, estado: AGUARDANDO_SIM }, data: { estado: "AGUARDANDO_CPF" } });
+  if (!claim.count) return null; // outra confirmação venceu a corrida
+  return emitirOuPedirCpf({ ...professional }, compra.id, compra.tipo as TipoExtra, compra.valorCentavos);
 }
 
 /**
- * CPF/CNPJ numérico quando há um extra aguardando o documento (AGUARDANDO_CPF). Valida, grava e emite.
- * Devolve null quando não há extra pendente de CPF (a mensagem segue o fluxo normal).
+ * CPF/CNPJ numérico quando há um extra JÁ CONFIRMADO aguardando o documento (AGUARDANDO_CPF). Valida, grava,
+ * reconcilia indicação por CPF (anti-autoindicação) e emite. Nunca emite sem o SIM anterior (AGUARDANDO_CPF
+ * só existe depois da confirmação). Devolve null quando não há extra confirmado aguardando CPF.
  */
 export async function tratarCpfExtra(professional: Professional, soNumeros: string): Promise<string | null> {
   const compra = await prisma.extraCompra.findFirst({ where: { professionalId: professional.id, estado: "AGUARDANDO_CPF" }, orderBy: { createdAt: "desc" } });
@@ -228,19 +279,21 @@ export async function tratarCpfExtra(professional: Professional, soNumeros: stri
     return "Esse número não confere como CPF ou CNPJ. Confira e envie de novo, só os dígitos. Nada foi cobrado.";
   }
   await prisma.professional.update({ where: { id: professional.id }, data: { cpf: soNumeros } });
-  return emitirOuPedirCpf({ ...professional, cpf: soNumeros }, compra.id, compra.tipo as TipoExtra, primeiroNome);
+  // Agora que o CPF é conhecido, reconcilia auto-indicação por CPF (mesmo tratamento do fluxo de contato/assinatura).
+  await reconciliarIndicacaoPorCpf(professional.id);
+  return emitirOuPedirCpf({ ...professional, cpf: soNumeros }, compra.id, compra.tipo as TipoExtra, compra.valorCentavos, primeiroNome);
 }
 
-async function emitirOuPedirCpf(professional: Professional, extraId: string, tipo: TipoExtra, nome?: string): Promise<string> {
+async function emitirOuPedirCpf(professional: Professional, extraId: string, tipo: TipoExtra, valorCentavos: number, nome?: string): Promise<string> {
   const primeiroNome = nome ?? professional.nome.split(" ")[0];
   if (!extrasHabilitados()) return `${primeiroNome}, este extra ainda não está disponível por aqui. Nada foi cobrado.`;
-  const preco = reaisDeCentavos(precoExtraCentavos(tipo));
+  const preco = reaisDeCentavos(valorCentavos);
   if (!professional.cpf) {
     return `${primeiroNome}, para emitir a cobrança de ${labelExtra(tipo)} (${preco}, Pix), envie seu CPF ou CNPJ, só os números. Nada foi cobrado ainda.`;
   }
   const cobranca = await gerarCobrancaExtra(extraId);
   if (cobranca.ok && cobranca.link) {
-    await registrarEventoNegocio({ tipo: "extra_emitido", territorySlug: professional.territorySlug, professionalId: professional.id, valorCentavos: precoExtraCentavos(tipo), dados: { extra: tipo.toLowerCase() } });
+    await registrarEventoNegocio({ tipo: "extra_emitido", territorySlug: professional.territorySlug, professionalId: professional.id, valorCentavos, dados: { extra: tipo.toLowerCase() } });
     return `Combinado, ${primeiroNome}! Para ativar ${labelExtra(tipo)} (${preco}, Pix), pague aqui: ${cobranca.link}\n\nAssim que o pagamento for confirmado, eu ativo e aviso por aqui. A cobrança vale por 24 h, sem renovação automática. 🧱`;
   }
   if (cobranca.motivo === "cpf_ausente") {
@@ -250,17 +303,6 @@ async function emitirOuPedirCpf(professional: Professional, extraId: string, tip
     return `${primeiroNome}, este extra ficou indisponível no momento. Nada foi cobrado.`;
   }
   return `Recebido, ${primeiroNome}. Sua solicitação de ${labelExtra(tipo)} precisa de conferência antes de continuar. Não é necessário repetir; esta mensagem não confirma cobrança nem pagamento.`;
-}
-
-/** A cidade já tem o máximo de destaques (ativos ou pendentes), excluindo o próprio profissional? */
-async function cidadeComDestaqueCheia(territorySlug: string, professionalId: string, agora: Date = new Date()): Promise<boolean> {
-  const rows = await prisma.extraCompra.findMany({
-    where: { tipo: "DESTAQUE", professional: { territorySlug }, professionalId: { not: professionalId },
-      OR: [ativoAgoraWhere(agora), { estado: { in: [...PENDENTES] } }] },
-    select: { professionalId: true },
-  });
-  const distintos = new Set(rows.map(r => r.professionalId));
-  return distintos.size >= extraDestaqueMaxCidade();
 }
 
 // ---------------------------------------------------------------------------
@@ -280,6 +322,8 @@ async function avisarSeJanela(tx: Prisma.TransactionClient, whatsapp: string, ke
  */
 export async function ativarPagamentoExtra(extraId: string): Promise<void> {
   await prisma.$transaction(async tx => {
+    // Serializa pagamento/estorno/decisão concorrentes desta compra.
+    await tx.$queryRaw`SELECT id FROM "ExtraCompra" WHERE id = ${extraId} FOR UPDATE`;
     const e = await tx.extraCompra.findUnique({ where: { id: extraId }, include: { professional: true } });
     if (!e) return;
     if (["ATIVO", "AGUARDANDO_OPERADOR", "REEMBOLSO_PENDENTE", "RECUSADO", "EXPIRADO"].includes(e.estado)) return; // já resolvido
@@ -309,11 +353,19 @@ export async function ativarPagamentoExtra(extraId: string): Promise<void> {
   });
 }
 
-/** Estorno/chargeback de um extra pago: desativa e registra. Idempotente. */
+/**
+ * Estorno/chargeback de um extra: marca a compra como CANCELADA (terminal), cobrindo também estados em voo
+ * (AGUARDANDO_PAGAMENTO/EMITINDO) — um estorno que chega antes da confirmação impede que uma confirmação
+ * tardia ative o extra (ativarPagamentoExtra só ativa a partir de AGUARDANDO_PAGAMENTO; CANCELADO → REVIEW).
+ * Idempotente (não mexe em já CANCELADO/EXPIRADO). Serializado pela trava da linha.
+ */
 export async function desativarExtraPorEstorno(extraId: string): Promise<void> {
-  await prisma.extraCompra.updateMany({
-    where: { id: extraId, estado: { in: ["ATIVO", "AGUARDANDO_OPERADOR", "PAGO"] } },
-    data: { estado: "CANCELADO", fim: new Date() },
+  await prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ExtraCompra" WHERE id = ${extraId} FOR UPDATE`;
+    await tx.extraCompra.updateMany({
+      where: { id: extraId, estado: { in: ["ATIVO", "AGUARDANDO_OPERADOR", "PAGO", "AGUARDANDO_PAGAMENTO", "EMITINDO", "REEMBOLSO_PENDENTE", "REVIEW"] } },
+      data: { estado: "CANCELADO", fim: new Date() },
+    });
   });
 }
 
@@ -332,14 +384,16 @@ async function enfileirarFilaSelo(tx: Prisma.TransactionClient, prof: Profession
   }] });
 }
 
-/** Aprova o selo (operador): ATIVO enquanto o cadastro estiver ativo (fim nulo). Idempotente pelo estado. */
+/** Aprova o selo (operador): ATIVO enquanto o cadastro estiver ativo (fim nulo). Transição condicional e
+ *  serializada (FOR UPDATE): aprovar e recusar concorrentes não se sobrepõem. Idempotente pelo estado. */
 export async function aprovarSelo(codigo: string): Promise<{ ok: boolean; jaAtivo?: boolean }> {
   return prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ExtraCompra" WHERE codigo = ${codigo} FOR UPDATE`;
     const e = await tx.extraCompra.findUnique({ where: { codigo }, include: { professional: true } });
     if (!e || e.tipo !== "SELO") return { ok: false };
     if (e.estado === "ATIVO") return { ok: true, jaAtivo: true };
-    if (e.estado !== "AGUARDANDO_OPERADOR") return { ok: false };
-    await tx.extraCompra.update({ where: { id: e.id }, data: { estado: "ATIVO", inicio: new Date(), fim: null } });
+    const r = await tx.extraCompra.updateMany({ where: { id: e.id, estado: "AGUARDANDO_OPERADOR" }, data: { estado: "ATIVO", inicio: new Date(), fim: null } });
+    if (!r.count) return { ok: false };
     await registrarEventoNegocio({ tipo: "selo_aprovado", territorySlug: e.professional.territorySlug, professionalId: e.professionalId, dados: { extra: "selo" } });
     await avisarSeJanela(tx, e.professional.whatsapp, `extra-selo-ok:${e.id}`,
       `Pronto! Conferimos sua identidade e seu perfil agora mostra o selo “Identidade conferida pelo PedreirosBR”. Isso confere nome e CPF/CNPJ — não é garantia de qualidade do serviço.`);
@@ -347,12 +401,14 @@ export async function aprovarSelo(codigo: string): Promise<{ ok: boolean; jaAtiv
   });
 }
 
-/** Recusa o selo (operador): REEMBOLSO_PENDENTE (o dono estorna manualmente). Avisa o profissional. */
+/** Recusa o selo (operador): REEMBOLSO_PENDENTE (o dono estorna manualmente). Serializada (FOR UPDATE). */
 export async function recusarSelo(codigo: string): Promise<{ ok: boolean }> {
   return prisma.$transaction(async tx => {
+    await tx.$queryRaw`SELECT id FROM "ExtraCompra" WHERE codigo = ${codigo} FOR UPDATE`;
     const e = await tx.extraCompra.findUnique({ where: { codigo }, include: { professional: true } });
-    if (!e || e.tipo !== "SELO" || e.estado !== "AGUARDANDO_OPERADOR") return { ok: false };
-    await tx.extraCompra.update({ where: { id: e.id }, data: { estado: "REEMBOLSO_PENDENTE" } });
+    if (!e || e.tipo !== "SELO") return { ok: false };
+    const r = await tx.extraCompra.updateMany({ where: { id: e.id, estado: "AGUARDANDO_OPERADOR" }, data: { estado: "REEMBOLSO_PENDENTE" } });
+    if (!r.count) return { ok: false };
     await registrarEventoNegocio({ tipo: "selo_recusado", territorySlug: e.professional.territorySlug, professionalId: e.professionalId, dados: { extra: "selo" } });
     await avisarSeJanela(tx, e.professional.whatsapp, `extra-selo-no:${e.id}`,
       `Não conseguimos confirmar sua identidade pela conversa, então não vamos ativar o selo. Vamos providenciar o reembolso do valor pago; em dúvida, fale em contato@jeafex.com.br.`);
@@ -382,13 +438,19 @@ export async function expirarExtras(agora: Date = new Date()): Promise<number> {
       }] });
     }
   }
-  // 2) Cobranças não pagas em 24 h: cancela no Asaas e encerra a compra. Também limpa intenções antigas
-  //    (AGUARDANDO_CPF) nunca confirmadas, para não ficarem presas pelo índice de pendente única.
   const limite = new Date(agora.getTime() - 86400000);
-  const velhas = await prisma.extraCompra.findMany({ where: { estado: { in: [...PENDENTES] }, createdAt: { lt: limite } }, take: 200 });
-  for (const e of velhas) {
-    if (e.paymentId) { if (!(await cancelarCobrancaExtra(e.id))) continue; }
-    await prisma.extraCompra.updateMany({ where: { id: e.id, estado: { in: [...PENDENTES] } }, data: { estado: "CANCELADO" } });
+  // 2) Cobrança Pix não paga: o prazo de 24 h conta de `emitidoEm` (a emissão), NÃO de createdAt — assim uma
+  //    cobrança recém-emitida nunca é cancelada por uma intenção antiga. Cancela no Asaas e encerra a compra.
+  const pagamentoVelho = await prisma.extraCompra.findMany({ where: { estado: "AGUARDANDO_PAGAMENTO", emitidoEm: { not: null, lt: limite } }, take: 200 });
+  for (const e of pagamentoVelho) {
+    if (e.paymentId) { if (!(await cancelarCobrancaExtra(e.id))) continue; } // em revisão: não encerra
+    await prisma.extraCompra.updateMany({ where: { id: e.id, estado: "AGUARDANDO_PAGAMENTO" }, data: { estado: "CANCELADO" } });
+  }
+  // 3) Intenções nunca concluídas (aguardando confirmação/CPF, sem Pix emitido) há mais de 24 h: limpa para
+  //    não ficarem presas pelo índice de pendente única. EMITINDO (POST incerto) fica para conciliação.
+  const intencaoVelha = await prisma.extraCompra.findMany({ where: { estado: { in: [AGUARDANDO_SIM, "AGUARDANDO_CPF"] }, paymentId: null, createdAt: { lt: limite } }, take: 200 });
+  for (const e of intencaoVelha) {
+    await prisma.extraCompra.updateMany({ where: { id: e.id, estado: { in: [AGUARDANDO_SIM, "AGUARDANDO_CPF"] }, paymentId: null }, data: { estado: "CANCELADO" } });
   }
   return expirados;
 }
@@ -410,6 +472,14 @@ export async function selosAtivos(professionalIds: string[], agora: Date = new D
   const m = new Map<string, Date>();
   for (const r of rows) if (r.inicio) m.set(r.professionalId, r.inicio);
   return m;
+}
+
+/** Há um selo EM CONFERÊNCIA (pago, aguardando o operador) de algum destes números? (fase 19). */
+export async function numeroComSeloEmConferencia(whatsapps: string[]): Promise<boolean> {
+  const limpos = whatsapps.filter(Boolean);
+  if (!limpos.length) return false;
+  const c = await prisma.extraCompra.count({ where: { tipo: "SELO", estado: "AGUARDANDO_OPERADOR", professional: { whatsapp: { in: limpos } } } });
+  return c > 0;
 }
 
 /** Um profissional tem PRIORIDADE no raio ativa agora? (usado na distribuição). */
@@ -471,12 +541,18 @@ export interface ExtrasOperador {
 /** Dados dos extras para o painel do operador (fase 19): fila do selo, ativos, pendências, receita do mês. */
 export async function extrasOperador(agora: Date = new Date()): Promise<ExtrasOperador> {
   const label = (slug: string) => { const c = getCidade(slug); return c ? `${c.nome}/${c.uf}` : slug; };
-  const inicioMes = new Date(Date.UTC(agora.getUTCFullYear(), agora.getUTCMonth(), 1));
+  // Início do mês no fuso de São Paulo (BRT), não em UTC: pagamentos das primeiras horas do dia 1º caem no
+  // mês certo. BRT = UTC-3; o começo do mês em BRT é às 03:00 UTC do dia 1º.
+  const partes = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Sao_Paulo", year: "numeric", month: "2-digit" }).formatToParts(agora);
+  const ano = Number(partes.find(p => p.type === "year")!.value);
+  const mes = Number(partes.find(p => p.type === "month")!.value);
+  const inicioMes = new Date(Date.UTC(ano, mes - 1, 1, 3, 0, 0));
   const [fila, ativos, pendencias, receita] = await Promise.all([
     prisma.extraCompra.findMany({ where: { tipo: "SELO", estado: "AGUARDANDO_OPERADOR" }, include: { professional: true }, orderBy: { updatedAt: "asc" }, take: 50 }),
     prisma.extraCompra.findMany({ where: ativoAgoraWhere(agora), include: { professional: true }, orderBy: { fim: "asc" }, take: 100 }),
     prisma.extraCompra.findMany({ where: { estado: { in: ["REEMBOLSO_PENDENTE", "REVIEW"] } }, include: { professional: true }, orderBy: { updatedAt: "asc" }, take: 50 }),
-    prisma.extraCompra.aggregate({ _sum: { valorCentavos: true }, where: { pagoEm: { gte: inicioMes }, estado: { notIn: ["CANCELADO"] } } }),
+    // Receita só do que ficou de fato (não devolvido): exclui estornos/recusas/revisões/cancelados.
+    prisma.extraCompra.aggregate({ _sum: { valorCentavos: true }, where: { pagoEm: { gte: inicioMes }, estado: { notIn: ["CANCELADO", "REEMBOLSO_PENDENTE", "RECUSADO", "REVIEW"] } } }),
   ]);
   return {
     filaSelo: fila.map(e => ({ codigo: e.codigo ?? "", nome: e.professional.nome, cidade: label(e.professional.territorySlug), doc: mascararDocumento(e.professional.cpf), wa: linkWaMeProfissional(e.professional.whatsapp) })),

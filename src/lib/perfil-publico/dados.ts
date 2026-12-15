@@ -166,21 +166,25 @@ export type PerfilCartaoCidade = {
 export async function listarPerfisPublicadosDaCidade(territorySlug: string, limite = 12): Promise<PerfilCartaoCidade[]> {
   if (!perfilPublicoHabilitado()) return [];
   try {
-    const rows = await prisma.professional.findMany({
-      where: { ...FILTRO_PERFIL_PUBLICO, territorySlug },
-      select: {
-        id: true, slug: true, nome: true, perfilServicos: true, perfilOficios: true, updatedAt: true,
-        disponivelAPartirDe: true, diasAtendimento: true, disponibilidadeAtualizadaEm: true,
-      },
-      orderBy: { updatedAt: "desc" },
-      take: 200,
-    });
-    // Destaque pago (fase 19) e selo "Identidade conferida" por profissional desta cidade.
+    const PERFIL_SELECT_CIDADE = {
+      id: true, slug: true, nome: true, perfilServicos: true, perfilOficios: true, updatedAt: true,
+      disponivelAPartirDe: true, diasAtendimento: true, disponibilidadeAtualizadaEm: true,
+    } as const;
     const agora = new Date();
-    const [destaques, selos] = await Promise.all([
-      destaquesAtivosDaCidade(territorySlug, agora),
-      selosAtivos(rows.map((r) => r.id), agora),
-    ]);
+    // Destaque pago (fase 19) ANTES de cortar os 200 mais recentes: um destaque com perfil antigo precisa
+    // aparecer mesmo que não esteja entre os 200 recentes. Busca os recentes e inclui os destaques que
+    // ficaram de fora (conjunto pequeno, no máximo EXTRA_DESTAQUE_MAX_CIDADE).
+    const destaques = await destaquesAtivosDaCidade(territorySlug, agora);
+    const recentes = await prisma.professional.findMany({
+      where: { ...FILTRO_PERFIL_PUBLICO, territorySlug }, select: PERFIL_SELECT_CIDADE,
+      orderBy: { updatedAt: "desc" }, take: 200,
+    });
+    const faltamDestaque = [...destaques].filter((id) => !recentes.some((r) => r.id === id));
+    const destaquesForaDoTop = faltamDestaque.length
+      ? await prisma.professional.findMany({ where: { ...FILTRO_PERFIL_PUBLICO, territorySlug, id: { in: faltamDestaque } }, select: PERFIL_SELECT_CIDADE })
+      : [];
+    const rows = [...recentes, ...destaquesForaDoTop];
+    const selos = await selosAtivos(rows.map((r) => r.id), agora);
     const cartoes = rows
       .filter((r) => r.slug && slugPerfilValido(r.slug))
       .map((r) => {

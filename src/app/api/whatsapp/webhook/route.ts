@@ -6,7 +6,7 @@ import { cpfCnpjValido } from "../../../../lib/documento";
 import { JANELA_ENTREGA_DIAS, contarPedidosAguardando, recontarLeadsTerritorio } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, CANCELAMENTO_ENCERRA_RESERVA, reservaDispensaPortao, reservaViva } from "../../../../lib/demanda";
 import { ehComandoCancelamento, ehComandoPararPedidos, ehComandoReceberPedidos, ehComandoQueroEste, ehComandoNaoQuero, ehComandoAssinar, ehComandoConfirmarAssinatura, ehComandoMeusPedidos, ehComandoPainel, ehComandoMeuLink, ehComandoOrcamento, ehComandoClienteNaoRespondeu, lerIndicadoPor, ehComandoExtras, lerComandoExtra, ehComandoSimExtra } from "../../../../lib/comandos-whatsapp";
-import { listarExtrasTexto, pedirExtra, confirmarExtraPendente, tratarCpfExtra, tratarComandoSeloOperador } from "../../../../lib/extras";
+import { listarExtrasTexto, pedirExtra, confirmarExtraPendente, tratarCpfExtra, tratarComandoSeloOperador, numeroComSeloEmConferencia } from "../../../../lib/extras";
 import { registrarCredito72h, definirIndicador } from "../../../../lib/creditos";
 import { perfilPublicoHabilitado } from "../../../../lib/perfil-publico/config";
 import { criarLinkEdicao } from "../../../../lib/perfil-publico/sessao";
@@ -345,6 +345,14 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
     // profissional não vai para o portfólio quando pertence ao pedido em curso. Sem escopo ativo no passo
     // FOTOS, a imagem segue para o portfólio do perfil (fase 8); de quem não é nenhum dos dois, é ignorada.
     if (await tratarFotoEscopo(de, media, mensagemId)) return;
+    // Selo em conferência (fase 19): a identidade é conferida pela equipe NA CONVERSA; o sistema NÃO recebe
+    // nem guarda foto de documento. Se quem tem um selo em conferência manda imagem ao número oficial,
+    // orienta e NÃO baixa nem guarda a imagem no portfólio.
+    const nac = de.slice(2);
+    if (await numeroComSeloEmConferencia([canonicoWhatsApp(nac), nac, de])) {
+      await orientarUmaVezPorHora(de, "selo-doc", "Para o selo de identidade, não é preciso enviar foto de documento por aqui — nossa equipe confere pela conversa e responde neste número. Não guardamos imagens de documento. Nada foi cobrado.");
+      return;
+    }
     if (await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId)) return;
     return;
   }

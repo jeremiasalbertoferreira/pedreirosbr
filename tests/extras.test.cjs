@@ -262,8 +262,9 @@ test('EXTRAS só com cobrança ativa e sem disjuntor', async () => {
 test('idempotência: DESTAQUE repetido não cria segunda intenção pendente; SIM emite uma cobrança', async () => {
   await criarProfissional({ publicado: true });
   await webhook('DESTAQUE');
-  await webhook('DESTAQUE'); // repetido: reusa a intenção
-  assert.equal(await prisma.extraCompra.count({ where: { professionalId: 'p1', tipo: 'DESTAQUE', estado: 'AGUARDANDO_CPF' } }), 1);
+  await webhook('DESTAQUE'); // repetido: reusa a intenção (ainda aguardando confirmação)
+  assert.equal(await prisma.extraCompra.count({ where: { professionalId: 'p1', tipo: 'DESTAQUE', estado: 'AGUARDANDO_CONFIRMACAO' } }), 1);
+  assert.equal(paymentPosts().length, 0); // nada cobrado antes do SIM
   await webhook('SIM');
   assert.equal(paymentPosts().length, 1);
   const e = await prisma.extraCompra.findFirst({ where: { tipo: 'DESTAQUE' } });
@@ -271,12 +272,65 @@ test('idempotência: DESTAQUE repetido não cria segunda intenção pendente; SI
   assert.ok(textos().some(t => t.includes('sandbox.asaas.com/i/')));
 });
 
-test('webhook estrito: diverge (valor/customer/ref) → REVIEW; confere → ATIVO; repetido é idempotente', async () => {
+test('nada é cobrado sem o SIM: CPF enviado sem confirmar não emite Pix', async () => {
+  await criarProfissional({ publicado: true, cpf: null });
+  await webhook('DESTAQUE'); // intenção, aguardando SIM
+  await webhook(CPF, { }); // CPF sem SIM antes: não deve emitir
+  assert.equal(paymentPosts().length, 0);
+  assert.equal((await prisma.extraCompra.findFirst({ where: { tipo: 'DESTAQUE' } })).estado, 'AGUARDANDO_CONFIRMACAO');
+  // Agora confirma e manda o CPF: aí sim emite.
+  await webhook('SIM');
+  assert.ok(textos().some(t => /CPF ou CNPJ/.test(t))); // SIM pede o CPF (faltava)
+  await webhook(CPF);
+  assert.equal(paymentPosts().length, 1);
+});
+
+test('confirmações concorrentes (dois SIM) emitem UM único Pix', async () => {
+  await criarProfissional({ publicado: true });
+  await webhook('DESTAQUE');
+  await Promise.all([webhook('SIM', { id: 's-a' }), webhook('SIM', { id: 's-b' })]);
+  assert.equal(paymentPosts().length, 1); // nunca dois Pix
+  assert.equal(await prisma.extraCompra.count({ where: { tipo: 'DESTAQUE' } }), 1);
+});
+
+test('webhook estrito: valor divergente → REVIEW, sem ativar', async () => {
   await criarProfissional({ publicado: true });
   const e = await emitirExtra('DESTAQUE');
-  // valor divergente → REVIEW, sem ativar.
   await asaasExtra('PAYMENT_RECEIVED', 'ev-div', { id: e.paymentId, customer: 'cus_test', externalReference: `extra:${e.id}`, value: 99 });
   assert.equal((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'REVIEW');
+});
+
+test('webhook estrito: customer divergente → REVIEW', async () => {
+  await criarProfissional({ publicado: true });
+  const e = await emitirExtra('DESTAQUE');
+  await asaasExtra('PAYMENT_RECEIVED', 'ev-cust', { id: e.paymentId, customer: 'cus_outro', externalReference: `extra:${e.id}`, value: 29 });
+  assert.equal((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'REVIEW');
+});
+
+test('webhook estrito: paymentId divergente (mesma ref) → REVIEW', async () => {
+  await criarProfissional({ publicado: true });
+  const e = await emitirExtra('DESTAQUE');
+  await asaasExtra('PAYMENT_RECEIVED', 'ev-pid', { id: 'pay_outro', customer: 'cus_test', externalReference: `extra:${e.id}`, value: 29 });
+  assert.equal((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'REVIEW');
+});
+
+test('webhook estrito: ambiente divergente → REVIEW', async () => {
+  await criarProfissional({ publicado: true });
+  const e = await emitirExtra('DESTAQUE');
+  process.env.ASAAS_ENV = 'production'; // ambiente diferente do gravado (sandbox)
+  await asaasExtra('PAYMENT_RECEIVED', 'ev-env', { id: e.paymentId, customer: 'cus_test', externalReference: `extra:${e.id}`, value: 29 });
+  assert.equal((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'REVIEW');
+});
+
+test('estorno antes da confirmação não deixa o extra ser ativado por confirmação tardia', async () => {
+  await criarProfissional({ publicado: true });
+  const e = await emitirExtra('DESTAQUE'); // AGUARDANDO_PAGAMENTO
+  // Estorno chega primeiro (correlaciona por paymentId mesmo sem ref).
+  await asaasExtra('PAYMENT_REFUNDED', 'ev-ref', { id: e.paymentId, customer: 'cus_test', value: 29 });
+  assert.equal((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'CANCELADO');
+  // Confirmação tardia do mesmo pagamento NÃO ativa (CANCELADO → vai a REVIEW).
+  await asaasExtra('PAYMENT_RECEIVED', 'ev-late', { id: e.paymentId, customer: 'cus_test', externalReference: `extra:${e.id}`, value: 29 });
+  assert.notEqual((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'ATIVO');
 });
 
 test('ativação do destaque: vínculo exato ativa; repetido não duplica; telefone de cliente nunca é liberado', async () => {
@@ -303,16 +357,24 @@ test('extensão: comprar de novo um destaque ativo começa a partir do fim atual
   assert.ok(a2.fim > a1.fim);
 });
 
-test('expiração: destaque vencido vira EXPIRADO; cobrança não paga em 24 h é cancelada', async () => {
+test('expiração: destaque vencido vira EXPIRADO; cobrança emitida há >24 h e não paga é cancelada', async () => {
   await criarProfissional({ publicado: true });
   // Destaque ativo porém vencido.
   await prisma.extraCompra.create({ data: { professionalId: 'p1', tipo: 'DESTAQUE', valorCentavos: 2900, estado: 'ATIVO', inicio: new Date(Date.now() - 40 * 86400000), fim: new Date(Date.now() - 86400000) } });
-  // Cobrança emitida há 2 dias, não paga.
-  const velha = await prisma.extraCompra.create({ data: { professionalId: 'p1', tipo: 'PRIORIDADE', valorCentavos: 4900, estado: 'AGUARDANDO_PAGAMENTO', paymentId: 'pay_velha', createdAt: new Date(Date.now() - 2 * 86400000), environment: 'sandbox' } });
+  // Cobrança EMITIDA há 2 dias (emitidoEm), não paga → cancela.
+  const velha = await prisma.extraCompra.create({ data: { professionalId: 'p1', tipo: 'PRIORIDADE', valorCentavos: 4900, estado: 'AGUARDANDO_PAGAMENTO', paymentId: 'pay_velha', emitidoEm: new Date(Date.now() - 2 * 86400000), environment: 'sandbox' } });
   const n = await expirarExtras();
   assert.ok(n >= 1);
   assert.equal((await prisma.extraCompra.findFirst({ where: { tipo: 'DESTAQUE' } })).estado, 'EXPIRADO');
   assert.equal((await prisma.extraCompra.findUnique({ where: { id: velha.id } })).estado, 'CANCELADO');
+});
+
+test('o prazo do Pix conta de emitidoEm: cobrança recém-emitida (intenção antiga) NÃO é cancelada', async () => {
+  await criarProfissional({ publicado: true, id: 'p2', whatsapp: '11999990002' });
+  // Intenção criada há 3 dias, mas Pix emitido agora: não pode ser cancelado pelo prazo de 24 h.
+  const fresca = await prisma.extraCompra.create({ data: { professionalId: 'p2', tipo: 'PRIORIDADE', valorCentavos: 4900, estado: 'AGUARDANDO_PAGAMENTO', paymentId: 'pay_fresca', createdAt: new Date(Date.now() - 3 * 86400000), emitidoEm: new Date(), environment: 'sandbox' } });
+  await expirarExtras();
+  assert.equal((await prisma.extraCompra.findUnique({ where: { id: fresca.id } })).estado, 'AGUARDANDO_PAGAMENTO');
 });
 
 // ===========================================================================

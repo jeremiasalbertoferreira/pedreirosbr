@@ -474,17 +474,21 @@ async function linkDaCobrancaExtra(paymentId: string, extraId: string): Promise<
  */
 export async function gerarCobrancaExtra(extraId: string): Promise<ResultadoCobrancaExtra> {
   if (!cobrancaAutomaticaHabilitada()) return { ok: false, motivo: "cobranca_desabilitada", extraId };
+  // Flag dos extras (fase 19): sem import de extras.ts (evita ciclo) — lê o env com o mesmo padrão on/off.
+  if (["off", "false", "0"].includes((process.env.EXTRAS_PROFISSIONAL ?? "on").trim().toLowerCase())) return { ok: false, motivo: "cobranca_desabilitada", extraId };
   const e = await prisma.extraCompra.findUnique({ where: { id: extraId }, include: { professional: true } });
   if (!e) return { ok: false, motivo: "extra_invalido", extraId };
   if (e.estado === "AGUARDANDO_PAGAMENTO" && e.paymentId) return linkDaCobrancaExtra(e.paymentId, extraId);
-  if (e.estado === "REVIEW") return { ok: false, motivo: "cobranca_requer_revisao", extraId };
-  if (e.estado !== "AGUARDANDO_CPF" && e.estado !== "EMITINDO") return { ok: false, motivo: "estado_invalido", extraId };
+  // EMITINDO (POST em curso/incerto) ou REVIEW: nunca repetir o POST às cegas — exige conciliação.
+  if (e.estado === "EMITINDO" || e.estado === "REVIEW") return { ok: false, motivo: "cobranca_requer_revisao", extraId };
+  if (e.estado !== "AGUARDANDO_CPF") return { ok: false, motivo: "estado_invalido", extraId };
   const prof = e.professional;
   if (!prof.verifiedAt) return { ok: false, motivo: "telefone_nao_confirmado", extraId };
   if (!prof.cpf) return { ok: false, motivo: "cpf_ausente", extraId };
-  // Reserva durável ANTES do POST: só sai de AGUARDANDO_CPF/EMITINDO sem cobrança emitida.
+  // Reserva durável ANTES do POST: UMA única transição AGUARDANDO_CPF → EMITINDO. Uma segunda chamada
+  // concorrente não casa (estado já EMITINDO) e NÃO dispara um segundo POST (evita Pix duplicado).
   const claimed = await prisma.extraCompra.updateMany({
-    where: { id: extraId, estado: { in: ["AGUARDANDO_CPF", "EMITINDO"] }, paymentId: null },
+    where: { id: extraId, estado: "AGUARDANDO_CPF", paymentId: null },
     data: { estado: "EMITINDO", environment: process.env.ASAAS_ENV },
   });
   if (!claimed.count) {
