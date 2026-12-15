@@ -109,7 +109,7 @@ export default function Anuncie() {
               <li>Para a API REST, a base é <code>{SITE_URL}/api/v1/anunciante</code> e a especificação <strong>OpenAPI 3.1</strong> está em <a className="underline" href="/api/v1/openapi.json">/api/v1/openapi.json</a>.</li>
               <li>Toda operação que <strong>gasta acima do teto</strong> da chave não é aplicada sozinha: vira uma confirmação para um humano aprovar no painel (modelo “propor e confirmar”). A recarga só cria a cobrança Pix — quem paga é um humano.</li>
             </ul>
-            <p className="mt-2 text-xs text-ink-soft">{apiLigada ? "A API e o MCP estão ligados." : "A API e o MCP estão em implantação; a documentação acima já vale quando forem ligados."}</p>
+            <p className="mt-2 text-xs text-ink-soft">{apiLigada ? "A API e o MCP estão ligados." : "A API e o MCP ainda não estão ligados publicamente; a documentação acima já vale quando forem ligados."}</p>
           </section>
 
           <section className="rounded-2xl bg-ink p-6 text-paper">
