@@ -4,6 +4,7 @@ import { lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security
 import { getCidade } from "../../../../lib/data/cidades";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
 import { entregarPagamentoConfirmado, registrarPagamentoParaConciliacao } from "../../../../lib/modelo-novo";
+import { ativarPagamentoExtra, desativarExtraPorEstorno } from "../../../../lib/extras";
 import { registrarNotaFiscal } from "../../../../lib/nfse";
 import { assinaturaValorCentavos } from "../../../../lib/proposta";
 import { registrarEventoNegocio, type EntradaEvento } from "../../../../lib/metricas/eventos";
@@ -177,6 +178,11 @@ async function processarCobrancaAvulsa(body: Event) {
   }
   const payId = pay.id;
   const ref = typeof pay.externalReference === "string" ? pay.externalReference : null;
+  // Extra do profissional (fase 19): externalReference "extra:<ExtraCompra.id>". Fluxo isolado — nunca
+  // libera telefone de cliente. Correspondência ESTRITA (paymentId, customer, valor, ambiente); senão REVIEW.
+  if (ref && ref.startsWith("extra:")) {
+    return processarPagamentoExtra(body, ref.slice("extra:".length));
+  }
   // Correlaciona com uma cobrança NOSSA pelo paymentId gravado ou pelo externalReference (id da entrega).
   const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });
   // Não é nossa (conta compartilhada): ignora silenciosamente.
@@ -208,6 +214,41 @@ async function processarCobrancaAvulsa(body: Event) {
     });
   } catch {
     console.error("[webhook/asaas] cobrança avulsa pendente; retry permitido");
+    return NextResponse.json({ ok: false }, { status: 503 });
+  }
+  return NextResponse.json({ ok: true });
+}
+
+/**
+ * Extra do profissional (fase 19): externalReference "extra:<id>". Ativa a compra SÓ com vínculo ESTRITO
+ * (ExtraCompra existe, paymentId/cliente/valor/ambiente conferindo); senão REVIEW, sem ativar. Idempotente
+ * via WebhookReceipt. Estorno/chargeback (PAYMENT_REFUNDED) desativa e registra. Nunca libera telefone.
+ */
+async function processarPagamentoExtra(body: Event, extraId: string) {
+  const pay = body.payment!;
+  const e = await prisma.extraCompra.findUnique({ where: { id: extraId } });
+  // Não é nossa (id desconhecido, conta compartilhada): ignora silenciosamente.
+  if (!e) return NextResponse.json({ ok: true, ignorado: "extra_desconhecido" });
+  const paid = body.event === "PAYMENT_RECEIVED" || body.event === "PAYMENT_CONFIRMED";
+  const estornado = body.event === "PAYMENT_REFUNDED";
+  if (!paid && !estornado) return NextResponse.json({ ok: true, ignorado: "evento_nao_utilizado" });
+  const valorConfere = typeof pay.value === "number" && Math.round(pay.value * 100) === e.valorCentavos;
+  const vinculoExato = e.paymentId === pay.id && !!e.customerId && e.customerId === pay.customer &&
+    valorConfere && e.environment === process.env.ASAAS_ENV; // conta compartilhada: ambiente precisa bater
+  try {
+    await processarUmaVez("asaas", body.id, async () => {
+      if (estornado) {
+        if (vinculoExato) await desativarExtraPorEstorno(e.id);
+        return;
+      }
+      if (vinculoExato) return ativarPagamentoExtra(e.id);
+      // Divergência real com uma compra ainda pendente: REVIEW, sem ativar.
+      if (["AGUARDANDO_PAGAMENTO", "EMITINDO", "AGUARDANDO_CPF"].includes(e.estado)) {
+        await prisma.extraCompra.update({ where: { id: e.id }, data: { estado: "REVIEW" } });
+      }
+    });
+  } catch {
+    console.error("[webhook/asaas] pagamento de extra pendente; retry permitido");
     return NextResponse.json({ ok: false }, { status: 503 });
   }
   return NextResponse.json({ ok: true });

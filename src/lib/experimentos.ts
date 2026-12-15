@@ -18,8 +18,12 @@
  */
 import { createHash } from "node:crypto";
 import type { Lead, Prisma, PrismaClient } from "@prisma/client";
-import { precoPorClienteCentavos } from "./proposta";
+import { precoPorClienteCentavos, precoPorPorteAtivo, precosPorPorte, porteDoPedido } from "./proposta";
 import { registrarEventoNegocio } from "./metricas/eventos";
+
+// Preço por porte e porte do pedido moram em proposta.ts (fonte única, sem ciclo). Reexportados aqui para
+// compatibilidade dos chamadores/testes que os importam de experimentos (fase 12/19).
+export { precosPorPorte, porteDoPedido } from "./proposta";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 type Env = Record<string, string | undefined>;
@@ -38,7 +42,10 @@ export interface DefinicaoExperimento {
 export const EXPERIMENTOS: Record<string, DefinicaoExperimento> = {
   preco_por_porte: {
     chave: "preco_por_porte",
-    descricao: "Preço do contato varia pelo porte do pedido (piso = PRECO_POR_CLIENTE_CENTAVOS).",
+    // Fase 19: com PRECO_POR_PORTE=on (padrão) o preço por porte vale para TODOS os contatos PAGO e este
+    // experimento fica SEM EFEITO (não atribui nem registra exposição). Só volta a ter efeito com
+    // PRECO_POR_PORTE=off. Continua registrado para não quebrar o endpoint de operações.
+    descricao: "Preço do contato varia pelo porte do pedido (sem efeito com PRECO_POR_PORTE=on; piso = PRECO_POR_CLIENTE_CENTAVOS).",
     variantes: ["por_porte"],
     implementado: true,
   },
@@ -55,51 +62,6 @@ export interface Atribuicao {
   ligado: boolean;
   holdout: boolean;   // true = controle (holdout). Com o experimento desligado, sempre true.
   variante: string;   // CONTROLE ou uma das variantes
-}
-
-function inteiroEntre(valor: string | undefined, min: number, max: number, padrao: number): number {
-  if (valor === undefined || valor.trim() === "") return padrao;
-  const n = Number(valor);
-  return Number.isInteger(n) && n >= min && n <= max ? n : padrao;
-}
-
-/** Preços por porte, em centavos. Piso = PRECO_POR_CLIENTE_CENTAVOS: nenhum porte fica abaixo dele. */
-export function precosPorPorte(env: Env = process.env): { pequeno: number; medio: number; grande: number; piso: number } {
-  const piso = precoPorClienteCentavos(env);
-  const comPiso = (v: number) => Math.max(piso, v);
-  return {
-    piso,
-    pequeno: comPiso(inteiroEntre(env.PRECO_PORTE_PEQUENO_CENTAVOS, 1, 100000000, 2000)),
-    medio: comPiso(inteiroEntre(env.PRECO_PORTE_MEDIO_CENTAVOS, 1, 100000000, 3000)),
-    grande: comPiso(inteiroEntre(env.PRECO_PORTE_GRANDE_CENTAVOS, 1, 100000000, 4500)),
-  };
-}
-
-/**
- * Porte do pedido, derivado do snapshot que o SERVIDOR grava em Lead.resultado na criação do pedido
- * (src/app/api/lead/route.ts): `valorMaxCentavos` (teto estimado da faixa) e `areaM2` (área efetiva). São
- * os ÚNICOS sinais numéricos realmente persistidos — nada de texto livre. Heurística honesta: usa o valor
- * quando houver; senão a área; na falta de qualquer sinal (pedido legado, calculadora de quantidade sem
- * área, link /ir sem cálculo), "pequeno" (conservador — cai no piso). Nunca lança.
- */
-export function porteDoPedido(lead: Pick<Lead, "resultado">): "pequeno" | "medio" | "grande" {
-  const r = (lead.resultado ?? null) as Record<string, unknown> | null;
-  if (r && typeof r === "object") {
-    const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
-    const valor = num(r.valorMaxCentavos);
-    if (valor !== undefined) {
-      if (valor >= 500000) return "grande";   // >= R$ 5.000 estimados
-      if (valor >= 150000) return "medio";     // >= R$ 1.500 estimados
-      return "pequeno";
-    }
-    const area = num(r.areaM2);
-    if (area !== undefined) {
-      if (area >= 100) return "grande";
-      if (area >= 30) return "medio";
-      return "pequeno";
-    }
-  }
-  return "pequeno";
 }
 
 /**
@@ -167,6 +129,16 @@ export interface PrecoContato {
  */
 export async function precoDoContato(db: Db, lead: Pick<Lead, "id" | "resultado">, professionalId: string, env: Env = process.env): Promise<PrecoContato> {
   const base = precoPorClienteCentavos(env);
+  // Fase 19: com PRECO_POR_PORTE=on (padrão) o preço por porte vale para TODOS os contatos PAGO, SEM holdout.
+  // O experimento preco_por_porte fica sem efeito (não atribui nem registra exposição) — atribuição de controle
+  // desligada, para o payload da oferta não carregar braço de experimento. O preço nunca fica abaixo do piso.
+  if (precoPorPorteAtivo(env)) {
+    const porte = porteDoPedido(lead);
+    const precos = precosPorPorte(env);
+    const valorCentavos = Math.max(precos.piso, precos[porte]);
+    return { valorCentavos, porte, atribuicao: { chave: "preco_por_porte", ligado: false, holdout: true, variante: CONTROLE } };
+  }
+  // PRECO_POR_PORTE=off: comportamento de hoje — o experimento preco_por_porte decide (controle/holdout = fixo).
   const a = await atribuirExperimento(db, "preco_por_porte", `${professionalId}|${lead.id}`);
   if (!a.ligado || a.holdout || a.variante === CONTROLE) {
     return { valorCentavos: base, atribuicao: a };

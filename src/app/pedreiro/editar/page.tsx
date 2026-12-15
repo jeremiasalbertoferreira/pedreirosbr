@@ -6,7 +6,8 @@ import { perfilPublicoHabilitado, portfolioHabilitado } from "../../../lib/perfi
 import { carregarEdicao } from "../../../lib/perfil-publico/edicao";
 import { urlPerfil } from "../../../lib/perfil-publico/dados";
 import { urlLinkPessoal, urlCartaoAnuncio, textoAnuncioPronto } from "../../../lib/perfil-publico/anuncio";
-import { ofertaProTexto } from "../../../lib/proposta";
+import { ofertaProTexto, avisoPrecoPorteVigente, textoNovidadePrecoPorPorte } from "../../../lib/proposta";
+import { extrasParaPainel } from "../../../lib/extras";
 
 // Página de uso logado, sempre dinâmica e nunca indexada.
 export const dynamic = "force-dynamic";
@@ -88,6 +89,9 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
   const diasAtual = dados.diasAtendimento.join(",");
   const portfolioOn = portfolioHabilitado();
   const ofertaPro = ofertaProTexto();
+  const extras = await extrasParaPainel(sessao.professionalId);
+  const numeroWhats = process.env.WHATSAPP_PUBLIC_NUMBER ?? "5511952133575";
+  const linkExtra = (comando: string) => `https://wa.me/${numeroWhats}?text=${encodeURIComponent(comando)}`;
 
   return (
     <div className={container}>
@@ -105,6 +109,11 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
 
       {sp.ok && <Aviso ok texto={sp.ok} />}
       {sp.erro && <Aviso ok={false} texto={sp.erro} />}
+
+      {/* Aviso de novidade (fase 19): preço por tamanho da obra. Discreto, por 30 dias a partir da mudança. */}
+      {avisoPrecoPorteVigente() && (
+        <div className="rounded-xl border border-line bg-paper p-3 text-sm text-ink-soft">{textoNovidadePrecoPorPorte()}</div>
+      )}
 
       {/* Apresentação */}
       <section className={CARTAO}>
@@ -220,6 +229,29 @@ export default async function EditarPerfilPage({ searchParams }: { searchParams:
             <a className="underline" href={urlCartaoAnuncio(dados.slug)} target="_blank" rel="noopener noreferrer">baixar cartão</a>
           </p>
           <p className="mt-1 text-sm text-ink-soft">Pelo WhatsApp, envie <strong>MEU LINK</strong> para receber o link e este texto.</p>
+        </section>
+      )}
+
+      {/* Extras pagos opcionais (fase 19): destaque, prioridade e selo. Sem urgência, com o estado atual. */}
+      {extras.habilitado && (
+        <section className={CARTAO}>
+          <h2 className="font-display text-xl font-black text-ink">Extras (opcional)</h2>
+          <p className="mt-1 text-sm text-ink-soft">Compras avulsas por Pix, sem renovação automática. Nada é cobrado sem você confirmar pelo WhatsApp.</p>
+          <ul className="mt-3 space-y-3">
+            {extras.itens.map((e) => (
+              <li key={e.tipo} className="rounded-xl border border-ink/10 bg-paper p-3">
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <span className="font-semibold text-ink">{e.label}</span>
+                  <span className="text-sm text-ink-soft">{e.preco} · {e.duracao}</span>
+                </div>
+                <p className="mt-1 text-sm text-ink-soft">{e.efeito}</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <span className="text-xs text-ink-soft">Situação: {e.situacaoTexto}.</span>
+                  <a href={linkExtra(e.tipo)} target="_blank" rel="noopener noreferrer" className="text-sm font-semibold text-accent-dark underline">Pedir pelo WhatsApp</a>
+                </div>
+              </li>
+            ))}
+          </ul>
         </section>
       )}
 

@@ -103,6 +103,30 @@ export function lerIndicadoPor(texto: string): string | null {
   return m ? m[1].toLowerCase() : null;
 }
 
+const EXTRAS = new Set(["extras", "extra", "meus extras", "ver extras"]);
+/** EXTRAS (fase 19): lista os extras pagos opcionais (destaque, prioridade, selo). Frase inteira. */
+export function ehComandoExtras(texto: string): boolean {
+  return EXTRAS.has(normalizarComando(texto));
+}
+
+const DESTAQUE = new Set(["destaque", "quero destaque", "destaque na cidade"]);
+const PRIORIDADE = new Set(["prioridade", "quero prioridade", "prioridade no raio"]);
+const SELO = new Set(["selo", "quero selo", "selo de identidade", "identidade conferida"]);
+/** DESTAQUE/PRIORIDADE/SELO (fase 19): pede um extra. Devolve o tipo ou null. Frase inteira. */
+export function lerComandoExtra(texto: string): "DESTAQUE" | "PRIORIDADE" | "SELO" | null {
+  const n = normalizarComando(texto);
+  if (DESTAQUE.has(n)) return "DESTAQUE";
+  if (PRIORIDADE.has(n)) return "PRIORIDADE";
+  if (SELO.has(n)) return "SELO";
+  return null;
+}
+
+const SIM_EXTRA = new Set(["sim", "confirmar", "confirmo", "quero sim", "sim quero", "confirmar extra"]);
+/** SIM (fase 19): confirma a compra de um extra pendente. Frase inteira. */
+export function ehComandoSimExtra(texto: string): boolean {
+  return SIM_EXTRA.has(normalizarComando(texto));
+}
+
 const PAINEL = new Set(["painel", "painel operador", "abrir painel"]);
 /** PAINEL (fase 7): o operador dono pede o link de acesso ao painel. Frase inteira. */
 export function ehComandoPainel(texto: string): boolean {

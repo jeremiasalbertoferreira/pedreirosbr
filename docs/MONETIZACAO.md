@@ -57,6 +57,64 @@ Todas as superfícies de afiliado (calculadoras de serviço e de quantidade, `/l
 
 Hoje a conta da Amazon está bloqueada, então a tag fica vazia e nada da Amazon aparece. Nada aqui define tag nenhuma.
 
+## Preço por tamanho da obra e extras do profissional (fase 19)
+
+Ordem do dono (14/12/2026): a plataforma pode ganhar em mais pontos, **sempre entregando valor e sem
+pressão**. Tudo é opcional, explicado antes, sem urgência falsa nem renovação automática escondida. Os
+invariantes do modelo não mudam: 10 clientes grátis por profissional, assinatura de R$ 97/mês, ordem
+grátis → crédito → assinatura → pago, nenhuma cobrança por contato antes dos grátis, telefone do cliente só
+com direito.
+
+### Preço por tamanho da obra (substitui o R$ 20 fixo por cliente)
+
+O preço de um contato PAGO varia com o **porte** do pedido, derivado do sinal numérico que o servidor grava
+em `Lead.resultado` (`valorMaxCentavos`/`areaM2`, ver `porteDoPedido` em `src/lib/proposta.ts`):
+
+| porte   | faixa (estimativa da obra) | padrão |
+|---------|----------------------------|--------|
+| pequena | abaixo de R$ 1.500         | R$ 20 (`PRECO_PORTE_PEQUENO_CENTAVOS`) |
+| média   | R$ 1.500 a R$ 4.999        | R$ 35 (`PRECO_PORTE_MEDIO_CENTAVOS`) |
+| grande  | R$ 5.000 ou mais           | R$ 50 (`PRECO_PORTE_GRANDE_CENTAVOS`) |
+
+Sem valor estimado, usa a área (≥ 100 m² grande, ≥ 30 m² média); sem sinal nenhum, pequena (conservador).
+**Piso** = `PRECO_POR_CLIENTE_CENTAVOS` (R$ 20): nenhum porte fica abaixo. **Teto de segurança** por porte de
+R$ 200 (um valor de env acima disso cai no padrão). O profissional **vê o porte e o preço antes de aceitar**
+(a oferta mostra, ex.: "Obra média (estimativa entre R$ 1.500 e R$ 5.000): R$ 35 para receber o contato").
+
+- `PRECO_POR_PORTE` (padrão **`on`**): `on` aplica o preço por porte a TODOS os contatos PAGO (sem holdout);
+  `off` volta ao preço fixo `PRECO_POR_CLIENTE_CENTAVOS`, **idêntico ao de hoje**. Com `on`, o experimento
+  `preco_por_porte` fica sem efeito (ver docs/EXPERIMENTOS.md).
+- Ofertas/cobranças já emitidas **não são repreçadas** (vale o `LeadDelivery.valorCentavos` persistido).
+- Assinatura e créditos **não mudam**: 1 crédito = 1 cliente de qualquer porte; o assinante recebe qualquer
+  porte sem pagar por contato (ver docs/CREDITOS.md).
+- Textos (páginas, mensagens, termos): a fonte única `src/lib/proposta.ts` passa a dizer "de R$ 20 a R$ 50
+  por cliente, conforme o tamanho da obra (você vê o valor antes de aceitar)". Com `PRECO_POR_PORTE=off`,
+  volta ao texto fixo.
+- **Aviso de novidade** (dentro do produto, sem disparo): (a) uma linha a mais na primeira oferta PAGA de
+  cada profissional cadastrado **antes de 15/12/2026** (marcador durável `Professional.avisoPrecoPorteEm`,
+  sem PII, só em texto livre dentro da janela); (b) banner discreto no painel do profissional e em
+  `/para-pedreiros` por 30 dias a partir da mudança (`avisoPrecoPorteVigente`).
+
+### Extras pagos opcionais do profissional
+
+Três compras **opcionais**, por Pix avulso pelo **mesmo fluxo Asaas** (cliente por `externalReference=`
+`professionalId`, etapa de CPF/CNPJ), sem renovação automática. Não são cobrança por contato — o profissional
+pede por comando (EXTRAS lista; DESTAQUE/PRIORIDADE/SELO pedem, com confirmação por SIM) — e por isso podem
+ser pedidos antes mesmo dos grátis. Modelo `ExtraCompra` (migração aditiva); `externalReference` da cobrança
+é `extra:<id>`; o webhook só ativa com correspondência **estrita** (paymentId, customer, valor, ambiente),
+senão REVIEW. Só emite com a cobrança automática habilitada e o disjuntor não pausado.
+
+| Extra | Preço | Duração | Efeito |
+|---|---|---|---|
+| Destaque na cidade (`EXTRA_DESTAQUE_CENTAVOS` 2900) | R$ 29 | 30 dias | perfil aparece primeiro em `/pedreiro-em/<cidade>`, com o rótulo "Destaque"; ordem gira por dia; máx. 3 por cidade (`EXTRA_DESTAQUE_MAX_CIDADE`); exige perfil publicado; não muda roteamento. |
+| Prioridade no raio (`EXTRA_PRIORIDADE_CENTAVOS` 4900) | R$ 49 | 30 dias | entre os profissionais já aptos, recebe a oferta antes dos demais; nunca torna apto quem não é, nunca muda preço; não afeta nominal/próprio. |
+| Selo "Identidade conferida" (`EXTRA_SELO_CENTAVOS` 1900) | R$ 19 | enquanto o cadastro ativo | após o pagamento entra na fila do operador; aprovado → selo no perfil/cidade; recusado → `REEMBOLSO_PENDENTE` (estorno manual). |
+
+Outras envs: `EXTRAS_PROFISSIONAL` (padrão `on`; `off` desliga oferta e emissão — extras já pagos continuam
+valendo), `EXTRA_DURACAO_DIAS` (30). Comprar de novo um extra ativo **estende a partir do fim atual** (não
+sobrepõe). Expiração e cancelamento de cobrança não paga em 24 h rodam no worker (`expirarExtras`). Ver
+docs/ATIVACAO_COBRANCA.md e docs/OPERACAO_FINANCEIRA.md.
+
 ## Como ler a medição (SQL, somente leitura)
 
 ```sql

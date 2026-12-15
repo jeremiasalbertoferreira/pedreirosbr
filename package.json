@@ -28,6 +28,7 @@
     "test:ux": "node --test tests/ux.test.cjs",
     "test:captacao": "node --test tests/captacao.test.cjs",
     "test:recrutamento": "node --test tests/recrutamento.test.cjs",
+    "test:extras": "node --test tests/extras.test.cjs",
     "captacao:dry-run": "node scripts/captacao-dry-run.cjs"
   },
   "dependencies": {

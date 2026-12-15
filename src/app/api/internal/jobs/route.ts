@@ -7,6 +7,7 @@ import { expirarConvites, notificarFilaCidade } from "../../../../lib/fila";
 import { processarInadimplencia } from "../../../../lib/asaas";
 import { inicioDaJanelaDeEntrega, expirarPedidosAntigos } from "../../../../lib/pedidos";
 import { expirarOfertasPagas, expirarEntregasVencidas } from "../../../../lib/modelo-novo";
+import { expirarExtras } from "../../../../lib/extras";
 import { limparAguardandoExpiradas } from "../../../../lib/perfil-publico/fotos";
 import { expirarEscoposAntigos } from "../../../../lib/escopo";
 import { carregarDisjuntor } from "../../../../lib/disjuntor";
@@ -43,6 +44,9 @@ export async function POST(req: NextRequest) {
     // Modelo novo: libera ofertas paradas (24 h) e cancela ofertas de pedidos já vencidos (7 dias).
     await expirarOfertasPagas();
     await expirarEntregasVencidas();
+    // Extras do profissional (fase 19): expira destaque/prioridade vencidos e cancela cobranças de extra
+    // não pagas em 24 h (como a cobrança por contato). Nunca mexe no telefone de cliente.
+    await expirarExtras();
     // Pedido que passou do prazo de entrega vira EXPIRED: nunca é repassado e os dados não vão a ninguém.
     await expirarPedidosAntigos(prisma);
     // Percorre a fila inteira em lotes (cursor por id), até acabar ou atingir o limite de segurança

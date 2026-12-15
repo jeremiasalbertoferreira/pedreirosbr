@@ -187,11 +187,11 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
             {totalPerfisCidade === 1
               ? "1 pedreiro com perfil publicado nesta cidade."
               : `${totalPerfisCidade} pedreiros com perfil publicado nesta cidade${totalPerfisCidade > perfisCidade.length ? ` (mostrando ${perfisCidade.length})` : ""}.`}
-            {" "}Mostramos primeiro quem indicou disponibilidade; depois, por atividade mais recente.
+            {" "}Mostramos primeiro quem pagou destaque, depois quem indicou disponibilidade; depois, por atividade mais recente.
           </p>
           <ul className="mt-4 grid gap-3 sm:grid-cols-2">
             {perfisCidade.map((perfil) => (
-              <li key={perfil.slug} className="rounded-xl border border-line bg-white p-4">
+              <li key={perfil.slug} className={`rounded-xl border bg-white p-4 ${perfil.destaque ? "border-accent/50 ring-1 ring-accent/20" : "border-line"}`}>
                 <div className="flex items-center justify-between gap-2">
                   <Link href={`/pedreiro/${perfil.slug}`} className="font-display text-lg font-bold text-accent-dark underline">
                     {perfil.nome}
@@ -200,6 +200,18 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
                     <span className="shrink-0 rounded-full bg-success-soft px-2.5 py-1 text-xs font-semibold text-success-dark">Disponibilidade informada</span>
                   )}
                 </div>
+                {(perfil.destaque || perfil.seloConferidoEm) && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5">
+                    {perfil.destaque && (
+                      <span title="Profissional que pagou para aparecer primeiro" className="rounded-full bg-accent-soft px-2.5 py-0.5 text-xs font-semibold text-accent-dark">Destaque</span>
+                    )}
+                    {perfil.seloConferidoEm && (
+                      <span title="Conferimos nome e CPF/CNPJ. Não é garantia de qualidade do serviço." className="rounded-full bg-success-soft px-2.5 py-0.5 text-xs font-semibold text-success-dark">
+                        Identidade conferida {perfil.seloConferidoEm.toLocaleDateString("pt-BR", { month: "2-digit", year: "numeric", timeZone: "America/Sao_Paulo" })}
+                      </span>
+                    )}
+                  </div>
+                )}
                 {(perfil.oficios.length > 0 || perfil.servicos.length > 0) && (
                   <p className="mt-1 text-sm text-ink-soft">{[...perfil.oficios, ...perfil.servicos].slice(0, 4).join(" · ")}</p>
                 )}
@@ -211,6 +223,7 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
           </ul>
           <p className="mt-3 text-xs text-ink-soft">
             Perfis publicados pelos próprios profissionais. Preço, prazo e execução são combinados com cada um; o PedreirosBR não verifica experiência nem avalia o trabalho.
+            {" "}<strong>Destaque</strong> indica um profissional que pagou para aparecer primeiro. <strong>Identidade conferida</strong> significa que conferimos nome e CPF/CNPJ — não é garantia de qualidade do serviço.
           </p>
         </section>
       )}

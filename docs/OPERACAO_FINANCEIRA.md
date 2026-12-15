@@ -22,6 +22,27 @@ Desde 08/12/2026 o produto cobra por **contato de cliente** (cobrança avulsa Pi
 
 As regras de renovação/atraso abaixo valem para qualquer assinatura (nova ou a legada de vaga).
 
+## Extras pagos do profissional (fase 19): destaque, prioridade e selo
+
+Compras **opcionais** por Pix avulso pelo mesmo cliente Asaas (`externalReference` da cobrança = `extra:<id>`),
+sem renovação automática. Registro durável em `ExtraCompra` ANTES do POST (`AGUARDANDO_CPF` → `EMITINDO` →
+`AGUARDANDO_PAGAMENTO`; `REVIEW` em timeout/ambiguidade). O webhook só ativa com vínculo **estrito**
+(paymentId, customer, valor, ambiente); senão `REVIEW`, sem ativar. **Nunca** libera telefone de cliente.
+
+- **Destaque / Prioridade:** pagamento confirmado → `ATIVO` por `EXTRA_DURACAO_DIAS` (30). Comprar de novo um
+  ativo **estende a partir do fim atual** (nova linha, não sobrepõe). Vencidos viram `EXPIRADO` no worker.
+- **Selo "Identidade conferida":** pagamento confirmado → `AGUARDANDO_OPERADOR` (fila no painel
+  `/admin/painel` e aviso ao operador). O operador confere a identidade **pela conversa** (o sistema não
+  recebe nem guarda foto de documento) e decide por WhatsApp: `APROVAR SELO <código>` (selo no perfil) ou
+  `RECUSAR SELO <código>`. Recusado → `REEMBOLSO_PENDENTE`: **o dono estorna manualmente** no Asaas (o
+  sistema não faz reembolso automático). Estorno/chargeback de um extra pago (`PAYMENT_REFUNDED`) desativa a
+  compra e registra.
+- Cobrança de extra não paga em 24 h é cancelada (DELETE) pelo worker, como a cobrança por contato.
+- O painel do operador mostra a **fila do selo**, os **extras ativos**, as **pendências** (`REEMBOLSO_PENDENTE`
+  / `REVIEW`) e a **receita de extras do mês**. Eventos de negócio sem PII: `extra_oferecido`, `extra_emitido`,
+  `extra_pago`, `extra_expirado`, `selo_aprovado`, `selo_recusado`.
+
+
 ## Oferta antiga (vaga por cidade) — desligada por padrão
 
 O restante deste documento descreve a assinatura de **vaga por cidade** (modelo antigo), que só roda

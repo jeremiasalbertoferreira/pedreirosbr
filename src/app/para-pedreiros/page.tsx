@@ -7,10 +7,12 @@ import { CadastroProfissional } from "../../components/CadastroProfissional";
 import { prisma } from "../../lib/db";
 import {
   pedidosGratisLimite,
-  textoPrecoPorCliente,
+  textoFaixaCobranca,
   textoAssinaturaMensal,
   estadoCobranca,
   propostaFormulario,
+  avisoPrecoPorteVigente,
+  textoNovidadePrecoPorPorte,
 } from "../../lib/proposta";
 
 // Lê o estado da cobrança a cada requisição (fase 3b): os números e o texto "em implantação"
@@ -21,13 +23,13 @@ export const dynamic = "force-dynamic";
 // cobrança, que precisam ser lidos do ambiente vivo, não congelados no build.
 export async function generateMetadata(): Promise<Metadata> {
   const gratis = pedidosGratisLimite();
-  const precoCliente = textoPrecoPorCliente();
+  const faixaCliente = textoFaixaCobranca();
   const estado = estadoCobranca();
   const metaCobranca = estado === "ativa"
-    ? `Os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`
+    ? `Os primeiros ${gratis} clientes grátis, depois ${faixaCliente} ou assinatura mensal`
     : estado === "pausada"
-      ? `A cobrança está temporariamente pausada: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`
-      : `A cobrança está em implantação: os primeiros ${gratis} clientes grátis, depois ${precoCliente} por cliente ou assinatura mensal`;
+      ? `A cobrança está temporariamente pausada: os primeiros ${gratis} clientes grátis, depois ${faixaCliente} ou assinatura mensal`
+      : `A cobrança está em implantação: os primeiros ${gratis} clientes grátis, depois ${faixaCliente} ou assinatura mensal`;
   return {
     title: "Para pedreiros: perfil grátis e clientes de obra no WhatsApp",
     description:
@@ -66,7 +68,7 @@ export default async function ParaPedreirosPage({ searchParams }: { searchParams
   const prefill = await prefillRecrutamento(sp);
   const proposta = propostaFormulario();
   const gratis = pedidosGratisLimite();
-  const precoCliente = textoPrecoPorCliente();
+  const faixaCliente = textoFaixaCobranca();
   const assinatura = textoAssinaturaMensal();
   const estado = estadoCobranca();
   const emImplantacao = estado !== "ativa"; // implantação OU pausada: a cobrança não está ativa agora
@@ -89,8 +91,8 @@ export default async function ParaPedreirosPage({ searchParams }: { searchParams
           Donos de obra usam nossas calculadoras e pedem contato de um profissional. Crie seu perfil de graça e já
           escolha receber esses contatos — {fraseRecebimento}.
           {" "}{emImplantacao
-            ? `Como a cobrança vai funcionar: os primeiros ${gratis} clientes grátis; depois, ${precoCliente} por cliente ou a assinatura de ${assinatura}/mês.`
-            : `Os primeiros ${gratis} clientes são grátis; depois, ${precoCliente} por cliente ou a assinatura de ${assinatura}/mês.`}
+            ? `Como a cobrança vai funcionar: os primeiros ${gratis} clientes grátis; depois, ${faixaCliente} ou a assinatura de ${assinatura}/mês.`
+            : `Os primeiros ${gratis} clientes são grátis; depois, ${faixaCliente} ou a assinatura de ${assinatura}/mês.`}
           {" "}Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade.
         </p>
         <p className="mt-4 text-sm text-ink-soft">
@@ -98,6 +100,13 @@ export default async function ParaPedreirosPage({ searchParams }: { searchParams
           <Link href="/pedreiro/exemplo" className="font-semibold text-accent-dark underline">Veja um exemplo de como fica</Link>.
         </p>
       </section>
+
+      {/* Aviso de novidade (fase 19): preço por tamanho da obra. Discreto, por 30 dias a partir da mudança. */}
+      {avisoPrecoPorteVigente() && (
+        <section className="max-w-3xl">
+          <p className="rounded-xl border border-line bg-paper p-3 text-sm text-ink-soft">{textoNovidadePrecoPorPorte()}</p>
+        </section>
+      )}
 
       {/* Formulário */}
       <section className="max-w-3xl">
@@ -124,7 +133,7 @@ export default async function ParaPedreirosPage({ searchParams }: { searchParams
             {
               n: "03",
               t: "Você decide antes de pagar",
-              d: `${prefixo}Depois dos ${gratis} grátis, cada cliente custa ${precoCliente}: você vê o serviço e a região e só recebe o telefone depois de aceitar e pagar. Ou assine ${assinatura}/mês e receba todos, sem pagar por contato. Cancela quando quiser.`,
+              d: `${prefixo}Depois dos ${gratis} grátis, ${faixaCliente}: você vê o serviço, a região e o valor, e só recebe o telefone depois de aceitar e pagar. Ou assine ${assinatura}/mês e receba todos, sem pagar por contato. Cancela quando quiser.`,
             },
           ].map((p) => (
             <div key={p.n} className="rounded-2xl bg-white p-6">

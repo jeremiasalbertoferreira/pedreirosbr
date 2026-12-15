@@ -8,6 +8,8 @@ import type { UFData } from "../lib/data/ufs";
 export interface PropostaProps {
   gratisLimite: number;
   precoCliente: string;
+  /** Fragmento "... por cliente" com a faixa por porte (fase 19): "de R$ 20 a R$ 50 por cliente, conforme o tamanho da obra" (ou "R$ 20 por cliente" com o porte desligado). */
+  cobrancaCliente: string;
   assinatura: string;
   /** false na fase 1: a cobrança é apresentada como "em implantação". */
   modeloAtivo: boolean;
@@ -120,8 +122,8 @@ export function CadastroProfissional({ ufs, cidades, ufInicial, cidadeInicial, r
       <p className="mt-2 text-sm text-paper/80">
         Cadastre seus dados e confirme seu número no WhatsApp. O perfil é grátis e você pode publicá-lo depois
         enviando PUBLICAR PERFIL. {proposta.modeloAtivo
-          ? `Os primeiros ${proposta.gratisLimite} clientes são grátis; depois, ${proposta.precoCliente} por cliente ou a assinatura de ${proposta.assinatura}/mês.`
-          : `A cobrança está em implantação: os primeiros ${proposta.gratisLimite} clientes grátis, depois ${proposta.precoCliente} por cliente ou a assinatura de ${proposta.assinatura}/mês.`}
+          ? `Os primeiros ${proposta.gratisLimite} clientes são grátis; depois, ${proposta.cobrancaCliente} ou a assinatura de ${proposta.assinatura}/mês.`
+          : `A cobrança está em implantação: os primeiros ${proposta.gratisLimite} clientes grátis, depois ${proposta.cobrancaCliente} ou a assinatura de ${proposta.assinatura}/mês.`}
         {" "}Antes de qualquer cobrança você recebe o preço e só paga se aceitar. Sem fidelidade, sem exclusividade e sem garantia de quantidade. Cadastrar-se não inicia cobrança.
       </p>
       <p className="mt-3 text-sm text-paper/80">1. Cadastro grátis · 2. Confirmação do número · 3. Você escolhe receber os contatos dos clientes</p>

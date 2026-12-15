@@ -7,7 +7,7 @@ import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
 import { janelaAberta } from "./contato-whatsapp";
 import { cidadeTemAssinanteAtivo } from "./pedidos";
-import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal } from "./proposta";
+import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal, precoPorPorteAtivo, textoNovidadePrecoPorPorte, DATA_PRECO_POR_PORTE } from "./proposta";
 import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
 import { elegivelParaEntrega, revisarEntregaPaga, liberarOfertaNaoEnviada } from "./modelo-novo";
 import { estornoCreditoArg } from "./creditos";
@@ -20,9 +20,10 @@ import { enfileirarCaptacao, captacaoAtiva, captacaoAindaValida, CAPTACAO_RETENC
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
 
-/** Texto livre da oferta paga (dentro da janela de 24 h do profissional). Sem telefone do cliente. */
-function textoOfertaLivre(city: string, servico: string, preco: string): string {
-  return `Novo pedido em ${city}: ${servico}. Para receber o telefone deste cliente, responda QUERO ESTE — ${preco} por este cliente (Pix; você só paga depois de aceitar). ` +
+/** Texto livre da oferta paga (dentro da janela de 24 h do profissional). Sem telefone do cliente.
+ *  Preço por tamanho da obra (fase 19): mostra o porte/faixa antes do aceite, quando houver. */
+function textoOfertaLivre(city: string, servico: string, preco: string, porteTexto?: string): string {
+  return `Novo pedido em ${city}: ${servico}.${porteTexto ? ` ${porteTexto}.` : ""} Para receber o telefone deste cliente, responda QUERO ESTE — ${preco} por este cliente (Pix; você só paga depois de aceitar). ` +
     `Ou responda ASSINAR para receber todos por ${textoAssinaturaMensal()}/mês. Para dispensar, responda NAO QUERO.`;
 }
 
@@ -257,11 +258,20 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
         processed++;
         continue;
       }
+      // Aviso de novidade do preço por tamanho da obra (fase 19b): UMA vez por profissional cadastrado ANTES
+      // da mudança, na primeira oferta PAGA enviada em texto livre (dentro da janela) depois do deploy.
+      // Marcador durável (Professional.avisoPrecoPorteEm), sem PII. Fora da janela (template) não cabe a linha.
+      const mostrarNovidade = aberta && precoPorPorteAtivo() && !entrega.professional.avisoPrecoPorteEm &&
+        entrega.professional.createdAt < DATA_PRECO_POR_PORTE;
+      const textoOferta = mostrarNovidade
+        ? `${textoNovidadePrecoPorPorte()}\n\n${textoOfertaLivre(payload.city, payload.servico, payload.preco, payload.porteTexto)}`
+        : textoOfertaLivre(payload.city, payload.servico, payload.preco, payload.porteTexto);
       const resultadoOferta = aberta
-        ? await enviarMensagemTexto(job.recipient, textoOfertaLivre(payload.city, payload.servico, payload.preco))
-        : await enviarPedidoDisponivel(job.recipient, payload.city, payload.servico, payload.preco, textoAssinaturaMensal());
+        ? await enviarMensagemTexto(job.recipient, textoOferta)
+        : await enviarPedidoDisponivel(job.recipient, payload.city, payload.porteTexto ? `${payload.porteTexto} — ${payload.servico}` : payload.servico, payload.preco, textoAssinaturaMensal());
       if (resultadoOferta.ok && resultadoOferta.messageId) {
         await prisma.leadDelivery.update({ where: { id: payload.leadDeliveryId }, data: { ofertaEnviadaEm: new Date() } }).catch(() => {});
+        if (mostrarNovidade) await prisma.professional.update({ where: { id: entrega.professionalId }, data: { avisoPrecoPorteEm: new Date() } }).catch(() => {});
         // Funil (fase 7): a oferta PAGA foi efetivamente enviada (sem telefone). Grava com deliveryId e
         // cidade — base do "tempo até o aceite" (pareado com oferta_aceita por deliveryId no painel).
         await registrarEventoNegocio({ tipo: "oferta_enviada", territorySlug: entrega.lead.territorySlug,

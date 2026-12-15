@@ -94,6 +94,29 @@ afetadas: `/`, `/para-pedreiros`, `/termos`, `/quanto-cobrar` e `/pedreiro-em/[c
 | `ASSINATURA_VALOR_CENTAVOS` | `9700` | Assinatura mensal, em centavos (R$ 97, hipótese a validar). Ausente, cai no legado `ASAAS_VALOR_ASSINATURA` (reais) × 100 |
 | `MODELO_POR_CLIENTE_ATIVO` | (vazio) | Override opcional dos textos. Vazio = reflete a realidade: textos dizem "em implantação" quando `ASAAS_BILLING_ENABLED` não é `true`, e descrevem a cobrança real quando é. `true`/`false` força o texto |
 
+## Preço por tamanho da obra e extras do profissional (fase 19)
+
+Desde 15/12/2026 o contato PAGO é precificado pelo **porte** do pedido (R$ 20 / R$ 35 / R$ 50) e o
+profissional pode comprar **extras opcionais** (destaque, prioridade, selo) por Pix avulso. Detalhes de
+produto e preços em `docs/MONETIZACAO.md`. Variáveis (todas com padrão seguro, parse fail-closed):
+
+| Variável | Padrão | Efeito |
+|---|---|---|
+| `PRECO_POR_PORTE` | `on` | `on`: preço por porte para todos os contatos PAGO. `off`: preço fixo `PRECO_POR_CLIENTE_CENTAVOS`, idêntico ao de antes |
+| `PRECO_PORTE_PEQUENO_CENTAVOS` / `_MEDIO_` / `_GRANDE_` | `2000` / `3500` / `5000` | preço por porte (piso = `PRECO_POR_CLIENTE_CENTAVOS`; teto de segurança R$ 200) |
+| `EXTRAS_PROFISSIONAL` | `on` | `off` desliga a **oferta e a emissão** de extras; extras já pagos continuam valendo até o fim |
+| `EXTRA_DESTAQUE_CENTAVOS` / `EXTRA_PRIORIDADE_CENTAVOS` / `EXTRA_SELO_CENTAVOS` | `2900` / `4900` / `1900` | preço de cada extra |
+| `EXTRA_DURACAO_DIAS` | `30` | duração do destaque e da prioridade (o selo vale enquanto o cadastro estiver ativo) |
+| `EXTRA_DESTAQUE_MAX_CIDADE` | `3` | máximo de destaques ativos por cidade |
+
+- Os extras só são **emitidos** quando `cobrancaAutomaticaHabilitada` (billing + Asaas + disjuntor não
+  pausado). Sem isso, o comando responde com honestidade que o extra ainda não está disponível.
+- **Selo "Identidade conferida":** o pagamento confirmado coloca o pedido numa **fila do operador** (painel
+  `/admin/painel` e aviso ao `OWNER_ALERT_WHATSAPP`). O operador confere pela conversa (o sistema **não**
+  recebe nem guarda foto de documento) e decide: `APROVAR SELO <código>` (selo no perfil) ou `RECUSAR SELO
+  <código>` (a compra vira `REEMBOLSO_PENDENTE` — **o dono estorna manualmente**; o código não estorna).
+- Cobrança de extra não paga em 24 h é cancelada no worker (`expirarExtras`), como a cobrança por contato.
+
 ## Depois de ligar
 
 - `/api/internal/operations` (token do worker) mostra `pedidosAguardando` por cidade, filas, mensagens
@@ -109,6 +132,8 @@ afetadas: `/`, `/para-pedreiros`, `/termos`, `/quanto-cobrar` e `/pedreiro-em/[c
   existentes seguem valendo até o fim do ciclo/cancelamento.
 - Para parar o recebimento de um profissional específico: ele envia `PARAR PEDIDOS` (não cancela
   assinatura). `CANCELAR ASSINATURA` encerra a assinatura.
+- Para voltar o preço por cliente ao fixo de R$ 20: `PRECO_POR_PORTE=off`. Para desligar os extras:
+  `EXTRAS_PROFISSIONAL=off` (os já pagos continuam valendo até o fim; nenhum novo é oferecido nem emitido).
 
 ## Oferta antiga (vaga por cidade) — DESATIVADA no código
 

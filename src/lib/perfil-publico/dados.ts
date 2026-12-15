@@ -1,5 +1,7 @@
+import { createHash } from "node:crypto";
 import { prisma } from "../db";
 import { getCidade } from "../data/cidades";
+import { destaquesAtivosDaCidade, selosAtivos } from "../extras";
 import { SITE_URL } from "../../oficios";
 import { nomesEspecialidades } from "../../oficios/especialidades";
 import { perfilPublicoHabilitado, portfolioHabilitado } from "./config";
@@ -44,6 +46,8 @@ export type PerfilPublico = {
   whatsappUrl: string | null;
   /** O perfil só é indexável (sitemap + sem noindex) com bio e, se o portfólio estiver ligado, ao menos 1 foto aprovada. */
   indexavel: boolean;
+  /** Selo "Identidade conferida" (extra pago + aprovado pelo operador, fase 19): data da aprovação, ou null. */
+  seloConferidoEm: Date | null;
   publicadoEm: Date | null;
   atualizadoEm: Date;
 };
@@ -72,7 +76,8 @@ export async function buscarPerfilPublico(slug: string): Promise<PerfilPublico |
   });
   if (!p?.slug) return null;
   const fotos = await listarFotosAprovadas(p.id);
-  return montarPerfilPublico(p, fotos);
+  const selo = (await selosAtivos([p.id])).get(p.id) ?? null;
+  return montarPerfilPublico(p, fotos, selo);
 }
 
 /** Campos lidos do Professional para montar o perfil (CPF nunca sai daqui). */
@@ -90,7 +95,7 @@ type ProfRow = {
 };
 
 /** Monta o PerfilPublico a partir da linha do Professional e das fotos aprovadas. Fonte única do formato. */
-function montarPerfilPublico(p: ProfRow, fotos: FotoGaleria[]): PerfilPublico {
+function montarPerfilPublico(p: ProfRow, fotos: FotoGaleria[], seloConferidoEm: Date | null = null): PerfilPublico {
   const cidade = getCidade(p.territorySlug);
   const bio = p.perfilBio?.trim() || null;
   const dispVisivel = disponibilidadeVisivel(p.disponibilidadeAtualizadaEm);
@@ -115,6 +120,7 @@ function montarPerfilPublico(p: ProfRow, fotos: FotoGaleria[]): PerfilPublico {
     // Indexável SEMPRE exige bio + ao menos 1 foto aprovada. Com o portfólio desligado não há foto
     // aprovada visível (listarFotosAprovadas devolve vazio), então o perfil fica noindex.
     indexavel: !!bio && fotos.length >= 1,
+    seloConferidoEm,
     publicadoEm: p.perfilPublicoOptInEm,
     atualizadoEm: p.updatedAt,
   };
@@ -136,7 +142,8 @@ export async function buscarPerfilPrevia(professionalId: string): Promise<{ perf
   if (!p) return null;
   // Fotos aprovadas do rascunho (listarFotosAprovadas não depende de publicação, só do portfólio ligado).
   const fotos = await listarFotosAprovadas(p.id);
-  return { perfil: montarPerfilPublico(p, fotos), publicado: p.perfilPublicoOptIn };
+  const selo = (await selosAtivos([p.id])).get(p.id) ?? null;
+  return { perfil: montarPerfilPublico(p, fotos, selo), publicado: p.perfilPublicoOptIn };
 }
 
 export type PerfilCartaoCidade = {
@@ -145,6 +152,10 @@ export type PerfilCartaoCidade = {
   oficios: string[];
   servicos: string[];
   disponivel: boolean;
+  /** Destaque pago ativo (fase 19): aparece primeiro, com o rótulo "Destaque". */
+  destaque: boolean;
+  /** Selo "Identidade conferida" (fase 19): data da aprovação, ou null. */
+  seloConferidoEm: Date | null;
 };
 
 /**
@@ -158,12 +169,18 @@ export async function listarPerfisPublicadosDaCidade(territorySlug: string, limi
     const rows = await prisma.professional.findMany({
       where: { ...FILTRO_PERFIL_PUBLICO, territorySlug },
       select: {
-        slug: true, nome: true, perfilServicos: true, perfilOficios: true, updatedAt: true,
+        id: true, slug: true, nome: true, perfilServicos: true, perfilOficios: true, updatedAt: true,
         disponivelAPartirDe: true, diasAtendimento: true, disponibilidadeAtualizadaEm: true,
       },
       orderBy: { updatedAt: "desc" },
       take: 200,
     });
+    // Destaque pago (fase 19) e selo "Identidade conferida" por profissional desta cidade.
+    const agora = new Date();
+    const [destaques, selos] = await Promise.all([
+      destaquesAtivosDaCidade(territorySlug, agora),
+      selosAtivos(rows.map((r) => r.id), agora),
+    ]);
     const cartoes = rows
       .filter((r) => r.slug && slugPerfilValido(r.slug))
       .map((r) => {
@@ -175,12 +192,21 @@ export async function listarPerfisPublicadosDaCidade(territorySlug: string, limi
           oficios: nomesEspecialidades(r.perfilOficios ?? []),
           servicos: nomesServicosPerfil(r.perfilServicos ?? []),
           disponivel,
+          destaque: destaques.has(r.id),
+          seloConferidoEm: selos.get(r.id) ?? null,
           ordem: r.updatedAt.getTime(),
         };
       });
-    // Disponíveis primeiro; depois mais recente (updatedAt desc).
-    cartoes.sort((a, b) => (Number(b.disponivel) - Number(a.disponivel)) || (b.ordem - a.ordem));
-    return cartoes.slice(0, limite).map((c) => ({ slug: c.slug, nome: c.nome, oficios: c.oficios, servicos: c.servicos, disponivel: c.disponivel }));
+    // Destaques pagos primeiro (com ordem que GIRA por dia, determinística); depois disponíveis; depois
+    // mais recente (updatedAt desc). A rotação diária evita que o mesmo destaque fique sempre no topo.
+    const dia = agora.toLocaleDateString("en-CA", { timeZone: "America/Sao_Paulo" }); // YYYY-MM-DD
+    const chaveDia = (slug: string) => createHash("sha256").update(`${slug}:${dia}`).digest().readUInt32BE(0);
+    cartoes.sort((a, b) =>
+      (Number(b.destaque) - Number(a.destaque)) ||
+      (a.destaque && b.destaque ? chaveDia(a.slug) - chaveDia(b.slug) : 0) ||
+      (Number(b.disponivel) - Number(a.disponivel)) ||
+      (b.ordem - a.ordem));
+    return cartoes.slice(0, limite).map((c) => ({ slug: c.slug, nome: c.nome, oficios: c.oficios, servicos: c.servicos, disponivel: c.disponivel, destaque: c.destaque, seloConferidoEm: c.seloConferidoEm }));
   } catch {
     return [];
   }

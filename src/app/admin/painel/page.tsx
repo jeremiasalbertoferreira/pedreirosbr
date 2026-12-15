@@ -13,6 +13,7 @@ import { getOficioAtivo } from "../../../oficios";
 import { dadosConviteDoLead, nomeServico } from "../../../lib/captacao";
 import { textoConvite, linkWaMe, type DadosConvite } from "../../../lib/captacao/convite";
 import { estadoRecrutamento } from "../../../lib/captacao/recrutamento";
+import { extrasOperador } from "../../../lib/extras";
 
 // Página de uso logado do operador: sempre dinâmica, nunca indexada.
 export const dynamic = "force-dynamic";
@@ -42,7 +43,7 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const dias = JANELAS.includes(Number(sp.dias) as (typeof JANELAS)[number]) ? Number(sp.dias) : 30;
 
-  const [resumo, disjuntor, qualidade, ativos, celulas, candidatos, recrutamento, recrutCands] = await Promise.all([
+  const [resumo, disjuntor, qualidade, ativos, celulas, candidatos, recrutamento, recrutCands, extras] = await Promise.all([
     resumoPainel(prisma, dias),
     estadoDisjuntor(prisma),
     estadoQualidadeWhatsapp(prisma),
@@ -65,6 +66,8 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
       where: { status: { in: ["convidado", "interessado", "saiu", "cadastrado"] } },
       orderBy: { updatedAt: "desc" }, take: 50, select: { codigo: true, nome: true, status: true, cidade: true, uf: true },
     }).catch(() => []),
+    // Extras do profissional (fase 19): fila do selo, ativos, pendências de reembolso/revisão, receita do mês.
+    extrasOperador().catch(() => ({ filaSelo: [], ativos: [], pendencias: [], receitaMesCentavos: 0 })),
   ]);
   // Agrupa os candidatos por cidade × serviço (os mesmos profissionais servem a qualquer pedido da cidade).
   // O tamanho/faixa do convite vêm do pedido que disparou, só quando ele ainda está elegível — nunca um
@@ -235,6 +238,55 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
               </li>
             ))}
           </ul>
+        )}
+      </section>
+
+      {/* Extras do profissional (fase 19) */}
+      <section className="rounded-xl border border-line bg-white p-4">
+        <h2 className="font-bold text-ink">Extras do profissional</h2>
+        <p className="mt-1 text-sm text-ink-soft">
+          Receita de extras no mês: <strong className="text-ink">{reaisDeCentavos(extras.receitaMesCentavos)}</strong>. Destaque/prioridade/selo são compras opcionais por Pix avulso, sem renovação automática.
+        </p>
+
+        {extras.filaSelo.length > 0 ? (
+          <div className="mt-3">
+            <h3 className="text-sm font-semibold text-ink">Fila do selo (identidade a conferir)</h3>
+            <p className="text-xs text-ink-soft">Confira pela conversa (wa.me). O sistema não recebe nem guarda foto de documento. Para decidir: APROVAR SELO &lt;código&gt; ou RECUSAR SELO &lt;código&gt;.</p>
+            <ul className="mt-2 space-y-1 text-sm">
+              {extras.filaSelo.map((s) => (
+                <li key={s.codigo} className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium text-ink">{s.nome}</span>
+                  <span className="text-ink-soft">{s.cidade} · doc {s.doc}</span>
+                  <code className="rounded bg-paper-deep px-1 text-xs text-ink-soft">{s.codigo}</code>
+                  <a className="font-semibold text-accent underline" href={s.wa} target="_blank" rel="noreferrer">Abrir no WhatsApp</a>
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : (
+          <p className="mt-3 text-sm text-ink-soft">Nenhum selo aguardando conferência.</p>
+        )}
+
+        {extras.pendencias.length > 0 && (
+          <div className="mt-3 rounded-lg border border-warning/40 bg-warning-soft p-3">
+            <h3 className="text-sm font-semibold text-warning-dark">Pendências (reembolso manual / conferência)</h3>
+            <ul className="mt-1 space-y-1 text-sm text-warning-dark">
+              {extras.pendencias.map((p, i) => (
+                <li key={i}>{p.label} — {p.nome} ({p.cidade}) · {p.estado === "REEMBOLSO_PENDENTE" ? "reembolsar no Asaas" : "conferir"}{p.codigo ? ` · ${p.codigo}` : ""}</li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        {extras.ativos.length > 0 && (
+          <div className="mt-3">
+            <h3 className="text-sm font-semibold text-ink">Extras ativos ({extras.ativos.length})</h3>
+            <ul className="mt-1 space-y-0.5 text-sm text-ink-soft">
+              {extras.ativos.slice(0, 50).map((a, i) => (
+                <li key={i}>{a.label} — {a.nome} ({a.cidade}){a.fim ? ` · até ${a.fim}` : ""}</li>
+              ))}
+            </ul>
+          </div>
         )}
       </section>
 

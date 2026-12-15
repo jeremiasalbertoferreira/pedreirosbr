@@ -119,6 +119,10 @@ jobs:
         run: npm run test:lista-compras
         env:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
+      - name: Testes do preço por tamanho da obra e dos extras pagos do profissional (fase 19)
+        run: npm run test:extras
+        env:
+          DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Build de produção
         run: npm run build
       - name: Dependências sem falha alta ou crítica

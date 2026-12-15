@@ -38,7 +38,7 @@ beforeEach(async () => {
   await prisma.recrutamentoContato.deleteMany();
   await prisma.requestLimit.deleteMany();
   await prisma.lead.deleteMany();
-  await prisma.professional.deleteMany();
+  await prisma.extraCompra.deleteMany(); await prisma.professional.deleteMany();
 
   Object.assign(process.env, {
     OWNER_ALERT_WHATSAPP: OWNER, WHATSAPP_TOKEN: 'test-token',

@@ -53,6 +53,13 @@ export const TIPOS_EVENTO = [
   "recrutamento_optout",
   // Lista de materiais do pedido (fase 18) — oferecida na resposta ao CONFIRMAR do cliente, sem PII
   "lista_compras_oferecida",
+  // Extras pagos do profissional (fase 19) — destaque/prioridade/selo, sem PII
+  "extra_oferecido",
+  "extra_emitido",
+  "extra_pago",
+  "extra_expirado",
+  "selo_aprovado",
+  "selo_recusado",
   // Navegador (só com aceite de cookies)
   "calculo_concluido",
   "cta_pedido_clique",
@@ -78,6 +85,7 @@ const CHAVES_DADOS = new Set([
   "modelo",        // captação: modelo de cobrança do convite (catálogo)
   "candidatos",    // captação: quantos candidatos sugeridos (número)
   "motivo",        // recrutamento: motivo do pulo/falha (catálogo: teto, horario, opt_out, sem_numero, ...)
+  "extra",         // extras do profissional (fase 19): "destaque" | "prioridade" | "selo"
 ]);
 
 export function ehTipoEventoNavegador(tipo: unknown): tipo is TipoEventoNegocio {
