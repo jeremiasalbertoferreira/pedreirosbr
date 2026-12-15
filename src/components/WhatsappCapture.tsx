@@ -6,6 +6,7 @@ import type { ValoresCalc } from "../lib/calc/servico";
 import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import type { MaterialBusca } from "../lib/monetizacao/afiliados";
 import { ListaConfirmacao } from "./ListaConfirmacao";
+import AnuncioNativo from "./AnuncioNativo";
 
 interface Props {
   servico: ServicoCalc;
@@ -86,6 +87,9 @@ export function WhatsappCapture({ servico, territorio: territorioDoCalculo, cida
         </p>
         <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-success px-4 py-3 font-bold text-white">Confirmar e receber no WhatsApp</a>
         {lista && <ListaConfirmacao codigo={lista.codigo} materiais={lista.materiais} afiliados={afiliados} calculadora={servico.slug} />}
+        {/* Anúncio nativo "Patrocinado" (fase 20), posição pedido_confirmado: ABAIXO da confirmação e da
+            lista — nunca entre o cliente e o passo de confirmar. Só cidade e serviço; sem dado pessoal. */}
+        <AnuncioNativo posicao="pedido_confirmado" cidade={territorio.slug.startsWith("uf-") ? null : territorio.slug} servico={servico.slug} />
       </div>
     );
   }

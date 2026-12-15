@@ -18,6 +18,7 @@ import { processarAlertasSeDevido } from "../../../../lib/metricas/alertas";
 import { atualizarCelulasSeDevido } from "../../../../lib/celulas/worker";
 import { processarCaptacoesPendentes, limparCaptacaoAntiga, recuperarListaOperador } from "../../../../lib/captacao";
 import { enfileirarRecrutamentoPendente } from "../../../../lib/captacao/recrutamento";
+import { rodarWorkerAnuncios } from "../../../../lib/anuncios/worker";
 
 /** Limite de segurança de pedidos distribuídos por execução do worker. */
 function maxDistribuicaoPorExecucao(): number {
@@ -106,6 +107,9 @@ export async function POST(req: NextRequest) {
     // Fase 13 — máquina de estados das células cidade × ofício (1x/dia): recalcula estados de dados reais
     // e grava o histórico das transições. Nunca quebra o worker (engole erros internamente).
     await atualizarCelulasSeDevido(prisma);
+    // Fase 20 — vitrine de anúncios: renovação de patrocínio, agregação diária, limpeza de eventos > 90 dias
+    // e reconciliação de recargas antigas. Nunca chama o Asaas aqui; nunca quebra o worker.
+    await rodarWorkerAnuncios();
     // Mensagens já enviadas/entregues podem carregar o telefone do cliente (payload/recipient): apaga as
     // terminais antigas para a cópia não sobreviver indefinidamente. Ativas (PENDING/SENDING) ficam; REVIEW
     // fica por mais tempo (precisa de conferência) e depois também sai.

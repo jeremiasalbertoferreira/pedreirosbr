@@ -14,6 +14,7 @@ import { dadosConviteDoLead, nomeServico } from "../../../lib/captacao";
 import { textoConvite, linkWaMe, type DadosConvite } from "../../../lib/captacao/convite";
 import { estadoRecrutamento } from "../../../lib/captacao/recrutamento";
 import { extrasOperador } from "../../../lib/extras";
+import { anunciosOperador } from "../../../lib/anuncios/operador";
 
 // Página de uso logado do operador: sempre dinâmica, nunca indexada.
 export const dynamic = "force-dynamic";
@@ -43,7 +44,7 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
   const sp = await searchParams;
   const dias = JANELAS.includes(Number(sp.dias) as (typeof JANELAS)[number]) ? Number(sp.dias) : 30;
 
-  const [resumo, disjuntor, qualidade, ativos, celulas, candidatos, recrutamento, recrutCands, extras] = await Promise.all([
+  const [resumo, disjuntor, qualidade, ativos, celulas, candidatos, recrutamento, recrutCands, extras, anuncios] = await Promise.all([
     resumoPainel(prisma, dias),
     estadoDisjuntor(prisma),
     estadoQualidadeWhatsapp(prisma),
@@ -68,6 +69,9 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
     }).catch(() => []),
     // Extras do profissional (fase 19): fila do selo, ativos, pendências de reembolso/revisão, receita do mês.
     extrasOperador().catch(() => ({ filaSelo: [], ativos: [], pendencias: [], receitaMesCentavos: 0 })),
+    // Vitrine de anúncios (fase 20): estado, anunciantes por status, fila de criativos, recargas em revisão,
+    // saldo em custódia, receita do mês e top campanhas.
+    anunciosOperador().catch(() => null),
   ]);
   // Agrupa os candidatos por cidade × serviço (os mesmos profissionais servem a qualquer pedido da cidade).
   // O tamanho/faixa do convite vêm do pedido que disparou, só quando ele ainda está elegível — nunca um
@@ -289,6 +293,65 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
           </div>
         )}
       </section>
+
+      {/* Vitrine de anúncios (fase 20) */}
+      {anuncios && (
+        <section className="rounded-xl border border-line bg-white p-4">
+          <h2 className="font-bold text-ink">Anúncios</h2>
+          <p className="mt-1 text-sm text-ink-soft">
+            Estado: <strong className="text-ink">{anuncios.estado.habilitado ? "ligado" : "desligado"}</strong> ({anuncios.estado.motivo}). Cobrança de recarga: {anuncios.estado.cobrancaHabilitada ? "ligada" : "desligada"}.
+            Saldo em custódia: <strong className="text-ink">{reaisDeCentavos(anuncios.saldoCustodiaCentavos)}</strong>. Receita do mês (débitos): <strong className="text-ink">{reaisDeCentavos(anuncios.receitaMesCentavos)}</strong>.
+          </p>
+          <p className="mt-1 text-sm text-ink-soft">
+            Anunciantes: {anuncios.porStatus.map((s) => `${s.total} ${s.status}`).join(" · ") || "nenhum"}.
+          </p>
+
+          {anuncios.filaCriativos.length > 0 ? (
+            <div className="mt-3">
+              <h3 className="text-sm font-semibold text-ink">Criativos para moderar ({anuncios.filaCriativos.length})</h3>
+              <ul className="mt-2 space-y-2 text-sm">
+                {anuncios.filaCriativos.map((c) => (
+                  <li key={c.criativoId} className="rounded-lg border border-line p-2">
+                    <p><strong className="text-ink">{c.titulo}</strong> — {c.texto} <span className="text-ink-soft">(anunciante {c.anunciante}{c.temLogo ? ", com logo" : ""})</span></p>
+                    <div className="mt-1 flex flex-wrap items-center gap-2">
+                      <form method="post" action="/admin/painel/anuncios" className="inline">
+                        <input type="hidden" name="acao" value="aprovar-criativo" />
+                        <input type="hidden" name="criativoId" value={c.criativoId} />
+                        <button className="rounded border border-success/40 px-2 py-1 text-xs text-success-dark">Aprovar</button>
+                      </form>
+                      <form method="post" action="/admin/painel/anuncios" className="inline flex items-center gap-1">
+                        <input type="hidden" name="acao" value="reprovar-criativo" />
+                        <input type="hidden" name="criativoId" value={c.criativoId} />
+                        <input name="motivo" placeholder="motivo" className="rounded border border-line px-1 text-xs" />
+                        <button className="rounded border border-warning/40 px-2 py-1 text-xs text-warning-dark">Reprovar</button>
+                      </form>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : <p className="mt-3 text-sm text-ink-soft">Nenhum criativo aguardando moderação.</p>}
+
+          {anuncios.recargasRevisao.length > 0 && (
+            <div className="mt-3 rounded-lg border border-warning/40 bg-warning-soft p-3">
+              <h3 className="text-sm font-semibold text-warning-dark">Recargas em revisão (conferir no Asaas)</h3>
+              <ul className="mt-1 space-y-1 text-sm text-warning-dark">
+                {anuncios.recargasRevisao.map((r, i) => <li key={i}>Anunciante {r.anunciante} · {reaisDeCentavos(r.valorCentavos)} · {r.criadaEm}</li>)}
+              </ul>
+            </div>
+          )}
+
+          {anuncios.topCampanhas.length > 0 && (
+            <div className="mt-3">
+              <h3 className="text-sm font-semibold text-ink">Top campanhas por gasto (30 d)</h3>
+              <ul className="mt-1 space-y-0.5 text-sm text-ink-soft">
+                {anuncios.topCampanhas.map((t) => <li key={t.codigo}>{t.codigo} · {t.tipo} · anunciante {t.anunciante} · {reaisDeCentavos(t.gastoCentavos)}</li>)}
+              </ul>
+            </div>
+          )}
+          <p className="mt-2 text-xs text-ink-soft">Suspender anunciante e ajustar/devolver saldo: use o código do anunciante. Ver docs/ANUNCIOS.md.</p>
+        </section>
+      )}
 
       {/* Tabela por cidade */}
       <section className="overflow-x-auto rounded-xl border border-line bg-white">

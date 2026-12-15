@@ -6,6 +6,7 @@ import { registrarEventoFunil } from "../lib/monetizacao/cliente";
 import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import type { MaterialBusca } from "../lib/monetizacao/afiliados";
 import { ListaConfirmacao } from "./ListaConfirmacao";
+import AnuncioNativo from "./AnuncioNativo";
 
 interface Props {
   slug: string;
@@ -73,6 +74,9 @@ export function PedidoQuantidadeCta({ slug, valores, ufs, cidades, afiliados }: 
         <p className="mt-1 text-sm text-success-dark">Abra o WhatsApp e envie a mensagem de confirmação, sem alterar o texto. O link vale por 30 minutos.</p>
         <a href={verificationUrl} target="_blank" rel="noopener noreferrer" className="mt-3 inline-block rounded-lg bg-success px-4 py-3 font-bold text-white">Confirmar no WhatsApp</a>
         {lista && <ListaConfirmacao codigo={lista.codigo} materiais={lista.materiais} afiliados={afiliados} calculadora={slug} />}
+        {/* Anúncio nativo "Patrocinado" (fase 20), posição pedido_confirmado: abaixo da confirmação e da
+            lista. Só cidade e serviço; nunca dado pessoal. */}
+        <AnuncioNativo posicao="pedido_confirmado" cidade={cidadeSel || null} servico={slug} />
       </div>
     );
   }

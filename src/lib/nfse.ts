@@ -10,13 +10,18 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 
-export type OrigemNota = "PAGAMENTO_AVULSO" | "MENSALIDADE";
+export type OrigemNota = "PAGAMENTO_AVULSO" | "MENSALIDADE" | "RECARGA_ANUNCIO";
 
 /**
  * Registra (idempotente) a pendência de NFS-e de um pagamento confirmado. `paymentId` é único: repetir o
  * webhook não duplica. Estado inicial PENDENTE = aguardando emissão manual pelo contador. Devolve se criou agora.
+ * Fase 20: a recarga de anúncio (RECARGA_ANUNCIO) não tem profissional — tem anuncianteId; nesse caso
+ * professionalId fica nulo. As origens antigas continuam com professionalId.
  */
-export async function registrarNotaFiscal(db: Db, dados: { origem: OrigemNota; paymentId: string; valorCentavos: number; professionalId: string }): Promise<boolean> {
-  const r = await db.notaFiscal.createMany({ data: [{ ...dados, estado: "PENDENTE" }], skipDuplicates: true });
+export async function registrarNotaFiscal(db: Db, dados: { origem: OrigemNota; paymentId: string; valorCentavos: number; professionalId?: string | null; anuncianteId?: string | null }): Promise<boolean> {
+  const r = await db.notaFiscal.createMany({ data: [{
+    origem: dados.origem, paymentId: dados.paymentId, valorCentavos: dados.valorCentavos,
+    professionalId: dados.professionalId ?? null, anuncianteId: dados.anuncianteId ?? null, estado: "PENDENTE",
+  }], skipDuplicates: true });
   return r.count > 0;
 }

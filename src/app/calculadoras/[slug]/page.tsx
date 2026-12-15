@@ -8,6 +8,7 @@ import { Calculadora } from "../../../components/Calculadora";
 import { JsonLd } from "../../../components/JsonLd";
 import { AdSlot } from "../../../components/AdSlot";
 import { CalculadoraQuantidade } from "../../../components/CalculadoraQuantidade";
+import AnuncioNativo from "../../../components/AnuncioNativo";
 import { DicasDeUso, PerguntasFrequentes } from "../../../components/BlocosDeConteudo";
 import { QUANTIDADES, getQuantidade, padroes, type CalcQuantidade } from "../../../lib/quantidades";
 import { CONTEUDO_QUANTIDADE } from "../../../lib/quantidades/conteudo";
@@ -72,6 +73,10 @@ export default async function CalculadoraPage({ params }: { params: Promise<{ sl
         </p>
         <Link href="/metodologia" className="mt-3 inline-block font-semibold text-accent-dark underline">Como calculamos e quais são os limites</Link>
       </div>
+
+      {/* Anúncio nativo "Patrocinado" (fase 20), posição servico: "Oferecido por" para patrocínio de
+          categoria (1 por serviço) e CPC quando não houver patrocinador. Só aparece se houver peça. */}
+      <AnuncioNativo posicao="servico" servico={servico.slug} />
 
       <Calculadora servico={servico} ufs={UFS} cidades={CIDADES} afiliados={afiliados} />
 

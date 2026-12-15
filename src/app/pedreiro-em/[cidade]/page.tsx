@@ -8,6 +8,7 @@ import { calcReboco, calcMuro, calcPintura } from "../../../lib/calc/engines";
 import { brlFmt } from "../../../lib/format";
 import { JsonLd } from "../../../components/JsonLd";
 import { CalculadoraCidade } from "../../../components/CalculadoraCidade";
+import AnuncioNativo from "../../../components/AnuncioNativo";
 import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
 import { CadastroProfissional } from "../../../components/CadastroProfissional";
 import { propostaFormulario, fraseCobrancaCurta } from "../../../lib/proposta";
@@ -154,6 +155,9 @@ export default async function CidadePage({ params }: { params: Promise<{ cidade:
         <div className="mt-5">
           <CalculadoraCidade servicos={oficio.servicos} uf={uf} cidadesDaUF={cidadesDaUF} cidade={c.slug} afiliados={afiliados} />
         </div>
+        {/* Anúncio nativo "Patrocinado" (fase 20), posição cidade: abaixo da calculadora. Só aparece se
+            houver peça; nunca altera a escolha/ordem de profissionais nem o roteamento de pedidos. */}
+        <AnuncioNativo posicao="cidade" cidade={c.slug} />
       </section>
 
       {perfisCidade.length === 0 && (

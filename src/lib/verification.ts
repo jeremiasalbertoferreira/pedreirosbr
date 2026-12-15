@@ -10,6 +10,7 @@ import { distribuirLeadModeloNovo } from "./modelo-novo";
 import { registrarEventoNegocio, type EntradaEvento } from "./metricas/eventos";
 import { iniciarEscopo, escopoClienteHabilitado } from "./escopo";
 import { marcarCandidatoCadastrado, vincularCandidatoPorRef } from "./captacao";
+import { confirmarEntradaAnunciante } from "./anuncios/anunciante";
 
 /**
  * A autorização de repasse viaja na própria mensagem que a pessoa envia.
@@ -119,6 +120,10 @@ export async function confirmarWhatsApp(sender: string, text: string): Promise<b
           ? `Cadastro confirmado no PedreirosBR, ${primeiroNome}! ${montarPerfil} Você marcou que quer receber os contatos de clientes da sua cidade. ${proposta}${proLinha} Para parar quando quiser, envie PARAR PEDIDOS.`
           : `Cadastro confirmado no PedreirosBR, ${primeiroNome}! ${montarPerfil} Quando quiser receber os contatos de clientes, envie RECEBER PEDIDOS. ${proposta}${proLinha}`;
       }
+    } else if (request.kind === "ANUNCIANTE_ENTRAR") {
+      // Anunciante (fase 20): ativa a conta e responde, na mesma conversa, com o link de acesso ao painel.
+      // Não toca em nenhum outro kind. Sem PII; sem mensagem que não seja resposta a esta.
+      response = await confirmarEntradaAnunciante(tx, request.data as Record<string, unknown>, whatsapp);
     } else {
       const lead = await tx.lead.findUniqueOrThrow({ where: { id: data.leadId } });
       // Vale a autorização que o próprio dono do número enviou, não a caixa marcada no formulário.

@@ -5,6 +5,7 @@ import { campoVisivel, getQuantidade, padroes, validar, type ResultadoQ, type Va
 import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import { materiaisDaQuantidade } from "../lib/monetizacao/materiais";
 import { MateriaisParaObra } from "./MateriaisParaObra";
+import AnuncioNativo from "./AnuncioNativo";
 import { registrarTrafego, registrarEventoFunil } from "../lib/monetizacao/cliente";
 import { PedidoQuantidadeCta } from "./PedidoQuantidadeCta";
 
@@ -89,6 +90,9 @@ export function CalculadoraQuantidade({ slug, siteUrl, afiliados, ufs = [], cida
             ))}
           </dl>
           {afiliados?.ativo && <MateriaisParaObra materiais={materiaisDaQuantidade(slug, valores, resultado)} afiliados={afiliados} calculadora={slug} />}
+          {/* Anúncio nativo "Patrocinado" (fase 20), posição materiais na calculadora de quantidade (sem
+              porte: o cálculo de quantidade não tem valor estimado). Só aparece se houver peça. */}
+          <AnuncioNativo posicao="materiais" servico={slug} />
           <div className="mt-5 rounded-2xl bg-ink p-5 text-paper sm:p-6">
             <p className="font-display text-lg font-bold">Peça cotação desta lista</p>
             <ul className="mt-2 list-disc space-y-1 pl-5 text-sm text-paper/90">

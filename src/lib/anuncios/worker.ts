@@ -1,0 +1,102 @@
+/**
+ * Tarefas periódicas da vitrine de anúncios (fase 20), chamadas pelo worker interno:
+ *  - renovação de patrocínio no fim do período (debita se renovacaoAutomatica e saldo; senão SEM_SALDO);
+ *  - agregação diária de AnuncioEvento em AnuncioMetricaDia (idempotente, valores absolutos);
+ *  - limpeza de eventos brutos > 90 dias;
+ *  - reconciliação: recarga EMITIDA há > 7 dias sem pagamento → só MARCA (FALHOU), nunca chama o Asaas.
+ * A virada do orçamento diário é automática: o gasto é medido por dia (America/Sao_Paulo) a partir dos eventos.
+ */
+import { prisma } from "../db";
+import { PATROCINIO_PERIODO_DIAS, diaSaoPaulo } from "./config";
+import { debitarMensal } from "./saldo";
+
+function inicioDoDiaSP(dia: string): Date {
+  const [a, m, d] = dia.split("-").map(Number);
+  return new Date(Date.UTC(a, m - 1, d, 3, 0, 0));
+}
+
+/** Renova patrocínios cujo período terminou. Idempotente por campanha+novo período. */
+export async function renovarPatrociniosDevidos(agora: Date = new Date()): Promise<number> {
+  const devidos = await prisma.anuncioCampanha.findMany({
+    where: { tipo: { in: ["PATROCINIO_LOCAL", "PATROCINIO_CATEGORIA"] }, status: "ATIVA", periodoFim: { not: null, lte: agora } },
+    take: 200,
+  });
+  let renovados = 0;
+  for (const c of devidos) {
+    if (!c.renovacaoAutomatica) {
+      await prisma.anuncioCampanha.updateMany({ where: { id: c.id, status: "ATIVA" }, data: { status: "SEM_SALDO" } });
+      continue;
+    }
+    const preco = c.precoMensalCentavos ?? 0;
+    const novoInicio = c.periodoFim ?? agora;
+    const novoFim = new Date(novoInicio.getTime() + PATROCINIO_PERIODO_DIAS * 86400000);
+    const ref = `${c.id}:${diaSaoPaulo(novoInicio)}`;
+    const deb = await debitarMensal(c.anuncianteId, preco, ref);
+    if (!deb.ok) {
+      await prisma.anuncioCampanha.updateMany({ where: { id: c.id, status: "ATIVA" }, data: { status: "SEM_SALDO" } });
+      continue;
+    }
+    await prisma.anuncioCampanha.updateMany({ where: { id: c.id, status: "ATIVA" }, data: { periodoInicio: novoInicio, periodoFim: novoFim } });
+    renovados++;
+  }
+  return renovados;
+}
+
+/** Agrega os eventos dos últimos dias completos em AnuncioMetricaDia (valores absolutos; idempotente). */
+export async function agregarMetricasDia(agora: Date = new Date()): Promise<number> {
+  const hoje = diaSaoPaulo(agora);
+  let gravados = 0;
+  for (let i = 1; i <= 3; i++) {
+    const dia = diaSaoPaulo(new Date(inicioDoDiaSP(hoje).getTime() - i * 86400000));
+    const inicio = inicioDoDiaSP(dia);
+    const fim = new Date(inicio.getTime() + 86400000);
+    const eventos = await prisma.anuncioEvento.groupBy({
+      by: ["campanhaId", "posicao", "cidadeSlug", "tipo"],
+      where: { createdAt: { gte: inicio, lt: fim } },
+      _count: { _all: true }, _sum: { custoCentavos: true },
+    });
+    // Reduz por (campanha, posicao, cidade) somando por tipo.
+    const mapa = new Map<string, { campanhaId: string; posicao: string; cidadeSlug: string; impressoes: number; cliques: number; contatos: number; gasto: number }>();
+    for (const e of eventos) {
+      const cidade = e.cidadeSlug ?? "";
+      const k = `${e.campanhaId}|${e.posicao}|${cidade}`;
+      const cur = mapa.get(k) ?? { campanhaId: e.campanhaId, posicao: e.posicao, cidadeSlug: cidade, impressoes: 0, cliques: 0, contatos: 0, gasto: 0 };
+      if (e.tipo === "impressao") cur.impressoes += e._count._all;
+      else if (e.tipo === "clique") { cur.cliques += e._count._all; cur.gasto += e._sum.custoCentavos ?? 0; }
+      else if (e.tipo === "contato") cur.contatos += e._count._all;
+      mapa.set(k, cur);
+    }
+    for (const v of mapa.values()) {
+      await prisma.anuncioMetricaDia.upsert({
+        where: { dia_campanhaId_posicao_cidadeSlug: { dia, campanhaId: v.campanhaId, posicao: v.posicao, cidadeSlug: v.cidadeSlug } },
+        create: { dia, campanhaId: v.campanhaId, posicao: v.posicao, cidadeSlug: v.cidadeSlug, impressoes: v.impressoes, cliques: v.cliques, contatos: v.contatos, gastoCentavos: v.gasto },
+        update: { impressoes: v.impressoes, cliques: v.cliques, contatos: v.contatos, gastoCentavos: v.gasto },
+      }).catch(() => {});
+      gravados++;
+    }
+  }
+  return gravados;
+}
+
+/** Remove eventos brutos com mais de 90 dias (os agregados diários são permanentes). */
+export async function limparEventosAntigos(agora: Date = new Date()): Promise<number> {
+  const r = await prisma.anuncioEvento.deleteMany({ where: { createdAt: { lt: new Date(agora.getTime() - 90 * 86400000) } } });
+  return r.count;
+}
+
+/** Recarga EMITIDA há mais de 7 dias sem pagamento → FALHOU (só marca; não chama o Asaas). */
+export async function reconciliarRecargasAntigas(agora: Date = new Date()): Promise<number> {
+  const r = await prisma.anuncioRecarga.updateMany({
+    where: { estado: "EMITIDA", criadaEm: { lt: new Date(agora.getTime() - 7 * 86400000) } },
+    data: { estado: "FALHOU" },
+  });
+  return r.count;
+}
+
+/** Roda todas as tarefas de anúncios. Nunca lança (engole erros internamente). */
+export async function rodarWorkerAnuncios(agora: Date = new Date()): Promise<void> {
+  try { await renovarPatrociniosDevidos(agora); } catch { /* não quebra o worker */ }
+  try { await agregarMetricasDia(agora); } catch { /* idem */ }
+  try { await limparEventosAntigos(agora); } catch { /* idem */ }
+  try { await reconciliarRecargasAntigas(agora); } catch { /* idem */ }
+}
