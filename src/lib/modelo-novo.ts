@@ -502,7 +502,8 @@ async function comprometerEntrega(
           : {};
         // Preço por tamanho da obra (fase 19): o profissional vê o porte e o preço ANTES de aceitar. O texto
         // do porte viaja no payload da oferta; a mensagem o mostra no envio (ver outbox).
-        const portePayload = preco.info?.porte ? { porteTexto: descricaoPorte(preco.info.porte) } : {};
+        const comEstimativa = typeof (lead.resultado as { valorMaxCentavos?: unknown } | null)?.valorMaxCentavos === "number";
+        const portePayload = preco.info?.porte ? { porteTexto: descricaoPorte(preco.info.porte, comEstimativa) } : {};
         await tx.outboundMessage.create({ data: {
           key: `oferta:${entrega.id}`, recipient: prof.whatsapp, kind: "OFERTA",
           // Preço vindo de precoDoContato (fase 19): por porte com PRECO_POR_PORTE=on; senão o fixo/experimento.

@@ -341,18 +341,19 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   // ASSINATURA" ou "QUERO" não altera cobrança, consentimento nem moderação. Imagem de quem não é
   // profissional confirmado simplesmente não gera ação (tratarFotoRecebida devolve false).
   if (media) {
-    // Foto do cliente no passo FOTOS do escopo (fase 11) tem PRECEDÊNCIA: a imagem de um número que também é
-    // profissional não vai para o portfólio quando pertence ao pedido em curso. Sem escopo ativo no passo
-    // FOTOS, a imagem segue para o portfólio do perfil (fase 8); de quem não é nenhum dos dois, é ignorada.
-    if (await tratarFotoEscopo(de, media, mensagemId)) return;
     // Selo em conferência (fase 19): a identidade é conferida pela equipe NA CONVERSA; o sistema NÃO recebe
-    // nem guarda foto de documento. Se quem tem um selo em conferência manda imagem ao número oficial,
-    // orienta e NÃO baixa nem guarda a imagem no portfólio.
+    // nem guarda foto de documento. Se quem tem um selo em conferência manda QUALQUER imagem ao número
+    // oficial, orienta e NÃO baixa, guarda nem repassa — ANTES de qualquer handler de mídia (escopo/portfólio),
+    // inclusive para um número que também tenha um pedido de cliente no passo FOTOS.
     const nac = de.slice(2);
     if (await numeroComSeloEmConferencia([canonicoWhatsApp(nac), nac, de])) {
       await orientarUmaVezPorHora(de, "selo-doc", "Para o selo de identidade, não é preciso enviar foto de documento por aqui — nossa equipe confere pela conversa e responde neste número. Não guardamos imagens de documento. Nada foi cobrado.");
       return;
     }
+    // Foto do cliente no passo FOTOS do escopo (fase 11) tem PRECEDÊNCIA: a imagem de um número que também é
+    // profissional não vai para o portfólio quando pertence ao pedido em curso. Sem escopo ativo no passo
+    // FOTOS, a imagem segue para o portfólio do perfil (fase 8); de quem não é nenhum dos dois, é ignorada.
+    if (await tratarFotoEscopo(de, media, mensagemId)) return;
     if (await tratarFotoRecebida(de, media, enviarMensagemTexto, texto, mensagemId)) return;
     return;
   }
@@ -415,7 +416,7 @@ async function processarResposta(de: string, texto: string, media?: MidiaImagem,
   if (tipoExtra) { await enviarMensagemTexto(de, await pedirExtra(profissional, tipoExtra)); return; }
   // SIM confirma um extra pendente (só age se houver um aguardando confirmação).
   if (ehComandoSimExtra(texto)) {
-    const resp = await confirmarExtraPendente(profissional);
+    const resp = await confirmarExtraPendente(profissional, msgTimestamp);
     if (resp) { await enviarMensagemTexto(de, resp); return; }
   }
 

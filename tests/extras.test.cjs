@@ -194,7 +194,7 @@ test('textos: com porte ligado, nada de "R$ 20 por cliente" fixo; aparece "de R$
   assert.match(proposta.fraseCobrancaCurta(), /R\$ 20 por cliente/);
 });
 
-test('grátis e assinatura seguem inalterados: 1 crédito/assinante = qualquer porte, sem cobrança', async () => {
+test('grátis segue inalterado: grátis entrega qualquer porte, sem cobrança', async () => {
   process.env.PEDIDOS_GRATIS_LIMITE = '1';
   await criarProfissional();
   await registrarEntrada(prisma, '5511999990001', new Date());
@@ -202,6 +202,45 @@ test('grátis e assinatura seguem inalterados: 1 crédito/assinante = qualquer p
   const r = await distribuirLeadModeloNovo(l.id);
   assert.equal(r.tipo, 'GRATIS'); // grátis entrega qualquer porte, sem cobrança
   assert.equal(paymentPosts().length, 0);
+});
+
+test('assinatura segue inalterada: assinante em dia recebe porte grande sem cobrança por cliente', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional({ status: 'assinante' });
+  await prisma.billingSubscription.create({ data: { professionalId: 'p1', territorySlug: 'sao-paulo-sp', environment: 'sandbox', state: 'READY', customerId: 'cus_test', subscriptionId: 'sub_test', activePaymentId: 'pay_sub' } });
+  const g = await criarLead();
+  await prisma.leadDelivery.create({ data: { leadId: g.id, professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE', entregueEm: new Date() } }); // esgota o grátis
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  const l = await criarLead({ resultado: { summary: 'grande', valorMaxCentavos: 900000 } });
+  const r = await distribuirLeadModeloNovo(l.id);
+  assert.equal(r.tipo, 'ASSINATURA');
+  assert.equal(paymentPosts().length, 0);
+  const d = await prisma.leadDelivery.findFirst({ where: { leadId: l.id } });
+  assert.equal(d.valorCentavos, null); // assinatura não cobra por contato, independentemente do porte
+});
+
+test('oferta paga por porte: o QUERO ESTE cobra EXATAMENTE o valor persistido (porte), não o env do momento', async () => {
+  process.env.PEDIDOS_GRATIS_LIMITE = '1';
+  await criarProfissional();
+  const g = await criarLead();
+  await prisma.leadDelivery.create({ data: { leadId: g.id, professionalId: 'p1', tipo: 'GRATIS', estado: 'ENTREGUE', entregueEm: new Date() } });
+  await registrarEntrada(prisma, '5511999990001', new Date());
+  const l = await criarLead({ resultado: { summary: 'médio', valorMaxCentavos: 200000 } });
+  await distribuirLeadModeloNovo(l.id); // porte médio → R$ 35 persistido
+  await processarOutbox();
+  process.env.PRECO_PORTE_MEDIO_CENTAVOS = '9000'; // mudar o env não pode mudar o que será cobrado
+  await webhook('QUERO ESTE', { id: 'q1' });
+  const post = paymentPosts()[0];
+  assert.ok(post, 'esperava a emissão do Pix');
+  assert.equal(post.body.value, 35); // valor persistido (R$ 35), não o novo env
+});
+
+test('PRECO_POR_PORTE=off com experimento ligado: preço por porte (comportamento de hoje), textos fixos', async () => {
+  process.env.PRECO_POR_PORTE = 'off';
+  await prisma.experimento.create({ data: { chave: 'preco_por_porte', ligado: true, percentualHoldout: 0 } });
+  const gra = await exp.precoDoContato(prisma, { id: 'z', resultado: { valorMaxCentavos: 900000 } }, 'p');
+  assert.equal(gra.valorCentavos, 5000); // experimento reativado com off → preço por porte
+  assert.match(proposta.fraseCobrancaCurta(), /R\$ 20 por cliente/); // texto volta ao fixo com off
 });
 
 // ===========================================================================
@@ -307,10 +346,20 @@ test('webhook estrito: customer divergente → REVIEW', async () => {
   assert.equal((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'REVIEW');
 });
 
-test('webhook estrito: paymentId divergente (mesma ref) → REVIEW', async () => {
+test('webhook: pagamento com paymentId que não é desta compra é ignorado (não ativa nem força REVIEW na linha errada)', async () => {
+  await criarProfissional({ publicado: true });
+  const e = await emitirExtra('DESTAQUE'); // paymentId = pay_1
+  // Um pagamento cuja ref aponta para esta compra, mas cujo paymentId NÃO é o gravado: não é correlação
+  // nossa → ignora. A compra não vira ATIVO nem REVIEW (não mexemos na linha errada).
+  await asaasExtra('PAYMENT_RECEIVED', 'ev-pid', { id: 'pay_outro', customer: 'cus_test', externalReference: `extra:${e.id}`, value: 29 });
+  assert.equal((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'AGUARDANDO_PAGAMENTO');
+});
+
+test('webhook estrito: ref ausente numa confirmação (mesmo paymentId) → REVIEW, sem ativar', async () => {
   await criarProfissional({ publicado: true });
   const e = await emitirExtra('DESTAQUE');
-  await asaasExtra('PAYMENT_RECEIVED', 'ev-pid', { id: 'pay_outro', customer: 'cus_test', externalReference: `extra:${e.id}`, value: 29 });
+  // paymentId confere, mas sem externalReference apontando para a compra: ativação exige o vínculo completo.
+  await asaasExtra('PAYMENT_RECEIVED', 'ev-noref', { id: e.paymentId, customer: 'cus_test', value: 29 });
   assert.equal((await prisma.extraCompra.findUnique({ where: { id: e.id } })).estado, 'REVIEW');
 });
 

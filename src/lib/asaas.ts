@@ -535,7 +535,9 @@ export async function cancelarCobrancaExtra(extraId: string): Promise<boolean> {
     if (result.deleted !== true || (result.id && result.id !== e.paymentId)) throw new Error("cancelamento_ambiguo");
     return true;
   } catch {
-    await prisma.extraCompra.update({ where: { id: extraId }, data: { estado: "REVIEW" } }).catch(() => {});
+    // Só marca REVIEW se a compra AINDA está aguardando pagamento: se o webhook ativou (ATIVO) entre a
+    // seleção e o DELETE, NÃO sobrescreve o benefício já pago. Conciliação humana resolve o resto.
+    await prisma.extraCompra.updateMany({ where: { id: extraId, estado: "AGUARDANDO_PAGAMENTO" }, data: { estado: "REVIEW" } }).catch(() => {});
     console.warn("[asaas] cancelamento de cobrança de extra requer reconciliacao");
     return false;
   }

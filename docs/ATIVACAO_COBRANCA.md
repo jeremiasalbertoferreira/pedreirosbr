@@ -12,7 +12,11 @@ por cidade"** (decisão do dono — ver `prompts/visao.md`). O modelo em produç
   **assinatura mensal** (`ASSINAR`, recebe todos sem pagar por contato). Ninguém é cobrado sem
   `QUERO ESTE`/`ASSINAR` explícito.
 - **Sem exclusividade:** um profissional por pedido (o consentimento do cliente é singular). Se houver
-  mais de um apto na cidade, o pedido vai a um só — assinante em dia primeiro, depois rodízio justo.
+  mais de um apto na cidade, o pedido vai a um só. Ordem entre os APTOS: quem comprou o extra de
+  **prioridade no raio** (fase 19) recebe a oferta primeiro; dentro de cada grupo (com e sem prioridade)
+  vale a ordem usual — mesma cidade antes de vizinha e rodízio justo (a assinatura não fura a fila; ela só
+  decide o TIPO da entrega). A prioridade nunca torna apto quem não é, não muda preço e não afeta o pedido
+  nominal nem o link /ir.
 - Pedido de cliente só é repassado dentro de **7 dias** (`JANELA_ENTREGA_DIAS`); depois expira e o
   telefone não vai a ninguém.
 

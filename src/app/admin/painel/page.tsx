@@ -272,7 +272,7 @@ export default async function PainelPage({ searchParams }: { searchParams: Promi
             <h3 className="text-sm font-semibold text-warning-dark">Pendências (reembolso manual / conferência)</h3>
             <ul className="mt-1 space-y-1 text-sm text-warning-dark">
               {extras.pendencias.map((p, i) => (
-                <li key={i}>{p.label} — {p.nome} ({p.cidade}) · {p.estado === "REEMBOLSO_PENDENTE" ? "reembolsar no Asaas" : "conferir"}{p.codigo ? ` · ${p.codigo}` : ""}</li>
+                <li key={i}>{p.label} — {p.nome} ({p.cidade}) · {p.estado === "REEMBOLSO_PENDENTE" ? "reembolsar no Asaas" : "conferir"}{p.ref ? ` · Pix ${p.ref}` : p.codigo ? ` · ${p.codigo}` : ""}</li>
               ))}
             </ul>
           </div>

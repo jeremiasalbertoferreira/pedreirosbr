@@ -179,14 +179,12 @@ async function processarCobrancaAvulsa(body: Event) {
   const payId = pay.id;
   const ref = typeof pay.externalReference === "string" ? pay.externalReference : null;
   // Extra do profissional (fase 19): externalReference "extra:<ExtraCompra.id>". Fluxo isolado — nunca
-  // libera telefone de cliente. Correspondência ESTRITA (paymentId, customer, valor, ambiente); senão REVIEW.
-  // Correlaciona pelo externalReference OU pelo paymentId gravado (um estorno/evento sem a ref ainda é nosso).
-  if (ref && ref.startsWith("extra:")) {
-    return processarPagamentoExtra(body, ref.slice("extra:".length));
-  }
+  // libera telefone de cliente. A COMPRA é identificada pelo paymentId gravado (autoritativo e único); se
+  // não houver, pela ref. A ATIVAÇÃO ainda exige que a ref aponte para ESTA compra (vínculo completo).
+  const refExtraId = ref && ref.startsWith("extra:") ? ref.slice("extra:".length) : null;
   const extraPorPagamento = await prisma.extraCompra.findFirst({ where: { paymentId: pay.id }, select: { id: true } });
-  if (extraPorPagamento) {
-    return processarPagamentoExtra(body, extraPorPagamento.id);
+  if (refExtraId || extraPorPagamento) {
+    return processarPagamentoExtra(body, extraPorPagamento?.id ?? refExtraId!, refExtraId);
   }
   // Correlaciona com uma cobrança NOSSA pelo paymentId gravado ou pelo externalReference (id da entrega).
   const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });
@@ -225,11 +223,14 @@ async function processarCobrancaAvulsa(body: Event) {
 }
 
 /**
- * Extra do profissional (fase 19): externalReference "extra:<id>". Ativa a compra SÓ com vínculo ESTRITO
- * (ExtraCompra existe, paymentId/cliente/valor/ambiente conferindo); senão REVIEW, sem ativar. Idempotente
- * via WebhookReceipt. Estorno/chargeback (PAYMENT_REFUNDED) desativa e registra. Nunca libera telefone.
+ * Extra do profissional (fase 19): externalReference "extra:<id>". A compra é identificada pelo paymentId
+ * (autoritativo); a ATIVAÇÃO exige o vínculo COMPLETO: paymentId + cliente + valor + ambiente conferindo E a
+ * externalReference apontando para ESTA compra (`extra:<id>`). Pagamento correlacionado a esta cobrança (mesmo
+ * paymentId) porém divergente → REVIEW, sem ativar. Evento sem correlação de paymentId com esta compra →
+ * ignora (não é nossa). Estorno (PAYMENT_REFUNDED) com o mesmo paymentId desativa (terminal). Idempotente via
+ * WebhookReceipt. Nunca libera telefone de cliente.
  */
-async function processarPagamentoExtra(body: Event, extraId: string) {
+async function processarPagamentoExtra(body: Event, extraId: string, refExtraId: string | null) {
   const pay = body.payment!;
   const e = await prisma.extraCompra.findUnique({ where: { id: extraId } });
   // Não é nossa (id desconhecido, conta compartilhada): ignora silenciosamente.
@@ -238,17 +239,24 @@ async function processarPagamentoExtra(body: Event, extraId: string) {
   const estornado = body.event === "PAYMENT_REFUNDED";
   if (!paid && !estornado) return NextResponse.json({ ok: true, ignorado: "evento_nao_utilizado" });
   const valorConfere = typeof pay.value === "number" && Math.round(pay.value * 100) === e.valorCentavos;
-  const vinculoExato = e.paymentId === pay.id && !!e.customerId && e.customerId === pay.customer &&
+  // Correlação autoritativa: o paymentId desta cobrança foi gravado nesta compra.
+  const mesmoPagamento = e.paymentId === pay.id;
+  const vinculoBase = mesmoPagamento && !!e.customerId && e.customerId === pay.customer &&
     valorConfere && e.environment === process.env.ASAAS_ENV; // conta compartilhada: ambiente precisa bater
+  // Ativar exige, além do vínculo, que a externalReference aponte para ESTA compra.
+  const refOk = refExtraId === e.id;
+  // Evento cuja cobrança NÃO é desta compra (paymentId diferente): não é correlação nossa → ignora.
+  if (!mesmoPagamento) return NextResponse.json({ ok: true, ignorado: "extra_sem_correlacao" });
   try {
     await processarUmaVez("asaas", body.id, async () => {
       if (estornado) {
-        if (vinculoExato) await desativarExtraPorEstorno(e.id);
+        if (vinculoBase) await desativarExtraPorEstorno(e.id);
         return;
       }
-      if (vinculoExato) return ativarPagamentoExtra(e.id);
-      // Divergência real com uma compra ainda pendente: REVIEW, sem ativar.
-      if (["AGUARDANDO_PAGAMENTO", "EMITINDO", "AGUARDANDO_CPF"].includes(e.estado)) {
+      if (vinculoBase && refOk) return ativarPagamentoExtra(e.id);
+      // Pagamento desta cobrança (mesmo paymentId) porém divergente (cliente/valor/ambiente/ref): REVIEW,
+      // sem ativar, SÓ enquanto a compra está em aberto (não mexe em estados terminais, p/ não colidir índice).
+      if (["AGUARDANDO_CONFIRMACAO", "AGUARDANDO_CPF", "EMITINDO", "AGUARDANDO_PAGAMENTO"].includes(e.estado)) {
         await prisma.extraCompra.update({ where: { id: e.id }, data: { estado: "REVIEW" } });
       }
     });

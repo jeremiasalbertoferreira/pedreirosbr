@@ -75,7 +75,9 @@ function porteCentavos(valor: string | undefined, padrao: number): number {
  * da fase 19: pequeno R$ 20, médio R$ 35, grande R$ 50. Teto de segurança por porte de R$ 200.
  */
 export function precosPorPorte(env: Env = process.env): { pequeno: number; medio: number; grande: number; piso: number } {
-  const piso = precoPorClienteCentavos(env);
+  // Piso = PRECO_POR_CLIENTE_CENTAVOS, porém NUNCA acima do teto de segurança no modo por porte: assim um
+  // piso mal configurado (ex.: R$ 250) não empurra todos os portes acima de R$ 200.
+  const piso = Math.min(precoPorClienteCentavos(env), TETO_PORTE_CENTAVOS);
   const comPiso = (v: number) => Math.max(piso, v);
   return {
     piso,
@@ -137,8 +139,15 @@ export function textoCobrancaPorCliente(env: Env = process.env): string {
   return `${textoPrecoPorCliente(env)} por cliente`;
 }
 
-/** Descrição do porte de um pedido para a oferta (ex.: "Obra média (estimativa entre R$ 1.500 e R$ 5.000)"). */
-export function descricaoPorte(porte: "pequeno" | "medio" | "grande"): string {
+/**
+ * Descrição do porte de um pedido para a oferta. A faixa MONETÁRIA só entra quando o porte veio de uma
+ * estimativa de valor (`comEstimativa`); quando veio da área ou da falta de dados, mostra só o tamanho —
+ * não afirma uma estimativa em reais que não existe.
+ */
+export function descricaoPorte(porte: "pequeno" | "medio" | "grande", comEstimativa = true): string {
+  if (!comEstimativa) {
+    return porte === "grande" ? "Obra grande" : porte === "medio" ? "Obra média" : "Obra pequena";
+  }
   switch (porte) {
     case "grande": return "Obra grande (estimativa de R$ 5.000 ou mais)";
     case "medio": return "Obra média (estimativa entre R$ 1.500 e R$ 5.000)";
