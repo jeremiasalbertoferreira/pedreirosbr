@@ -5,6 +5,7 @@ import { SITE_URL } from "../../../oficios";
 import { JsonLd } from "../../../components/JsonLd";
 import { AdSlot } from "../../../components/AdSlot";
 import { MateriaisParaObra } from "../../../components/MateriaisParaObra";
+import AnuncioNativo from "../../../components/AnuncioNativo";
 import { PerguntasFrequentes } from "../../../components/BlocosDeConteudo";
 import { faqJsonLd } from "../../../lib/conteudo/schema";
 import { lerConfigMonetizacao } from "../../../lib/monetizacao/config";
@@ -83,6 +84,9 @@ export default async function KitPage({ params }: { params: Promise<{ servico: s
         <h2 className="text-lg font-bold text-ink">Equipamentos de proteção (EPI)</h2>
         <MateriaisParaObra materiais={kit.epi.map(paraBusca)} afiliados={afiliados} calculadora={kit.servico} titulo="EPI" mostrarSemAfiliado notaRodape={NOTA_KIT} />
       </section>
+
+      {/* Anúncio nativo "Patrocinado" (fase 20), posição materiais do kit por serviço (contexto: serviço). */}
+      <AnuncioNativo posicao="materiais" servico={kit.servico} />
 
       <PerguntasFrequentes itens={kit.faq} />
 

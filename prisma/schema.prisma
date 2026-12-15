@@ -440,10 +440,14 @@ model WebhookReceipt {
 /// para emissão manual (Emissor Nacional). Ver src/lib/nfse.ts e docs/NFSE.md.
 model NotaFiscal {
   id             String   @id @default(cuid())
-  origem         String   // PAGAMENTO_AVULSO | MENSALIDADE
+  origem         String   // PAGAMENTO_AVULSO | MENSALIDADE | RECARGA_ANUNCIO
   paymentId      String   @unique
   valorCentavos  Int
-  professionalId String
+  // professionalId passou a ser NULO na fase 20: a recarga de anúncio (RECARGA_ANUNCIO) não tem
+  // profissional; tem anuncianteId. As notas antigas (PAGAMENTO_AVULSO/MENSALIDADE) continuam com
+  // professionalId preenchido. Ver docs/ANUNCIOS.md e docs/NFSE.md.
+  professionalId String?
+  anuncianteId   String?  // fase 20: preenchido só em RECARGA_ANUNCIO
   estado         String   @default("PENDENTE_CONFIG") // PENDENTE_CONFIG | PENDENTE | EMITIDA | ERRO | MANUAL
   numero         String?
   emitidaEm      DateTime?
@@ -702,4 +706,187 @@ model PainelSession {
   createdAt DateTime @default(now())
 
   @@index([expiresAt])
+}
+
+// ===========================================================================
+// Vitrine de anúncios autoatendida (fase 20). Tudo atrás de ADS_HABILITADO (servir) e
+// ADS_COBRANCA_HABILITADA (recarga), desligado por padrão. Nunca toca roteamento/distribuição/pedidos.
+// O anunciante nunca recebe dado pessoal de cliente. Ver docs/ANUNCIOS.md e src/lib/anuncios/.
+// ===========================================================================
+
+/// Empresa anunciante (só CNPJ). `codigo` é a identidade pública curta; o id interno nunca vai a URL pública.
+model Anunciante {
+  id                 String   @id @default(cuid())
+  codigo             String   @unique // público, curto, aleatório; nunca o id interno
+  cnpj               String   @unique // normalizado (14 chars, numérico ou alfanumérico em maiúsculas)
+  razaoSocial        String
+  nomeExibicao       String   // <= 40, o que aparece no anúncio
+  site               String?  // https, opcional
+  emailContato       String
+  whatsappResponsavel String  // canônico (DDD + número)
+  categoria          String   // enum de texto da lista permitida (src/lib/anuncios/categorias.ts)
+  status             String   @default("PENDENTE_VERIFICACAO") // PENDENTE_VERIFICACAO | ATIVO | SUSPENSO
+  verificadoEm       DateTime?
+  termosVersao       String
+  termosAceitosEm    DateTime
+  customerIdAsaas    String?
+  // Consulta pública de CNPJ (ADS_CONSULTA_CNPJ=brasilapi) falhou por rede no cadastro: fica pendente de
+  // conferência manual pelo operador. Padrão false (consulta desligada ou situação ATIVA confirmada).
+  cnpjConsultaPendente Boolean @default(false)
+  // Cache do saldo (centavos). A VERDADE é a soma do livro-razão (AnuncioLancamento); conferido em teste.
+  saldoCentavos      Int      @default(0)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+  criativos          AnuncioCriativo[]
+  campanhas          AnuncioCampanha[]
+  recargas           AnuncioRecarga[]
+  lancamentos        AnuncioLancamento[]
+  sessoes            AnuncianteSessao[]
+
+  @@index([status])
+}
+
+/// Sessão curta do painel do anunciante (2 h). Só o hash do cookie é guardado (como PerfilEditSession).
+model AnuncianteSessao {
+  tokenHash    String   @id
+  anuncianteId String
+  anunciante   Anunciante @relation(fields: [anuncianteId], references: [id], onDelete: Cascade)
+  csrfToken    String
+  expiresAt    DateTime
+  createdAt    DateTime @default(now())
+
+  @@index([anuncianteId])
+}
+
+/// Criativo (texto nativo + logo opcional). Edição de um aprovado volta à moderação.
+model AnuncioCriativo {
+  id           String   @id @default(cuid())
+  codigo       String   @unique
+  anuncianteId String
+  anunciante   Anunciante @relation(fields: [anuncianteId], references: [id], onDelete: Cascade)
+  titulo       String   // <= 40
+  texto        String   // <= 90
+  chamada      String   // "Ver ofertas" | "Fazer orçamento" | "Falar no WhatsApp" | "Visitar site"
+  destinoTipo  String   // site | whatsapp
+  destinoUrl   String
+  logo         Bytes?   // WebP reprocessado, <= ~300 KB
+  logoTamanho  Int?
+  status       String   @default("EM_ANALISE") // APROVADO | EM_ANALISE | REPROVADO
+  motivo       String?
+  checagens    Json?    // resultado das verificações automáticas (sem PII)
+  moderadoEm   DateTime?
+  moderadoPor  String?  // "auto" | "operador"
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+  campanhas    AnuncioCampanha[]
+
+  @@index([anuncianteId, status])
+}
+
+/// Campanha (CPC, patrocínio local ou de categoria).
+model AnuncioCampanha {
+  id                   String   @id @default(cuid())
+  codigo               String   @unique
+  anuncianteId         String
+  anunciante           Anunciante @relation(fields: [anuncianteId], references: [id], onDelete: Cascade)
+  criativoId           String
+  criativo             AnuncioCriativo @relation(fields: [criativoId], references: [id], onDelete: Restrict)
+  nome                 String
+  tipo                 String   // CPC | PATROCINIO_LOCAL | PATROCINIO_CATEGORIA
+  status               String   @default("RASCUNHO") // RASCUNHO | ATIVA | PAUSADA | SEM_SALDO | ENCERRADA
+  posicoes             String[] @default([]) // materiais | cidade | servico | pedido_confirmado
+  geoTipo              String   @default("BRASIL") // BRASIL | UF | CIDADE | RAIO
+  uf                   String?
+  cidadeSlug           String?
+  raioKm               Int?     // 0-100
+  servicos             String[] @default([]) // vazio = todos
+  portes               String[] @default([]) // vazio = todos
+  lanceCentavos        Int?     // CPC
+  orcamentoDiarioCentavos Int?  // CPC
+  precoMensalCentavos  Int?     // patrocínio, persistido na compra
+  periodoInicio        DateTime?
+  periodoFim           DateTime? // patrocínio; renovação de 30 dias
+  renovacaoAutomatica  Boolean  @default(true)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+  eventos              AnuncioEvento[]
+  metricas             AnuncioMetricaDia[]
+
+  @@index([tipo, status])
+  @@index([anuncianteId, status])
+  @@index([status, cidadeSlug])
+}
+
+/// Recarga de saldo pré-pago (Pix via Asaas). paymentId único (só quando emitida).
+model AnuncioRecarga {
+  id           String   @id @default(cuid())
+  anuncianteId String
+  anunciante   Anunciante @relation(fields: [anuncianteId], references: [id], onDelete: Restrict)
+  valorCentavos Int
+  estado       String   @default("CRIANDO") // CRIANDO | EMITIDA | PAGA | REVISAO | FALHOU
+  paymentId    String?  @unique
+  customerId   String?
+  environment  String?
+  invoiceUrl   String?
+  criadaEm     DateTime @default(now())
+  pagaEm       DateTime?
+
+  @@index([anuncianteId, criadaEm])
+  @@index([estado, criadaEm])
+}
+
+/// Livro-razão do saldo. Saldo = soma(valorCentavos). Nunca editado após criado. Índice único
+/// (tipo, referencia) para idempotência de crédito/débito. Positivo = crédito; negativo = débito.
+model AnuncioLancamento {
+  id           String   @id @default(cuid())
+  anuncianteId String
+  anunciante   Anunciante @relation(fields: [anuncianteId], references: [id], onDelete: Restrict)
+  tipo         String   // CREDITO_RECARGA | DEBITO_CLIQUE | DEBITO_MENSAL | ESTORNO | AJUSTE
+  valorCentavos Int     // crédito: +; débito: -
+  referencia   String?  // paymentId | id do clique | campanhaId+periodo (idempotência por (tipo, referencia))
+  saldoApos    Int
+  motivo       String?
+  createdAt    DateTime @default(now())
+
+  @@unique([tipo, referencia])
+  @@index([anuncianteId, createdAt])
+}
+
+/// Evento bruto de anúncio (90 dias). HMAC do visitante; NUNCA IP, nunca PII do cliente.
+model AnuncioEvento {
+  id            String   @id @default(cuid())
+  tipo          String   // impressao | clique | contato
+  campanhaId    String
+  campanha      AnuncioCampanha @relation(fields: [campanhaId], references: [id], onDelete: Cascade)
+  posicao       String
+  cidadeSlug    String?
+  servico       String?
+  custoCentavos Int      @default(0)
+  cobrado       Boolean  @default(false)
+  visitanteHash String?  // HMAC(ip+ua+dia); nunca o IP
+  // Idempotência do clique/contato por token (uso único para cobrança).
+  tokenRef      String?  @unique
+  createdAt     DateTime @default(now())
+
+  @@index([campanhaId, tipo, createdAt])
+  @@index([createdAt])
+  @@index([visitanteHash, campanhaId, createdAt])
+}
+
+/// Agregado diário permanente (America/Sao_Paulo). Único por dia+campanha+posição+cidade.
+model AnuncioMetricaDia {
+  id            String   @id @default(cuid())
+  dia           String   // YYYY-MM-DD em America/Sao_Paulo
+  campanhaId    String
+  campanha      AnuncioCampanha @relation(fields: [campanhaId], references: [id], onDelete: Cascade)
+  posicao       String
+  cidadeSlug    String   @default("")
+  impressoes    Int      @default(0)
+  cliques       Int      @default(0)
+  contatos      Int      @default(0)
+  gastoCentavos Int      @default(0)
+
+  @@unique([dia, campanhaId, posicao, cidadeSlug])
+  @@index([campanhaId, dia])
+  @@index([dia])
 }

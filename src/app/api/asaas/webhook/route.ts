@@ -5,6 +5,7 @@ import { getCidade } from "../../../../lib/data/cidades";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
 import { entregarPagamentoConfirmado, registrarPagamentoParaConciliacao } from "../../../../lib/modelo-novo";
 import { ativarPagamentoExtra, desativarExtraPorEstorno } from "../../../../lib/extras";
+import { processarRecargaAnuncio } from "../../../../lib/anuncios/webhook";
 import { registrarNotaFiscal } from "../../../../lib/nfse";
 import { assinaturaValorCentavos } from "../../../../lib/proposta";
 import { registrarEventoNegocio, type EntradaEvento } from "../../../../lib/metricas/eventos";
@@ -185,6 +186,24 @@ async function processarCobrancaAvulsa(body: Event) {
   const extraPorPagamento = await prisma.extraCompra.findFirst({ where: { paymentId: pay.id }, select: { id: true } });
   if (refExtraId || extraPorPagamento) {
     return processarPagamentoExtra(body, extraPorPagamento?.id ?? refExtraId!, refExtraId);
+  }
+  // Recarga de anúncio (fase 20): externalReference "anuncio:<AnuncioRecarga.id>". Ramo isolado — nunca
+  // credita sem vínculo exato e nunca toca os demais ramos. A recarga é identificada pelo paymentId gravado
+  // (autoritativo) ou pela ref. Idempotente via WebhookReceipt (processarUmaVez).
+  const refRecargaId = ref && ref.startsWith("anuncio:") ? ref.slice("anuncio:".length) : null;
+  const recargaPorPagamento = await prisma.anuncioRecarga.findFirst({ where: { paymentId: pay.id }, select: { id: true } });
+  if (refRecargaId || recargaPorPagamento) {
+    const caixa: { r: "ok" | "ignorado" | "retry" } = { r: "ignorado" };
+    try {
+      await processarUmaVez("asaas", body.id, async () => {
+        caixa.r = await processarRecargaAnuncio(body, body.event, recargaPorPagamento?.id ?? refRecargaId!, refRecargaId);
+      });
+    } catch {
+      console.error("[webhook/asaas] recarga de anúncio pendente; retry permitido");
+      return NextResponse.json({ ok: false }, { status: 503 });
+    }
+    if (caixa.r === "retry") return NextResponse.json({ ok: false }, { status: 503 });
+    return NextResponse.json({ ok: true });
   }
   // Correlaciona com uma cobrança NOSSA pelo paymentId gravado ou pelo externalReference (id da entrega).
   const entrega = await prisma.leadDelivery.findFirst({ where: { OR: [{ paymentId: pay.id }, ...(ref ? [{ id: ref }] : [])] } });

@@ -203,3 +203,10 @@ Não use `sem-conteudo` sozinho: quase todo o tráfego vem de páginas de cidade
 
 Nada disso foi aplicado no Coolify. O padrão do código continua `off`. Para montar o valor das variáveis: `grep -v '^#' docs/seo-index-cidades-sempre.txt | paste -sd, -` (o mesmo para a lista de noindex).
 
+
+## Anúncios próprios contextuais (fase 20)
+
+Além de AdSense e afiliados, o site tem uma **vitrine de anúncios autoatendida** para lojas/marcas de obra
+(patrocínio local, patrocínio de categoria e CPC), sempre identificada como "Patrocinado" e sem dado pessoal
+de cliente. É uma frente separada, atrás de `ADS_HABILITADO`/`ADS_COBRANCA_HABILITADA`, que nunca altera a
+escolha de profissional, o roteamento, os preços ao pedreiro nem as calculadoras. Ver **docs/ANUNCIOS.md**.

@@ -23,6 +23,10 @@ const PAGINAS_COBRANCA = [
   // Ferramentas do pedreiro (fase 10): área logada que mostra a oferta do Pro só com a cobrança ativa.
   'src/app/pedreiro/editar/page.tsx',
   'src/app/pedreiro/editar/orcamento/page.tsx',
+  // Vitrine de anúncios (fase 20): /anuncie mostra preços do config (reaisDeCentavos) quando a flag liga; dinâmica.
+  'src/app/anuncie/page.tsx',
+  // Painel do anunciante (fase 20): mostra saldo/extrato em reais (reaisDeCentavos); noindex e dinâmico.
+  'src/app/anuncie/painel/page.tsx',
 ];
 
 function arquivos(dir, filtro, acc = []) {

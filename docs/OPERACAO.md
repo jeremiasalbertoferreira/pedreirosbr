@@ -251,3 +251,11 @@ Fecha o ciclo da captação (ver [docs/CAPTACAO_SOB_DEMANDA.md](./CAPTACAO_SOB_D
   `metadata.phone_number_id`. O número de recrutamento tem fluxo **isolado** (não executa os comandos do
   oficial). O onboarding responde com o link `/para-pedreiros?ref=…&cidade=…&servico=…`, que pré-preenche o
   cadastro e vincula o candidato ao profissional.
+
+## Vitrine de anúncios (fase 20)
+
+Autoatendimento de anunciantes (lojas/marcas de obra). Desligada por padrão (`ADS_HABILITADO`); recarga Pix
+atrás de `ADS_COBRANCA_HABILITADA` + disjuntor. O painel do operador (`/admin/painel`, seção **Anúncios**) mostra
+o estado, a fila de criativos `EM_ANALISE` (aprovar/reprovar), as recargas em REVISAO, o saldo em custódia, a
+receita do mês e as top campanhas; suspender anunciante e devolver saldo também ficam ali. Detalhes, envs,
+como ligar, como moderar, como devolver saldo e SQL de leitura em **docs/ANUNCIOS.md**.

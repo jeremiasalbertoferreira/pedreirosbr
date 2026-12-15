@@ -13,6 +13,7 @@ import type { ConfigMonetizacao } from "../lib/monetizacao/config";
 import { materiaisDoServico } from "../lib/monetizacao/materiais";
 import { temKitDeMateriais } from "../lib/conteudo/kits";
 import { MateriaisParaObra } from "./MateriaisParaObra";
+import AnuncioNativo from "./AnuncioNativo";
 import { registrarTrafego, registrarEventoFunil } from "../lib/monetizacao/cliente";
 
 
@@ -181,6 +182,14 @@ export function Calculadora({ servico, ufs, cidades, ufInicial, cidadeInicial, a
               <span className="text-ink-soft"> — materiais, ferramentas e EPI para o serviço.</span>
             </p>
           )}
+          {/* Anúncio nativo "Patrocinado" (fase 20), posição materiais: depois do resultado/lista. Porte pelo
+              total estimado. Não altera cálculo, ordem de profissionais nem preço; só aparece se houver peça. */}
+          <AnuncioNativo
+            posicao="materiais"
+            cidade={cidadeSel || null}
+            servico={servico.slug}
+            porte={(() => { const t = ((resultado.totalMin + resultado.totalMax) / 2) * 100; return t < 500000 ? "pequeno" : t <= 3000000 ? "medio" : "grande"; })()}
+          />
           <details className="mt-4 rounded-xl bg-white p-4">
             <summary className="cursor-pointer text-sm font-semibold text-accent-dark">Ver lista de materiais ({resultado.materiais.length} itens)</summary>
             <ul className="mt-3 divide-y divide-ink/10 text-sm">
