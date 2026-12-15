@@ -3,6 +3,7 @@ import { getOficioAtivo, SITE_URL } from "../oficios";
 import { CIDADES } from "../lib/data/cidades";
 import { UFS } from "../lib/data/ufs";
 import { QUANTIDADES } from "../lib/quantidades";
+import { KITS_LISTA } from "../lib/conteudo/kits";
 import { cidadesIndexaveis } from "../lib/seo/indexacao";
 
 // Fase 13: o sitemap lista só as células indexáveis, decididas em runtime (indexavel + disjuntor
@@ -19,6 +20,8 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     { url: `${SITE_URL}/calculadoras`, priority: 0.9 },
     { url: `${SITE_URL}/orcamento`, priority: 0.9 },
     { url: `${SITE_URL}/quanto-cobrar`, priority: 0.8 },
+    { url: `${SITE_URL}/materiais`, priority: 0.7 },
+    { url: `${SITE_URL}/anuncie`, priority: 0.4 },
     { url: `${SITE_URL}/para-pedreiros`, priority: 0.8 },
     { url: `${SITE_URL}/metodologia`, lastModified: "2026-12-05", priority: 0.7 },
     { url: `${SITE_URL}/contato`, priority: 0.5 },
@@ -41,6 +44,13 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.6,
   }));
 
+  // Kits de materiais por serviço (fase 18): indexáveis, conteúdo próprio (consumo das calculadoras).
+  const materiais: MetadataRoute.Sitemap = KITS_LISTA.map((k) => ({
+    url: `${SITE_URL}/materiais/${k.servico}`,
+    changeFrequency: "monthly",
+    priority: 0.6,
+  }));
+
   // Cidades: SÓ as células indexáveis (fase 13) — a mesma função que decide o noindex da página.
   const indexaveis = await cidadesIndexaveis();
   const cidades: MetadataRoute.Sitemap = CIDADES.filter((c) => indexaveis.has(c.slug)).map((c) => ({
@@ -49,5 +59,5 @@ export default async function sitemap(): Promise<MetadataRoute.Sitemap> {
     priority: 0.7,
   }));
 
-  return [...estaticas, ...calculadoras, ...custoDaObra, ...cidades];
+  return [...estaticas, ...calculadoras, ...materiais, ...custoDaObra, ...cidades];
 }

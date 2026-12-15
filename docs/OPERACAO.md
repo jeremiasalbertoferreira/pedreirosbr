@@ -167,6 +167,12 @@ Como reverter: `SEO_NOINDEX_CIDADES=off` (ou remover a variável de build) e faz
 
 AdSense, afiliados e medição de origem ficam desligados por padrão. Variáveis, passo a passo para ligar e como ler a medição: [docs/MONETIZACAO.md](./MONETIZACAO.md).
 
+## Lista de materiais do pedido e kits (fase 18)
+
+A lista de materiais do pedido nasce **ligada** (o dono aprovou). Para **desligar** tudo que é dela — a linha no WhatsApp, o bloco da confirmação no site e a página pública — defina no Coolify `LISTA_COMPRAS_CLIENTE=off` (build e runtime) e redeploy. Com `off`, a página `/lista/[codigo]` passa a responder 404 mesmo para pedidos que já tinham token.
+
+A página `/lista/[codigo]` é `noindex,nofollow`, está em `Disallow: /lista/` no `robots.txt` e fica fora do sitemap; o `codigo` é um token aleatório de 256 bits (nunca o id do pedido). A lista fica disponível por 60 dias a partir do pedido (`LISTA_COMPRAS_DIAS` em `src/lib/lista-compras.ts`) e some quando a retenção LGPD anonimiza o pedido. Os kits `/materiais/[servico]` e o índice `/materiais` são páginas indexáveis de conteúdo próprio e não têm variável para desligar (são conteúdo, como as calculadoras). A página `/anuncie` ("Anuncie / Seja parceiro") é estática, indexável, sem formulário e não coleta dado pessoal. Detalhes em [docs/MONETIZACAO.md](./MONETIZACAO.md).
+
 ## Disjuntor da cobrança (fase 6)
 
 Decisão do dono (08/12/2026): a cobrança **continua ligada**. O disjuntor só existe para pausar rápido se

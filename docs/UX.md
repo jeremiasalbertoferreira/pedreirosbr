@@ -117,3 +117,12 @@ existentes que esta fase não deve quebrar:
 
 > `RESULTADO.md` (resumo da entrega) fica fora do versionamento por regra do projeto (`.git/info/exclude`);
 > por isso o rationale dos diferimentos vive aqui, no histórico.
+
+## Lista de materiais do pedido e kits (fase 18) — posição discreta
+
+A lista de materiais é **serviço**, não venda: útil, honesta, nunca insistente. Nada de pop-up, contagem regressiva ou mensagem extra.
+
+- **Bloco "Sua lista de materiais" na confirmação** (`src/components/ListaConfirmacao.tsx`): fica **abaixo** do botão de confirmar no WhatsApp, em cartão branco neutro (sem cor de destaque), para não competir com o CTA de confirmar. O link "Guardar a lista" leva à página `/lista/<codigo>`.
+- **Página `/lista/[codigo]`**: só a lista, o serviço, a cidade/UF e a data — nenhum dado pessoal. Aviso no topo ("Estimativa feita pela calculadora. Antes de comprar, confirme com o profissional…"). Botões de loja só quando há afiliado.
+- **Kits `/materiais/[servico]`**: três grupos (Materiais, Ferramentas, EPI), cada um reutilizando `MateriaisParaObra`. O `AdSlot` (quando ligado) vem **depois** do conteúdo e longe dos botões, como nas calculadoras.
+- **Linha no WhatsApp**: uma única linha no fim da resposta transacional ao CONFIRMAR, nunca uma mensagem à parte.

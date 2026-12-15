@@ -7,6 +7,11 @@ export type EventoParaEnviar = Partial<Omit<EventoTrafego, "tipo" | "pagina">> &
   pagina?: string;
 };
 
+/** Caminho da /lista carrega um token secreto: normaliza para "/lista" ANTES de sair do navegador. */
+function paginaSemToken(pagina: string): string {
+  return /^\/lista\/.+/.test(pagina) ? "/lista" : pagina;
+}
+
 export function registrarTrafego(evento: EventoParaEnviar) {
   try {
     if (!consentimentoAtual()?.medicao) return;
@@ -14,7 +19,8 @@ export function registrarTrafego(evento: EventoParaEnviar) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       keepalive: true,
-      body: JSON.stringify({ ...evento, pagina: evento.pagina ?? window.location.pathname }),
+      // O token da /lista nunca sai do navegador: colapsamos aqui e o servidor colapsa de novo (defesa em profundidade).
+      body: JSON.stringify({ ...evento, pagina: paginaSemToken(evento.pagina ?? window.location.pathname) }),
     }).catch(() => {});
   } catch {
     /* medição nunca pode quebrar a página */

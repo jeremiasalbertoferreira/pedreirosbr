@@ -27,7 +27,7 @@ const { UFS } = require('../src/lib/data/ufs.ts');
 test('all existing city URLs stay in the sitemap (fail-safe index); custo-da-obra UFs included; dates not fabricated', async () => {
   const sitemap = await require('../src/app/sitemap.ts').default();
   // Sem banco → fail-safe mantém todas as cidades indexadas; mais as 27 páginas de custo por UF (fase 13).
-  assert.equal(sitemap.length, 867 + 27 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+  assert.equal(sitemap.length, 867 + 2 + require('../src/lib/conteudo/kits.ts').KITS_LISTA.length + 27 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
   assert.equal(new Set(sitemap.map(x => x.url)).size, sitemap.length);
   for (const c of CIDADES) assert.ok(sitemap.some(x => x.url === `${SITE_URL}/pedreiro-em/${c.slug}`));
   for (const u of UFS) assert.ok(sitemap.some(x => x.url === `${SITE_URL}/custo-da-obra/${u.uf.toLowerCase()}`), u.uf);
@@ -187,7 +187,7 @@ test('indexação: modo off não aplica override de lista; fail-safe mantém tod
     for (const vars of [{}, { SEO_NOINDEX_CIDADES: 'off', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' }, { SEO_NOINDEX_CIDADES: 'talvez', SEO_NOINDEX_CIDADES_LISTA: 'osasco-sp' }]) {
       await comEnv(vars, async () => {
         const sitemap = await require('../src/app/sitemap.ts').default();
-        assert.equal(sitemap.length, 867 + 27 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+        assert.equal(sitemap.length, 867 + 2 + require('../src/lib/conteudo/kits.ts').KITS_LISTA.length + 27 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
         for (const c of CIDADES) assert.ok(sitemap.some(x => x.url === cidadeUrl(c.slug)));
         for (const c of CIDADES) {
           const meta = await page.generateMetadata({ params: Promise.resolve({ cidade: c.slug }) });
@@ -218,7 +218,7 @@ test('indexação: override por env (SEO_NOINDEX_CIDADES=lista) aplica noindex, 
     assert.match(html, /Calcule sua obra em Osasco/);
 
     const sitemap = await require('../src/app/sitemap.ts').default();
-    assert.equal(sitemap.length, 867 + 27 - 2 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
+    assert.equal(sitemap.length, 867 + 2 + require('../src/lib/conteudo/kits.ts').KITS_LISTA.length + 27 - 2 + require('../src/lib/quantidades/index.ts').QUANTIDADES.length);
     assert.equal(new Set(sitemap.map(x => x.url)).size, sitemap.length);
     assert.ok(!sitemap.some(x => x.url === cidadeUrl('osasco-sp') || x.url === cidadeUrl('curitiba-pr')));
     assert.ok(sitemap.some(x => x.url === cidadeUrl('sao-paulo-sp')));

@@ -104,7 +104,7 @@ export function CalculadoraQuantidade({ slug, siteUrl, afiliados, ufs = [], cida
             <p className="mt-3 text-xs text-paper/80">Abre o seu WhatsApp para você escolher a loja ou o profissional. Não coletamos seu número nesta página.</p>
           </div>
           {/* CTA (fase 7): pedir orçamento a um pedreiro com este cálculo (pedido já preenchido). */}
-          <PedidoQuantidadeCta slug={slug} valores={valores} ufs={ufs} cidades={cidades} />
+          <PedidoQuantidadeCta slug={slug} valores={valores} ufs={ufs} cidades={cidades} afiliados={afiliados} />
           <p className="mt-4 text-sm leading-relaxed text-ink-soft">
             Conta de quantidade, não orçamento. Confira as medidas no local e as especificações do produto antes de comprar.
           </p>

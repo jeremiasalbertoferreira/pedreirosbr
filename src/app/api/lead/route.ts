@@ -10,6 +10,9 @@ import { registrarEventoNegocio } from "../../../lib/metricas/eventos";
 import { getQuantidade, validar, type ValoresQ } from "../../../lib/quantidades";
 import { raioRoteamentoKm } from "../../../lib/roteamento";
 import { oficioDoServico } from "../../../oficios/especialidades";
+import { materiaisDaQuantidade, materiaisDoServico } from "../../../lib/monetizacao/materiais";
+import type { MaterialBusca } from "../../../lib/monetizacao/afiliados";
+import { gerarListaToken, listaComprasClienteAtiva } from "../../../lib/lista-compras";
 
 /** Origens aceitas da calculadora. "calculadora_cta" = veio do botão "Pedir orçamento…" (fase 7). */
 const ORIGENS_LEAD = new Set(["calculadora", "calculadora_cta"]);
@@ -17,7 +20,7 @@ const ORIGENS_LEAD = new Set(["calculadora", "calculadora_cta"]);
 /** Monta o resumo/serviço do pedido, recalculando NO SERVIDOR a partir das medidas recebidas. Devolve null
  *  se a calculadora/medidas forem inválidas. Dois tipos: serviço (preço) e quantidade (geometria). */
 function montarPedido(body: Record<string, unknown>, local: string, uf: UFData):
-  { servicoSlug: string; summary: string; materials: string; valorMaxCentavos?: number; areaM2?: number } | null {
+  { servicoSlug: string; summary: string; materials: string; valorMaxCentavos?: number; areaM2?: number; materiaisLista: MaterialBusca[] } | null {
   if (body.tipoCalc === "quantidade") {
     const q = typeof body.quantidadeSlug === "string" ? getQuantidade(body.quantidadeSlug) : undefined;
     if (!q) return null;
@@ -27,6 +30,8 @@ function montarPedido(body: Record<string, unknown>, local: string, uf: UFData):
     // Calculadora de quantidade (geometria) não estima preço; guarda a área quando houver, como sinal de porte.
     const area = Number((valores as Record<string, unknown>).area);
     return { servicoSlug: q.slug, summary: `${q.nome} em ${local}: ${r.principal.rotulo} — ${r.principal.valor}`, materials: r.lista.join("; "),
+      // Lista de materiais do pedido (fase 18): sempre montada NO SERVIDOR pela mesma função da calculadora.
+      materiaisLista: materiaisDaQuantidade(q.slug, valores, r),
       ...(Number.isFinite(area) && area > 0 ? { areaM2: area } : {}) };
   }
   const service = getOficioAtivo().servicos.find((s) => s.slug === body.servico);
@@ -37,6 +42,8 @@ function montarPedido(body: Record<string, unknown>, local: string, uf: UFData):
     servicoSlug: service.slug,
     summary: resultado ? resumoDoResultado(service, local, resultado) : `${service.nome} em ${local}`,
     materials: resultado ? materiaisDoResultado(resultado) : "",
+    // Lista de materiais do pedido (fase 18): do próprio resultado; vazio quando não há cálculo (pedido nominal).
+    materiaisLista: resultado ? materiaisDoServico(resultado) : [],
     // Sinal numérico de PORTE (fase 12): valor estimado (teto da faixa) e área efetiva, calculados no
     // servidor. Alimentam o experimento preco_por_porte (porteDoPedido). Só numéricos; nunca texto livre.
     ...(resultado ? { valorMaxCentavos: Math.round(resultado.totalMax * 100), areaM2: resultado.areaEfetiva } : {}),
@@ -69,10 +76,15 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ ok: false, error: "Confira a calculadora e as medidas." }, { status: 400 });
     }
     if (!await limitarPorIp(req, "lead", 20) || !await limitar(`lead:${whatsapp}`)) return NextResponse.json({ ok: false, error: "Muitas tentativas. Aguarde uma hora." }, { status: 429 });
-    const { servicoSlug, summary, materials, valorMaxCentavos, areaM2 } = pedido;
+    const { servicoSlug, summary, materials, valorMaxCentavos, areaM2, materiaisLista } = pedido;
+    // Lista de materiais do pedido (fase 18): só com cálculo, lista não vazia e o kill switch ligado.
+    // O token é aleatório (256 bits), nunca o id interno; é a chave da página pública /lista/[codigo].
+    const temLista = materiaisLista.length > 0 && listaComprasClienteAtiva();
+    const listaToken = temLista ? gerarListaToken() : null;
     const lead = await prisma.lead.create({ data: {
       servico: servicoSlug, territorySlug: city?.slug ?? `uf-${uf.uf.toLowerCase()}`, whatsapp, origem,
       descricao: autoriza ? summary : null,
+      ...(listaToken ? { listaToken } : {}),
       // Ofício do pedido derivado do serviço (fase 9), quando há correspondência confiável; senão null.
       oficio: oficioDoServico(servicoSlug),
       // Alcance autorizado (fase 9): congela o raio vigente, coerente com o texto de consentimento lido
@@ -80,14 +92,19 @@ export async function POST(req: NextRequest) {
       alcanceKm: city ? raioRoteamentoKm() : 0,
       // Guarda a versão aceita pelo cliente (v2 nova ou legada no período de transição), nunca uma fixa.
       consentAt: autoriza ? new Date() : null, consentVersion: body.consentVersion,
-      resultado: { summary, materials, ...(valorMaxCentavos !== undefined ? { valorMaxCentavos } : {}), ...(areaM2 !== undefined ? { areaM2 } : {}) },
+      resultado: { summary, materials, ...(valorMaxCentavos !== undefined ? { valorMaxCentavos } : {}), ...(areaM2 !== undefined ? { areaM2 } : {}),
+        // Lista estruturada (fase 18), fonte da página /lista e dos blocos: rótulo, termo, quantidade (texto), curto.
+        ...(temLista ? { materiaisLista } : {}) },
     } });
     // Funil (fase 7): pedido criado. Sem PII — só serviço, origem e se já tem cidade. Nunca bloqueia o fluxo.
     await registrarEventoNegocio({ tipo: "pedido_criado", territorySlug: lead.territorySlug, leadId: lead.id,
       dados: { servico: servicoSlug, origem, comCidade: !!city } });
     const verificationUrl = await criarVerificacao("LEAD", whatsapp,
       { leadId: lead.id, summary, materials, city: local, uf: uf.uf }, { autorizaContato: autoriza });
-    return NextResponse.json({ ok: true, verificationUrl, whatsappEnviado: false });
+    // Lista de materiais (fase 18): devolvida ao navegador só para o bloco discreto da confirmação (código +
+    // itens já montados no servidor). Nunca aceitamos lista vinda do cliente; esta é a mesma gravada no pedido.
+    return NextResponse.json({ ok: true, verificationUrl, whatsappEnviado: false,
+      ...(listaToken ? { lista: { codigo: listaToken, materiais: materiaisLista } } : {}) });
   } catch {
     return NextResponse.json({ ok: false, error: "Não foi possível preparar sua solicitação." }, { status: 400 });
   }

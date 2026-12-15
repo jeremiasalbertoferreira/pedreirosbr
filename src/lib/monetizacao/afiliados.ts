@@ -67,4 +67,15 @@ export const REL_AFILIADO = "sponsored nofollow noopener noreferrer";
 
 export const AVISO_AFILIADO =
   "Links de afiliado: se você comprar por eles, o PedreirosBR pode receber uma comissão, sem custo extra para você. " +
-  "Como Associado da Amazon, ganhamos com compras qualificadas. A busca leva à loja; preço, estoque e prazo são da loja e podem mudar.";
+  "A busca leva à loja; preço, estoque e prazo são da loja e podem mudar.";
+
+/**
+ * Frase exigida pelo Programa de Associados da Amazon. Aparece SOMENTE quando há link da Amazon no bloco
+ * (tag configurada) e NUNCA sem ele — a montagem do aviso é responsabilidade de quem renderiza (MateriaisParaObra).
+ */
+export const AVISO_AMAZON = "Como Associado da Amazon, ganhamos com compras qualificadas.";
+
+/** Monta o aviso do bloco: o aviso-base e, só quando há link da Amazon, a frase exigida pela Amazon. */
+export function avisoAfiliado(temAmazon: boolean): string {
+  return temAmazon ? `${AVISO_AFILIADO} ${AVISO_AMAZON}` : AVISO_AFILIADO;
+}
