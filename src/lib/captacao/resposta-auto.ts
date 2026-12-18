@@ -33,7 +33,8 @@ const INTERESSE_RE: RegExp[] = [
   /\bqueria\b/,
   /\baceito\b/,
   /\btenho interesse\b/,
-  /\binteresse\b/,
+  /\btenho sim\b/,
+  /\binteresse em\b/,      // "interesse em fazer o muro"
   /\binteressad/,          // interessado/interessada
   /\bpode mandar\b/,
   /\bpode enviar\b/,
@@ -45,16 +46,12 @@ const INTERESSE_RE: RegExp[] = [
   /\bme passa\b/,
   /\bcomo funciona\b/,
   /\bcomo faco\b/,
-  /\bcomo e\b/,
   /\bquero receber\b/,
   /\bquero saber\b/,
-  /\btenho sim\b/,
-  /\bclaro\b/,
-  /\bbora\b/,
-  /\bvamos\b/,
-  /\bperfeito\b/,
-  /\bcadastr/,             // cadastrar/cadastro
 ];
+// Tokens DELIBERADAMENTE fora da lista (fase 22, achado da revisão): `vamos`/`bora` casavam "já vamos te
+// atender" (autoresponder); `interesse`/`cadastro` soltos casavam menus automáticos. Interesse genuíno exige
+// expressão explícita (sim/quero/tenho interesse/pode mandar/como funciona/...).
 
 /** O texto expressa interesse humano claro? */
 export function ehInteresseGenuino(texto: string): boolean {
@@ -118,24 +115,34 @@ export interface ContextoResposta {
 
 /** Janela (s) em que uma saudação longa/rajada logo após o convite é tratada como automática. */
 export const JANELA_RAJADA_SEGUNDOS = 20;
+/** Janela (s) MUITO curta: resposta ambígua quase imediata ao convite é tratada como automática — pega a
+ *  PRIMEIRA mensagem de uma rajada (que a detecção por `rajada` só pegaria na 2ª). Interesse explícito
+ *  (sim/quero/...) continua preservado porque é avaliado antes. Suppressão é RECUPERÁVEL: uma resposta real
+ *  depois (fora da janela ou com interesse claro) volta a funcionar. */
+export const JANELA_RAJADA_IMEDIATA_SEGUNDOS = 8;
 /** A partir deste tamanho, uma mensagem sem sinal de interesse logo após o convite é "saudação longa". */
 export const TAMANHO_SAUDACAO_LONGA = 80;
 
 /**
  * Decisão central (fase 22): a resposta deve ser tratada como AUTOMÁTICA (não é interesse)?
  *
- * Ordem:
- *  1. Interesse genuíno claro → NUNCA automática (preserva "sim"/"quero"/"como funciona", mesmo rápido).
- *  2. Frase automática óbvia → automática.
+ * Ordem (achado da revisão: frase automática óbvia vence o interesse, para menus/saudações que citam
+ * "interesse"/"cadastro" não escaparem; o interesse genuíno só vale quando NÃO há marcador automático):
+ *  1. Frase automática óbvia (saudação/ausência/menu) → automática.
+ *  2. Interesse genuíno explícito, sem marcador automático → NÃO automática (preserva "sim"/"quero"/...).
  *  3. Logo após o convite (<= 20 s) e (rajada OU saudação longa) sem interesse → automática.
- *  4. Caso contrário → não automática (mantém o comportamento atual de tratar como interesse).
+ *  4. Resposta ambígua quase imediata (<= 8 s) após o convite → automática (1ª mensagem de rajada).
+ *  5. Caso contrário → não automática (mantém o comportamento de tratar como interesse).
  */
 export function ehRespostaAutomaticaWhatsapp(texto: string, contexto: ContextoResposta = {}): boolean {
-  if (ehInteresseGenuino(texto)) return false;            // (1) interesse sempre vence
-  if (ehRespostaAutomaticaObvia(texto)) return true;      // (2) conteúdo típico de autoresponder
+  const obvia = ehRespostaAutomaticaObvia(texto);
+  if (!obvia && ehInteresseGenuino(texto)) return false;  // (2) interesse só vence sem marcador automático
+  if (obvia) return true;                                  // (1) conteúdo típico de autoresponder
   const norm = normalizarTextoResposta(texto);
   const s = contexto.segundosDesdeConvite;
   const logoAposConvite = typeof s === "number" && s >= 0 && s <= JANELA_RAJADA_SEGUNDOS;
   if (logoAposConvite && (contexto.rajada === true || norm.length >= TAMANHO_SAUDACAO_LONGA)) return true; // (3)
-  return false;                                            // (4)
+  const quaseImediata = typeof s === "number" && s >= 0 && s <= JANELA_RAJADA_IMEDIATA_SEGUNDOS;
+  if (quaseImediata) return true;                          // (4) 1ª mensagem ambígua de uma rajada
+  return false;                                            // (5)
 }

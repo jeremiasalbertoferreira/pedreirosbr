@@ -22,7 +22,7 @@ const {
   enviarRecrutamento, enfileirarRecrutamentoPendente, processarRespostaRecrutamento, estadoRecrutamento,
   registrarStatusRecrutamento, reconciliarRecrutamentoEntrega,
 } = require('../src/lib/captacao/recrutamento.ts');
-const { vincularCandidatoPorRef, limparCaptacaoAntiga } = require('../src/lib/captacao/index.ts');
+const { vincularCandidatoPorRef, limparCaptacaoAntiga, montarListaOperadorAtualizada } = require('../src/lib/captacao/index.ts');
 const auto = require('../src/lib/captacao/resposta-auto.ts');
 const { processarOutbox } = require('../src/lib/outbox.ts');
 const { distribuirLeadModeloNovo } = require('../src/lib/modelo-novo.ts');
@@ -582,4 +582,93 @@ test('link de cadastro: falha no envio NÃO é engolida (REVIEW + linkStatus FAI
   const link = await prisma.outboundMessage.findFirst({ where: { kind: 'RECRUTAMENTO_LINK' } });
   assert.ok(link && link.state === 'REVIEW');
   assert.equal((await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } })).linkStatus, 'FAILED');
+});
+
+test('link de cadastro: reserva ANTES do envio e é idempotente por mensagem recebida (não reenvia no reprocesso)', async () => {
+  const lead = await criarLeadAberto();
+  await criarCandidato(lead.id, { telefone: '62991110245', codigo: 'idem1111' });
+  await processarRespostaRecrutamento('5562991110245', 'Sim', new Date(), 'wamid-abc');
+  await processarRespostaRecrutamento('5562991110245', 'Sim', new Date(), 'wamid-abc'); // mesmo id → não reenvia
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'RECRUTAMENTO_LINK' } }), 1);
+  assert.equal(callsRecrut().filter((c) => c.type === 'text').length, 1);
+});
+
+test('link de cadastro: callbacks delivered/read atualizam a auditoria do link no candidato', async () => {
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { telefone: '62991110250', codigo: 'linkd111' });
+  await processarRespostaRecrutamento('5562991110250', 'Sim');
+  const link = await prisma.outboundMessage.findFirst({ where: { kind: 'RECRUTAMENTO_LINK' } });
+  await registrarStatusRecrutamento(statusPayload(link.messageId, 'delivered'));
+  let row = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(row.linkStatus, 'DELIVERED');
+  assert.ok(row.linkEntregueEm && !row.linkLidoEm);
+  await registrarStatusRecrutamento(statusPayload(link.messageId, 'read'));
+  row = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(row.linkStatus, 'READ');
+  assert.ok(row.linkLidoEm);
+});
+
+test('callback READ precoce (antes do messageId salvo) preserva a LEITURA na reconciliação', async () => {
+  // MessageDelivery guarda READ; a reconciliação no envio não rebaixa para DELIVERED.
+  await prisma.messageDelivery.create({ data: { messageId: 'early-read-1', state: 'READ' } });
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { telefone: '62991110255', codigo: 'eread111', status: 'convidado', conviteMessageId: 'early-read-1', conviteStatus: 'SENT' });
+  await prisma.outboundMessage.create({ data: { key: `recrut:cand:${cand.id}`, recipient: cand.id, kind: 'RECRUTAMENTO', payload: { candidatoId: cand.id }, state: 'SENT', messageId: 'early-read-1' } });
+  await reconciliarRecrutamentoEntrega('early-read-1');
+  const row = await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } });
+  assert.equal(row.conviteStatus, 'READ'); // leitura preservada, não virou só DELIVERED
+  assert.ok(row.conviteLidoEm);
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `recrut:cand:${cand.id}` } })).state, 'DELIVERED');
+});
+
+test('callback failed TARDIO não rebaixa um convite já entregue/lido', async () => {
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { telefone: '62991110260', codigo: 'late1111' });
+  await enfileirarRecrutamentoPendente();
+  await processarOutbox({ incluirRecrutamento: true });
+  const job = await prisma.outboundMessage.findUnique({ where: { key: `recrut:cand:${cand.id}` } });
+  await registrarStatusRecrutamento(statusPayload(job.messageId, 'read'));
+  await registrarStatusRecrutamento(statusPayload(job.messageId, 'failed')); // tardio
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: job.key } })).state, 'DELIVERED'); // não rebaixou
+  assert.equal((await prisma.candidatoCaptacao.findUnique({ where: { id: cand.id } })).conviteStatus, 'READ');
+});
+
+test('resposta automática NÃO consome a cota: após 1 saudação automática + 3 "Sim", saem 3 links', async () => {
+  const lead = await criarLeadAberto();
+  const cand = await criarCandidato(lead.id, { telefone: '62991110265', codigo: 'cota1111' });
+  await enviarRecrutamento(cand.id); // registra contatadoEm (base do tempo/rajada)
+  await processarRespostaRecrutamento('5562991110265', 'Obrigado por entrar em contato, em breve retornaremos.', new Date(Date.now() + 60000));
+  for (let i = 0; i < 3; i++) await processarRespostaRecrutamento('5562991110265', 'Sim', new Date(Date.now() + (2 + i) * 3600000));
+  assert.equal(await prisma.outboundMessage.count({ where: { kind: 'RECRUTAMENTO_LINK' } }), 3); // cota intacta (3/24h)
+});
+
+// --------------------------------------------------------------------------
+// 15) Lista ao operador x estado do recrutamento (fase 22, integração com o banco)
+// --------------------------------------------------------------------------
+test('lista ao operador: adiado (teto/horário) aparece como "em fila"; recrutamento ligado', async () => {
+  const lead = await criarLeadAberto();
+  const c = await criarCandidato(lead.id, { telefone: '62991110270', codigo: 'fila1111' });
+  // Convite adiado: job RECRUTAMENTO PENDING (fora da janela/teto) — recrutamento ATIVO neste suite.
+  await prisma.outboundMessage.create({ data: { key: `recrut:cand:${c.id}`, recipient: c.id, kind: 'RECRUTAMENTO', payload: { candidatoId: c.id }, state: 'PENDING' } });
+  const r = await montarListaOperadorAtualizada(lead.id, [c.id]);
+  assert.ok(r && r.algumAutomatico && r.lista.includes('convite automático em fila'));
+  assert.ok(!r.lista.includes('wa.me/55')); // não induz contato manual
+});
+
+test('lista ao operador: recrutamento DESLIGADO deixa o pendente como manual', async () => {
+  process.env.CAPTACAO_RECRUTAMENTO_HABILITADO = 'false';
+  const lead = await criarLeadAberto();
+  const c = await criarCandidato(lead.id, { telefone: '62991110275', codigo: 'manu1111' });
+  await prisma.outboundMessage.create({ data: { key: `recrut:cand:${c.id}`, recipient: c.id, kind: 'RECRUTAMENTO', payload: { candidatoId: c.id }, state: 'PENDING' } });
+  const r = await montarListaOperadorAtualizada(lead.id, [c.id]);
+  assert.ok(r && r.algumAutomatico === false);
+  assert.ok(r.lista.includes('wa.me/55') && r.lista.includes('código manu1111'));
+});
+
+test('classificador: "Já vamos te atender" e menus com "interesse/cadastro" não passam como interesse', () => {
+  assert.equal(auto.ehRespostaAutomaticaWhatsapp('Já vamos te atender!'), true);
+  assert.equal(auto.ehRespostaAutomaticaWhatsapp('Obrigado pelo contato! Já vamos te atender.'), true);
+  assert.equal(auto.ehRespostaAutomaticaWhatsapp('Seja bem-vindo! Digite 1 para interesse ou 2 para cadastro.'), true);
+  // Interesse real segue preservado.
+  assert.equal(auto.ehRespostaAutomaticaWhatsapp('Tenho interesse, pode mandar'), false);
 });

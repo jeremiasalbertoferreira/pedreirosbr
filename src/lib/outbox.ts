@@ -16,6 +16,7 @@ import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
 import { detalhesEscopoParaProfissional, enfileirarFotosParaProfissional, escopoInterrompido } from "./escopo";
 import { enfileirarCaptacao, captacaoAtiva, captacaoAindaValida, montarListaOperadorAtualizada, CAPTACAO_RETENCAO_DIAS } from "./captacao";
+import { recrutamentoAtivo } from "./captacao/config";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -69,6 +70,9 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
       AND (kind <> 'BILLING' OR ${avisosFinanceirosHabilitados()})
       AND kind <> 'CAPTACAO'
       AND (kind <> 'RECRUTAMENTO' OR ${incluirRecrutamento})
+      -- Fase 22: CAPTACAO_OP também só drena no WORKER (incluirRecrutamento), DEPOIS de enfileirar/enviar os
+      -- convites de RECRUTAMENTO — assim o aviso nunca induz contato manual a quem será convidado automaticamente.
+      AND (kind <> 'CAPTACAO_OP' OR ${incluirRecrutamento})
     ORDER BY CASE
         WHEN kind IN ('OFERTA', 'LEAD') THEN 0
         WHEN kind = 'RECRUTAMENTO' THEN 1
@@ -135,13 +139,37 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }
-      // Fase 22: reavalia NO ENVIO o estado real do recrutamento de cada candidato (convite automático
-      // enviado, em fila/adiado, ou sem automático) para o aviso NÃO induzir contato em dobro. Só sobrescreve
-      // quando há pelo menos um convite automático; sem recrutamento, mantém o payload manual de sempre.
+      // Fase 22: reavalia NO ENVIO o estado real de cada candidato e REAPLICA as exclusões da captação
+      // original (opt-out/terminal/conteúdo limpo), usando os ids EXATOS gravados — nunca mistura candidatos
+      // de outros pedidos nem reexpõe o telefone do cliente, e nunca induz contato em dobro.
       let lista = payload.lista;
       let texto = payload.texto ?? "";
-      const atualizado = leadIdOp ? await montarListaOperadorAtualizada(leadIdOp).catch(() => null) : null;
-      if (atualizado && atualizado.algumAutomatico) { lista = atualizado.lista; texto = atualizado.texto; }
+      if (leadIdOp) {
+        const candidatoIds = Array.isArray((payload as Record<string, unknown>).candidatoIds)
+          ? ((payload as Record<string, unknown>).candidatoIds as string[]) : undefined;
+        let atualizado: Awaited<ReturnType<typeof montarListaOperadorAtualizada>> | null = null;
+        let falhou = false;
+        try { atualizado = await montarListaOperadorAtualizada(leadIdOp, candidatoIds); }
+        catch { falhou = true; }
+        if (falhou) {
+          // Com recrutamento ATIVO não dá para arriscar o payload manual possivelmente desatualizado: adia.
+          if (recrutamentoAtivo()) {
+            await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 5 * 60000) } });
+            processed++;
+            continue;
+          }
+          // Recrutamento desligado: o payload manual armazenado está correto; segue com ele.
+        } else if (atualizado) {
+          if (atualizado.vazio) {
+            // Nenhum candidato válido restou (todos saíram/limparam): não há a quem sugerir — descarta o aviso.
+            await prisma.outboundMessage.delete({ where: { key: job.key } });
+            processed++;
+            continue;
+          }
+          lista = atualizado.lista;
+          texto = atualizado.texto;
+        }
+      }
       const res = await enviarListaCaptacaoOperador(job.recipient, payload.servico, payload.cidadeUf, lista, payload.painelUrl);
       if (res.ok && res.messageId) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "SENT", messageId: res.messageId } });

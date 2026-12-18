@@ -86,6 +86,8 @@ export type EstadoConvite = "enviado" | "em_fila" | "nenhum";
 /** Candidato já persistido (tem código do operador) + o telefone para o link. */
 export interface CandidatoMensagem extends CandidatoBruto {
   codigo: string;
+  /** id da linha CandidatoCaptacao (fase 22): base dos candidatoIds do CAPTACAO_OP (reconstrução no envio). */
+  id?: string;
   /** Fase 22: estado do convite automático. Ausente = "nenhum" (comportamento manual de sempre). */
   conviteEstado?: EstadoConvite;
 }
@@ -177,15 +179,28 @@ function mensagemOperadorManual(d: DadosConvite, candidatos: CandidatoMensagem[]
   return montar(usados);
 }
 
-/** (B) Todos os candidatos já receberam/entraram em fila de convite automático pelo número de recrutamento. */
+/** Frase honesta do estado do conjunto automático: enviados, em fila, ou os dois. */
+function fraseEstadoAutomatico(automaticos: CandidatoMensagem[]): string {
+  const temEnviado = automaticos.some((c) => estadoDe(c) === "enviado");
+  const temFila = automaticos.some((c) => estadoDe(c) === "em_fila");
+  if (temEnviado && temFila) return "Os convites automáticos já foram enviados (alguns ainda na fila) pelo número de recrutamento.";
+  if (temFila) return "Os convites automáticos estão na fila e serão enviados pelo número de recrutamento.";
+  return "Os convites automáticos já foram enviados pelo número de recrutamento.";
+}
+
+/** (B) Todos os candidatos já estão no recrutamento automático (enviados e/ou em fila). */
 function mensagemOperadorTodosAuto(d: DadosConvite, automaticos: CandidatoMensagem[]): string {
   const cabecalho = [
     "PedreirosBR — operador: pedido sem profissional na cidade.",
     `Pedido: ${d.servico} em ${d.cidade}/${d.uf}${trechoPorte(d)}.`,
-    "Os convites automáticos já foram enviados pelo número de recrutamento. Você NÃO precisa abordar ninguém — é só aguardar o retorno dos candidatos.",
+    `${fraseEstadoAutomatico(automaticos)} Você NÃO precisa abordar ninguém — é só aguardar o retorno dos candidatos.`,
   ].join("\n");
   const blocos = automaticos.map((c, i) => `${i + 1}. ${c.nome} — ${linhaNota(c)} (${marcadorAuto(estadoDe(c))})`);
-  return [cabecalho, "", ...blocos].join("\n").trim().slice(0, LIMITE_MENSAGEM);
+  // Corta candidatos do fim se estourar; o cabeçalho nunca é cortado.
+  let usados = blocos.length;
+  const montar = (n: number) => [cabecalho, "", ...blocos.slice(0, n)].join("\n").trim();
+  while (usados > 0 && montar(usados).length > LIMITE_MENSAGEM) usados--;
+  return montar(usados);
 }
 
 /** (C) Parte no automático, parte para abordagem manual: separa claramente e só pede CONTATADO/RECUSOU dos manuais. */
@@ -194,12 +209,18 @@ function mensagemOperadorMisto(d: DadosConvite, automaticos: CandidatoMensagem[]
   const cabecalho = [
     "PedreirosBR — operador: pedido sem profissional na cidade.",
     `Pedido: ${d.servico} em ${d.cidade}/${d.uf}${trechoPorte(d)}.`,
-    "Parte dos candidatos já recebeu convite automático pelo número de recrutamento (NÃO reaborde esses). Os demais ficam para você chamar.",
+    "Parte dos candidatos já está no recrutamento automático pelo número de recrutamento (NÃO reaborde esses). Os demais ficam para você chamar.",
   ].join("\n");
-  const blocoAuto = ["Já no automático (não reabordar):",
-    ...automaticos.map((c, i) => `${i + 1}. ${c.nome} — ${linhaNota(c)} (${marcadorAuto(estadoDe(c))})`)].join("\n");
-  const blocoManual = ["Para você chamar:",
-    ...manuais.map((c, i) => `${i + 1}. ${c.nome} — ${linhaNota(c)} [${c.codigo}]\n${linkWaMe(c.telefone, convite)}`)].join("\n");
+  const linhasAuto = automaticos.map((c, i) => `${i + 1}. ${c.nome} — ${linhaNota(c)} (${marcadorAuto(estadoDe(c))})`);
+  const blocosManual = manuais.map((c, i) => `${i + 1}. ${c.nome} — ${linhaNota(c)} [${c.codigo}]\n${linkWaMe(c.telefone, convite)}`);
   const rodape = "Depois de falar com os que você chamou, marque aqui: CONTATADO <código> ou RECUSOU <código>.";
-  return [cabecalho, "", blocoAuto, "", blocoManual, "", rodape].join("\n").trim().slice(0, LIMITE_MENSAGEM);
+  // O cabeçalho, o bloco automático e o rodapé nunca são cortados; apenas candidatos MANUAIS do fim saem,
+  // nunca pela metade (preserva o link wa.me inteiro e as instruções de moderação).
+  let usados = blocosManual.length;
+  const montar = (n: number) => [
+    cabecalho, "", "Já no automático (não reabordar):", ...linhasAuto, "",
+    "Para você chamar:", ...blocosManual.slice(0, n), "", rodape,
+  ].join("\n").trim();
+  while (usados > 0 && montar(usados).length > LIMITE_MENSAGEM) usados--;
+  return montar(usados);
 }
