@@ -361,7 +361,7 @@ model TerritorySeat {
 model OutboundMessage {
   key String @id
   recipient String
-  kind String // TEXT | LEAD | INVITE | BILLING | OFERTA | ALERT | ALERT_FOTO | LEAD_FOTO | CAPTACAO | CAPTACAO_OP | RECRUTAMENTO
+  kind String // TEXT | LEAD | INVITE | BILLING | OFERTA | ALERT | ALERT_FOTO | LEAD_FOTO | CAPTACAO | CAPTACAO_OP | RECRUTAMENTO | RECRUTAMENTO_LINK
   payload Json
   state String @default("PENDING") // PENDING | SENDING | SENT | DELIVERED | REVIEW
   messageId String? @unique
@@ -648,6 +648,20 @@ model CandidatoCaptacao {
   // (?ref=) para pré-preencher e vincular. USO ÚNICO: é zerada ao vincular e na limpeza. Nunca expõe id
   // interno nem dado do cliente. O `codigo` continua sendo só do operador (CONTATADO/RECUSOU).
   conviteToken  String?  @unique
+  // Fase 22: auditoria de ENTREGA/LEITURA/FALHA do convite automático (RECRUTAMENTO) e do link de cadastro
+  // (RECRUTAMENTO_LINK), pelo número SEPARADO de recrutamento. Tudo aditivo e nullable; NÃO é PII do cliente
+  // (messageId é o id opaco da Meta da mensagem enviada ao candidato). Base do aviso ao operador sem induzir
+  // contato em dobro e do rastreio ponta a ponta. Limpos junto do conteúdo do Google (fase 16).
+  conviteMessageId String?  // id da mensagem (Meta) do convite automático
+  conviteStatus    String?  // SENT | DELIVERED | READ | FAILED
+  conviteEnviadoEm DateTime?
+  conviteEntregueEm DateTime?
+  conviteLidoEm    DateTime?
+  linkMessageId    String?  // id da mensagem (Meta) do link de cadastro enviado após a resposta
+  linkStatus       String?  // SENT | DELIVERED | READ | FAILED
+  linkEnviadoEm    DateTime?
+  linkEntregueEm   DateTime?
+  linkLidoEm       DateTime?
   // Fase 16: vínculo explícito com o cadastro quando o candidato vira profissional (status `cadastrado`).
   // A partir daí os dados vêm do cadastro (Professional), não do Google; o conteúdo do Google é removido.
   professionalId String?
@@ -690,6 +704,10 @@ model RecrutamentoContato {
   placeId      String?               // id estável do Google Places, quando conhecido (dedup por place)
   contatadoEm  DateTime?             // única tentativa de convite (null = não convidado)
   optOut       Boolean  @default(false) // SAIR/PARAR/NÃO QUERO/botão SAIR → nunca mais recebe recrutamento
+  // Fase 22: instante da última mensagem recebida deste telefone no número de recrutamento. Usado SÓ para
+  // detectar rajada (2+ mensagens em ~1-2 s, típica de resposta automática de WhatsApp Business). Não é PII
+  // (só um instante, atrelado ao hash do telefone). Aditivo e nullable.
+  ultimaRespostaEm DateTime?
   createdAt    DateTime @default(now())
   updatedAt    DateTime @updatedAt
 

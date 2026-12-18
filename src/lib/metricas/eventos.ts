@@ -51,6 +51,10 @@ export const TIPOS_EVENTO = [
   "recrutamento_falhou",
   "recrutamento_pulado",
   "recrutamento_optout",
+  // Fase 22 — rastreio do convite/link e filtro de resposta automática (sem PII)
+  "recrutamento_resposta_automatica",
+  "recrutamento_link_enviado",
+  "recrutamento_link_falhou",
   // Lista de materiais do pedido (fase 18) — oferecida na resposta ao CONFIRMAR do cliente, sem PII
   "lista_compras_oferecida",
   // Extras pagos do profissional (fase 19) — destaque/prioridade/selo, sem PII

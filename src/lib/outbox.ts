@@ -1,7 +1,7 @@
 import { prisma } from "./db";
 import type { OutboundMessage } from "@prisma/client";
 import { avisosFinanceirosHabilitados, enviarAvisoFinanceiro, enviarAvisoOperador, enviarAvisoOperadorFoto, enviarImagemWhatsApp, enviarMensagemTexto, enviarNovoLead, enviarConviteTerritorio, enviarPedidoDisponivel, enviarListaCaptacaoOperador, nomeModeloPedidoDisponivel, paraFormatoInternacional, whatsappConfigurado, type ResultadoEnvio } from "./whatsapp";
-import { enviarRecrutamento } from "./captacao/recrutamento";
+import { enviarRecrutamento, reconciliarRecrutamentoEntrega } from "./captacao/recrutamento";
 import { situacaoAvisoOperador, textoAvisoFotoLivre, type SituacaoCidadeOperador } from "./aviso-operador";
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
@@ -15,7 +15,8 @@ import { podeRepassar } from "./repasse";
 import { registrarEventoNegocio } from "./metricas/eventos";
 import { mensagensNaoTransacionaisSuspensas } from "./metricas/whatsapp-qualidade";
 import { detalhesEscopoParaProfissional, enfileirarFotosParaProfissional, escopoInterrompido } from "./escopo";
-import { enfileirarCaptacao, captacaoAtiva, captacaoAindaValida, CAPTACAO_RETENCAO_DIAS } from "./captacao";
+import { enfileirarCaptacao, captacaoAtiva, captacaoAindaValida, montarListaOperadorAtualizada, CAPTACAO_RETENCAO_DIAS } from "./captacao";
+import { recrutamentoAtivo } from "./captacao/config";
 
 /** Esperas, em minutos, antes da 2ª, 3ª e 4ª tentativa. Depois disso, REVIEW. */
 const ESPERAS_MIN = [1, 5, 30];
@@ -69,7 +70,14 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
       AND (kind <> 'BILLING' OR ${avisosFinanceirosHabilitados()})
       AND kind <> 'CAPTACAO'
       AND (kind <> 'RECRUTAMENTO' OR ${incluirRecrutamento})
-    ORDER BY CASE WHEN kind IN ('OFERTA', 'LEAD') THEN 0 ELSE 1 END, "createdAt" ASC LIMIT 10
+      -- Fase 22: CAPTACAO_OP também só drena no WORKER (incluirRecrutamento), DEPOIS de enfileirar/enviar os
+      -- convites de RECRUTAMENTO — assim o aviso nunca induz contato manual a quem será convidado automaticamente.
+      AND (kind <> 'CAPTACAO_OP' OR ${incluirRecrutamento})
+    ORDER BY CASE
+        WHEN kind IN ('OFERTA', 'LEAD') THEN 0
+        WHEN kind = 'RECRUTAMENTO' THEN 1
+        WHEN kind = 'CAPTACAO_OP' THEN 3
+        ELSE 2 END, "createdAt" ASC LIMIT 10
   `;
   let processed = 0;
   for (const job of pending) {
@@ -131,7 +139,38 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
         continue;
       }
-      const res = await enviarListaCaptacaoOperador(job.recipient, payload.servico, payload.cidadeUf, payload.lista, payload.painelUrl);
+      // Fase 22: reavalia NO ENVIO o estado real de cada candidato e REAPLICA as exclusões da captação
+      // original (opt-out/terminal/conteúdo limpo), usando os ids EXATOS gravados — nunca mistura candidatos
+      // de outros pedidos nem reexpõe o telefone do cliente, e nunca induz contato em dobro.
+      let lista = payload.lista;
+      let texto = payload.texto ?? "";
+      if (leadIdOp) {
+        const candidatoIds = Array.isArray((payload as Record<string, unknown>).candidatoIds)
+          ? ((payload as Record<string, unknown>).candidatoIds as string[]) : undefined;
+        let atualizado: Awaited<ReturnType<typeof montarListaOperadorAtualizada>> | null = null;
+        let falhou = false;
+        try { atualizado = await montarListaOperadorAtualizada(leadIdOp, candidatoIds); }
+        catch { falhou = true; }
+        if (falhou) {
+          // Com recrutamento ATIVO não dá para arriscar o payload manual possivelmente desatualizado: adia.
+          if (recrutamentoAtivo()) {
+            await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 5 * 60000) } });
+            processed++;
+            continue;
+          }
+          // Recrutamento desligado: o payload manual armazenado está correto; segue com ele.
+        } else if (atualizado) {
+          if (atualizado.vazio) {
+            // Nenhum candidato válido restou (todos saíram/limparam): não há a quem sugerir — descarta o aviso.
+            await prisma.outboundMessage.delete({ where: { key: job.key } });
+            processed++;
+            continue;
+          }
+          lista = atualizado.lista;
+          texto = atualizado.texto;
+        }
+      }
+      const res = await enviarListaCaptacaoOperador(job.recipient, payload.servico, payload.cidadeUf, lista, payload.painelUrl);
       if (res.ok && res.messageId) {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "SENT", messageId: res.messageId } });
         await reconciliarEntrega(res.messageId);
@@ -155,7 +194,7 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
         processed++;
         continue;
       }
-      const livre = await enviarMensagemTexto(job.recipient, payload.texto ?? "");
+      const livre = await enviarMensagemTexto(job.recipient, texto);
       await prisma.outboundMessage.update({ where: { key: job.key }, data: {
         state: livre.ok && livre.messageId ? "SENT" : "REVIEW", messageId: livre.messageId,
       } });
@@ -171,6 +210,9 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
       const r = await enviarRecrutamento(candId);
       if (r.tipo === "enviado") {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "SENT", messageId: r.messageId } });
+        // Fase 22: callback de entrega/leitura/falha pode ter chegado ANTES de o messageId ser gravado aqui.
+        // Reconcilia com MessageDelivery (persistido pelo callback) para refletir DELIVERED/REVIEW + auditoria.
+        if (r.messageId) await reconciliarRecrutamentoEntrega(r.messageId).catch(() => {});
       } else if (r.tipo === "falhou") {
         await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "REVIEW" } });
       } else if (r.tipo === "adiar") {
