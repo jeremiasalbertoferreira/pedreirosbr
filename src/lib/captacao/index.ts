@@ -21,7 +21,7 @@ import { COORDENADAS } from "../data/coordenadas";
 import { captacaoAtiva, captacaoCacheDias, captacaoModeloCobranca } from "./config";
 export { captacaoAtiva } from "./config";
 import { buscarPlaces, rankear, filtrarPorLocalidade, type CandidatoBruto, type CoordCidade } from "./places";
-import { mensagemOperador, listaCandidatosOperador, sanitizarParametroMeta, type CandidatoMensagem, type DadosConvite } from "./convite";
+import { mensagemOperador, listaCandidatosOperador, sanitizarParametroMeta, type CandidatoMensagem, type DadosConvite, type EstadoConvite } from "./convite";
 
 /** Estados de entrega que significam "já há profissional cuidando do pedido": não capta. */
 const ENTREGA_ATIVA = ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] as const;
@@ -166,6 +166,73 @@ async function montarPayloadOperadorDeDB(leadId: string): Promise<{ payload: Pay
     return d < min ? d : min;
   }, new Date());
   return { payload: montarPayloadOperador(dados, persistidosRank), conteudoObtidoEm };
+}
+
+/**
+ * Estado do convite automático de um candidato (fase 22), a partir do seu status e do estado do job
+ * RECRUTAMENTO no outbox. Prioriza o sinal mais forte: já respondeu (interessado) ou convite saiu
+ * (SENT/DELIVERED, ou status convidado sem job vivo) → "enviado"; PENDING/SENDING → "em_fila"; REVIEW
+ * (falha no envio) ou sem convite → "nenhum" (abordagem manual). Pura e exportada para teste.
+ */
+export function classificarEstadoConvite(status: string | undefined, jobState: string | undefined): EstadoConvite {
+  if (status === "interessado") return "enviado";
+  if (jobState === "SENT" || jobState === "DELIVERED") return "enviado";
+  if (jobState === "PENDING" || jobState === "SENDING") return "em_fila";
+  if (jobState === "REVIEW") return "nenhum";
+  if (status === "convidado") return "enviado";
+  return "nenhum";
+}
+
+/** Mapa candidatoId → estado do convite automático, lendo status do candidato e job recrut:cand:<id>. */
+export async function estadosConviteCandidatos(candidatoIds: string[]): Promise<Map<string, EstadoConvite>> {
+  const mapa = new Map<string, EstadoConvite>();
+  if (!candidatoIds.length) return mapa;
+  const [cands, jobs] = await Promise.all([
+    prisma.candidatoCaptacao.findMany({ where: { id: { in: candidatoIds } }, select: { id: true, status: true } }),
+    prisma.outboundMessage.findMany({ where: { key: { in: candidatoIds.map((id) => `recrut:cand:${id}`) } }, select: { key: true, state: true } }),
+  ]);
+  const statusPorId = new Map(cands.map((c) => [c.id, c.status]));
+  const jobPorId = new Map(jobs.map((j) => [j.key.slice("recrut:cand:".length), j.state]));
+  for (const id of candidatoIds) mapa.set(id, classificarEstadoConvite(statusPorId.get(id), jobPorId.get(id)));
+  return mapa;
+}
+
+/**
+ * Reconstrói a lista ao operador REFLETINDO o estado REAL do recrutamento de cada candidato no momento do
+ * envio (fase 22): convite automático enviado, em fila/adiado, ou sem automático (manual). Usada pelo outbox
+ * ao drenar CAPTACAO_OP — assim o aviso nunca induz contato em dobro. `algumAutomatico=false` quando nenhum
+ * candidato tem convite automático: o outbox então mantém o payload armazenado (comportamento manual idêntico
+ * ao de sempre). null quando não dá para reconstruir (sem cidade / sem candidato com conteúdo).
+ */
+export async function montarListaOperadorAtualizada(leadId: string): Promise<{ lista: string; texto: string; algumAutomatico: boolean } | null> {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+  if (!lead) return null;
+  const dados = dadosConviteDoLead(lead);
+  if (!dados) return null;
+  const rows = await prisma.candidatoCaptacao.findMany({
+    where: { territorySlug: dados.territorySlug, servico: dados.servicoSlug, status: { in: ["sugerido", "contatado", "convidado", "interessado"] }, telefone: { not: "" } },
+    orderBy: { updatedAt: "desc" }, take: 20,
+  });
+  if (!rows.length) return null;
+  const estados = await estadosConviteCandidatos(rows.map((c) => c.id));
+  const brutos = rows.map((c) => ({
+    placeId: c.placeId, nome: c.nome, telefone: c.telefone, celular: c.telefone.length === 11,
+    nota: c.nota, avaliacoes: c.avaliacoes, endereco: c.endereco, mapsUri: c.mapsUri,
+  })) as unknown as CandidatoBruto[];
+  const candidatos: CandidatoMensagem[] = rankear(brutos).map((c) => {
+    const row = rows.find((r) => r.placeId === c.placeId)!;
+    return {
+      placeId: row.placeId, nome: row.nome, telefone: row.telefone, celular: row.telefone.length === 11,
+      nota: row.nota, avaliacoes: row.avaliacoes, endereco: row.endereco, mapsUri: row.mapsUri,
+      codigo: row.codigo, conviteEstado: estados.get(row.id) ?? "nenhum",
+    };
+  });
+  const algumAutomatico = candidatos.some((c) => (c.conviteEstado ?? "nenhum") !== "nenhum");
+  return {
+    lista: listaCandidatosOperador(candidatos),
+    texto: mensagemOperador(dados, candidatos, captacaoModeloCobranca()).slice(0, 3900),
+    algumAutomatico,
+  };
 }
 
 /**
@@ -402,7 +469,12 @@ export const CAPTACAO_RETENCAO_DIAS = 30;
  * mas sem NENHUM dado do Google: nada de nome, telefone, nota, avaliações, endereço ou mapsUri. O `leadId`
  * também é desvinculado: aponta para o pedido do CLIENTE e não é uma chave de retenção do candidato.
  */
-const CONTEUDO_GOOGLE_APAGADO = { nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null, leadId: null, conviteToken: null } as const;
+const CONTEUDO_GOOGLE_APAGADO = {
+  nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null, leadId: null, conviteToken: null,
+  // Fase 22: zera também a auditoria do convite/link (ids da Meta e status/datas) — nada sobrevive aos 30 dias.
+  conviteMessageId: null, conviteStatus: null, conviteEnviadoEm: null, conviteEntregueEm: null, conviteLidoEm: null,
+  linkMessageId: null, linkStatus: null, linkEnviadoEm: null, linkEntregueEm: null, linkLidoEm: null,
+} as const;
 
 /** Tamanho máximo de cada lote da limpeza (evita um UPDATE/DELETE único gigante na 1ª execução). */
 const LOTE_LIMPEZA = 500;

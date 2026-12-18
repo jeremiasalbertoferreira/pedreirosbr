@@ -22,7 +22,7 @@ require.extensions['.ts'] = (module, filename) => {
 const { prisma } = require('../src/lib/db.ts');
 const places = require('../src/lib/captacao/places.ts');
 const convite = require('../src/lib/captacao/convite.ts');
-const { processarCaptacao, processarCaptacoesPendentes, captacaoAindaValida, dadosConviteDoLead, marcarCandidatoCadastrado, limparCaptacaoAntiga, recuperarListaOperador } = require('../src/lib/captacao/index.ts');
+const { processarCaptacao, processarCaptacoesPendentes, captacaoAindaValida, dadosConviteDoLead, marcarCandidatoCadastrado, limparCaptacaoAntiga, recuperarListaOperador, classificarEstadoConvite, montarListaOperadorAtualizada } = require('../src/lib/captacao/index.ts');
 const { lerComandoCaptacao, tratarComandoCaptacao } = require('../src/lib/captacao/moderacao.ts');
 const { processarOutbox } = require('../src/lib/outbox.ts');
 
@@ -943,4 +943,126 @@ test('dadosConviteDoLead deriva serviço, tamanho e faixa do pedido', async () =
   assert.equal(d.tamanho, '84 m²');
   assert.equal(d.faixaMinCentavos, 939800);
   assert.equal(d.faixaMaxCentavos, 1200800);
+});
+
+// --------------------------------------------------------------------------
+// 11) Aviso ao operador x recrutamento automático (fase 22): não induzir contato em dobro
+// --------------------------------------------------------------------------
+const candMsg = (over) => ({ placeId: over.placeId || 'p', nome: over.nome || 'Negócio', telefone: over.telefone || '62991110000',
+  celular: true, nota: 4.8, avaliacoes: 10, endereco: null, mapsUri: null, codigo: over.codigo || 'cod0abcd', conviteEstado: over.conviteEstado });
+
+test('classificarEstadoConvite: status e estado do job mapeiam para enviado/em_fila/nenhum', () => {
+  assert.equal(classificarEstadoConvite('interessado', undefined), 'enviado');
+  assert.equal(classificarEstadoConvite('convidado', undefined), 'enviado');
+  assert.equal(classificarEstadoConvite('sugerido', 'SENT'), 'enviado');
+  assert.equal(classificarEstadoConvite('sugerido', 'DELIVERED'), 'enviado');
+  assert.equal(classificarEstadoConvite('sugerido', 'PENDING'), 'em_fila');
+  assert.equal(classificarEstadoConvite('convidado', 'REVIEW'), 'nenhum'); // falha no envio → manual
+  assert.equal(classificarEstadoConvite('sugerido', undefined), 'nenhum');
+});
+
+test('listaCandidatosOperador: enviado/em fila sem wa.me nem código; manual mantém', () => {
+  const l = convite.listaCandidatosOperador([
+    candMsg({ placeId: 'p1', codigo: 'cod1', telefone: '62991110001', conviteEstado: 'enviado' }),
+    candMsg({ placeId: 'p2', codigo: 'cod2', telefone: '62991110002', conviteEstado: 'em_fila' }),
+    candMsg({ placeId: 'p3', codigo: 'cod3', telefone: '62991110003', conviteEstado: 'nenhum' }),
+  ]);
+  assert.ok(l.includes('convite automático enviado'));
+  assert.ok(l.includes('convite automático em fila'));
+  assert.ok(l.includes('código cod3'));
+  assert.equal((l.match(/wa\.me\/55/g) || []).length, 1); // só o manual tem link
+  assert.ok(!l.includes('cod1') && !l.includes('cod2')); // automáticos não expõem código de abordagem
+});
+
+test('listaCandidatosOperador: todos no automático ganham prefixo e nenhum wa.me', () => {
+  const l = convite.listaCandidatosOperador([
+    candMsg({ placeId: 'p1', codigo: 'cod1', telefone: '62991110001', conviteEstado: 'enviado' }),
+    candMsg({ placeId: 'p2', codigo: 'cod2', telefone: '62991110002', conviteEstado: 'enviado' }),
+  ]);
+  assert.ok(l.startsWith('[Convite automático já enviado]'));
+  assert.ok(!/wa\.me/.test(l));
+});
+
+test('mensagemOperador: todos no automático não pede CONTATADO nem "Nada foi enviado"', () => {
+  const d = { servico: 'Construção de muro', cidade: 'Goiânia', uf: 'GO', tamanho: '84 m²' };
+  const t = convite.mensagemOperador(d, [
+    candMsg({ placeId: 'p1', codigo: 'cod1', telefone: '62991110001', conviteEstado: 'enviado' }),
+    candMsg({ placeId: 'p2', codigo: 'cod2', telefone: '62991110002', conviteEstado: 'em_fila' }),
+  ]);
+  assert.ok(!/VOCÊ decide chamar/.test(t));
+  assert.ok(!/Nada foi enviado/.test(t));
+  assert.ok(!/CONTATADO/.test(t));
+  assert.ok(/convite autom/i.test(t));
+});
+
+test('mensagemOperador: misto separa automáticos e manuais; CONTATADO só para os manuais', () => {
+  const d = { servico: 'Construção de muro', cidade: 'Goiânia', uf: 'GO' };
+  const t = convite.mensagemOperador(d, [
+    candMsg({ placeId: 'p1', nome: 'Auto', codigo: 'cod1', telefone: '62991110001', conviteEstado: 'enviado' }),
+    candMsg({ placeId: 'p2', nome: 'Manual', codigo: 'cod2', telefone: '62991110002', conviteEstado: 'nenhum' }),
+  ]);
+  assert.ok(/CONTATADO/.test(t)); // há manual
+  assert.ok(t.includes('wa.me/5562991110002')); // link só do manual
+  assert.ok(!t.includes('wa.me/5562991110001')); // o automático não tem link
+  assert.ok(/não reabord/i.test(t));
+});
+
+test('mensagemOperador: nenhum automático mantém o texto manual de sempre', () => {
+  const d = { servico: 'Construção de muro', cidade: 'Goiânia', uf: 'GO' };
+  const t = convite.mensagemOperador(d, [candMsg({ placeId: 'p1', codigo: 'cod1', telefone: '62991110001' })]);
+  assert.ok(/VOCÊ decide chamar/.test(t));
+  assert.ok(/CONTATADO/.test(t));
+});
+
+test('montarListaOperadorAtualizada reflete o estado real: convidado→enviado, job PENDING→em fila, sugerido→manual', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await criarCandidato({ placeId: 'pe', codigo: 'ggg1abcd', telefone: '62991110001', status: 'convidado', leadId: lead.id });
+  const fila = await criarCandidato({ placeId: 'pf', codigo: 'ggg2abcd', telefone: '62991110002', status: 'sugerido', leadId: lead.id });
+  await criarCandidato({ placeId: 'pm', codigo: 'ggg3abcd', telefone: '62991110003', status: 'sugerido', leadId: lead.id });
+  await prisma.outboundMessage.create({ data: { key: `recrut:cand:${fila.id}`, recipient: fila.id, kind: 'RECRUTAMENTO', payload: { candidatoId: fila.id }, state: 'PENDING' } });
+  const r = await montarListaOperadorAtualizada(lead.id);
+  assert.ok(r && r.algumAutomatico);
+  assert.ok(r.lista.includes('convite automático enviado'));
+  assert.ok(r.lista.includes('convite automático em fila'));
+  assert.ok(r.lista.includes('código ggg3abcd')); // só o manual
+  assert.equal((r.lista.match(/wa\.me\/55/g) || []).length, 1);
+});
+
+test('montarListaOperadorAtualizada: sem convite automático → algumAutomatico=false (outbox mantém payload manual)', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await criarCandidato({ placeId: 'ps', codigo: 'hhh1abcd', telefone: '62991110004', status: 'sugerido', leadId: lead.id });
+  const r = await montarListaOperadorAtualizada(lead.id);
+  assert.ok(r && r.algumAutomatico === false);
+});
+
+test('CAPTACAO_OP no envio: aviso reflete convite automático enviado e não induz abordagem manual', async () => {
+  await criarCidade();
+  const lead = await criarPedido();
+  await criarCandidato({ placeId: 'pc', codigo: 'hhh2abcd', telefone: '62991110005', status: 'convidado', leadId: lead.id });
+  await prisma.outboundMessage.create({ data: { key: `captacao-op:lead:${lead.id}`, recipient: OWNER_NAC, kind: 'CAPTACAO_OP',
+    payload: { leadId: lead.id, servico: 'Construção de muro', cidadeUf: 'Goiânia/GO', lista: '1) X, wa.me/5562991110005, código hhh2abcd', painelUrl: 'http://x/admin/painel', texto: 'manual' }, state: 'PENDING' } });
+  await processarOutbox();
+  const envio = calls.find((c) => c.host === 'graph.facebook.com' && c.body && c.body.type === 'template' && String(c.body.template.name).startsWith('captacao_candidatos'));
+  assert.ok(envio);
+  const lista = envio.body.template.components[0].parameters[2].text;
+  assert.ok(lista.includes('convite automático'));
+  assert.ok(!lista.includes('wa.me/5562991110005')); // não induz contato em dobro
+  assert.equal((await prisma.outboundMessage.findUnique({ where: { key: `captacao-op:lead:${lead.id}` } })).state, 'SENT');
+});
+
+// --------------------------------------------------------------------------
+// 12) Cobertura: pedido origem "calculadora" dispara captação (ao contrário de link_pedreiro)
+// --------------------------------------------------------------------------
+test('pedido origem calculadora sem profissional apto dispara enfileirarCaptacao; link_pedreiro não capta', async () => {
+  await criarCidade();
+  const calc = await criarPedido({ origem: 'calculadora' });
+  await prisma.outboundMessage.create({ data: { key: `alert:lead:${calc.id}`, recipient: OWNER, kind: 'ALERT',
+    payload: { leadId: calc.id, city: 'Goiânia/GO', summary: 'Construção de muro em Goiânia' } } });
+  await processarOutbox();
+  assert.ok(await prisma.outboundMessage.findUnique({ where: { key: `captacao:lead:${calc.id}` } })); // CAPTACAO enfileirado
+  // Contato próprio (/ir): origem link_pedreiro nunca gera captação.
+  const prop = await criarPedido({ whatsapp: '11955559999', origem: 'link_pedreiro' });
+  assert.equal((await processarCaptacao(prop.id)).motivo, 'pedido_nao_apto');
 });
