@@ -457,6 +457,54 @@ curl -X POST https://pedreirosbr.com.br/api/lead \
 Resposta esperada: `{"ok":true,"whatsappEnviado":true,...}` — e a mensagem
 chega no número informado em segundos.
 
+## 11. Trocar de app ou de conta da Meta sem perder mensagem
+
+O webhook confere cada mensagem com a chave secreta do app (`WHATSAPP_APP_SECRET`) e só atende o
+`phone_number_id` que conhece. Chave desconhecida recebe **403**; ID desconhecido recebe **200 e a mensagem se
+perde**, sem reenvio da Meta. Por isso, durante a troca, o servidor pode aceitar dois de cada
+(`src/lib/whatsapp-transicao.ts`):
+
+| Variável | O que mais aceitar na entrada |
+|---|---|
+| `WHATSAPP_APP_SECRET_TRANSICAO` | chave secreta do outro app |
+| `WHATSAPP_PHONE_NUMBER_ID_TRANSICAO` | ID do número oficial na outra conta |
+| `WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID_TRANSICAO` | ID do número de recrutamento na outra conta |
+
+Vazias (padrão), nada muda. **Não servem para enviar**: envio usa sempre `WHATSAPP_TOKEN` e os IDs principais.
+O ID de transição é ignorado se repetir um ID do outro fluxo (oficial × recrutamento).
+
+**Antes do dia**
+
+1. Este código no ar, com as três variáveis vazias.
+2. Modelos de mensagem aprovados na conta nova. Sem eles o site recebe, mas não inicia conversa.
+3. Preencher `WHATSAPP_APP_SECRET_TRANSICAO` com a chave do app novo e, se já forem conhecidos, os IDs novos.
+   Reiniciar o app. O WhatsApp atual continua igual.
+4. Cadastrar o webhook no app novo (§9). O token de verificação pode ser o mesmo que já está em
+   `WHATSAPP_VERIFY_TOKEN`: a Meta só o usa no cadastro.
+
+**No dia**
+
+5. Mover os números na Meta e anotar os IDs novos, se mudarem.
+6. Inverter: os valores **novos** vão para `WHATSAPP_APP_SECRET`, `WHATSAPP_TOKEN`,
+   `WHATSAPP_PHONE_NUMBER_ID` e `WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID`; os **antigos** (chave e IDs) vão para as
+   `*_TRANSICAO`. Definir `WHATSAPP_WABA_ID` com a conta nova: sem ela, o monitor de qualidade usa um ID fixo da
+   conta antiga. Reiniciar.
+7. Mandar uma mensagem de um número próprio para cada número e conferir a resposta.
+
+Entre os passos 5 e 6 as **respostas falham**, porque o envio ainda usa a conta antiga. O webhook devolve 503
+quando não consegue responder, e a Meta tenta de novo. Mensagens iniciadas pelo site nesse intervalo podem parar em
+`REVIEW`: conferir a fila depois.
+
+**Depois**
+
+8. Com alguns dias sem tráfego do app antigo, esvaziar as três `*_TRANSICAO` e reiniciar. Não deixar a chave
+   antiga aceita para sempre.
+
+**Voltar atrás.** Antes do passo 5, basta esvaziar as `*_TRANSICAO`. Depois dele, repor os valores no servidor
+não traz os números de volta: isso depende da Meta.
+
+Chaves, token e PIN são colados direto no Coolify. Nunca em conversa, log, commit ou PR.
+
 ## Custos
 
 - ~1.000 conversas de utilidade/mês **grátis** por número

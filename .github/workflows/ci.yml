@@ -53,6 +53,8 @@ jobs:
           DATABASE_URL: postgresql://ci:ci@127.0.0.1:5432/pedreirosbr_safety
       - name: Testes de segurança e fluxo
         run: npm run test:safety
+      - name: Testes da transição entre apps da Meta (duas chaves, IDs antigo e novo)
+        run: npm run test:transicao-meta
       - name: Testes de SEO
         run: npm run test:seo
       - name: Testes de monetização (AdSense, afiliados, consentimento e medição)

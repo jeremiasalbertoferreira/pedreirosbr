@@ -234,3 +234,13 @@ test('privacidade descreve o perfil público opcional', () => {
   assert.match(priv, /Perfil público do profissional \(opcional\)/);
   assert.match(priv, /DESPUBLICAR PERFIL/);
 });
+
+test('privacidade descreve a busca no Google, o convite por WhatsApp e o áudio', () => {
+  const priv = renderToStaticMarkup(React.createElement(require('../src/app/politica-de-privacidade/page.tsx').default));
+  assert.match(priv, /Profissionais encontrados no Google e convite por WhatsApp/);
+  assert.match(priv, /Google Places/);
+  assert.match(priv, /uma única vez por telefone/);
+  assert.match(priv, /responder SAIR não recebe outro convite/);
+  assert.match(priv, /apagados em até 30 dias/);
+  assert.match(priv, /não transcrevemos nem guardamos a gravação/);
+});

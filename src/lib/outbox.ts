@@ -6,6 +6,7 @@ import { situacaoAvisoOperador, textoAvisoFotoLivre, type SituacaoCidadeOperador
 import { getCidade } from "./data/cidades";
 import { normalizarWhatsApp } from "./public-request";
 import { janelaAberta } from "./contato-whatsapp";
+import { numerosOficiais } from "./whatsapp-transicao";
 import { cidadeTemAssinanteAtivo } from "./pedidos";
 import { ofertaVagaCidadeHabilitada, textoAssinaturaMensal, precoPorPorteAtivo, textoNovidadePrecoPorPorte, DATA_PRECO_POR_PORTE } from "./proposta";
 import { cobrancaAutomaticaHabilitada as cobrancaLigadaOutbox } from "./asaas";
@@ -520,8 +521,9 @@ async function reconciliarEntrega(messageId: string) {
 
 export async function registrarEntregas(payload: unknown) {
   const body = payload as { entry?: { changes?: { value?: { metadata?: { phone_number_id?: string }; statuses?: { id?: string; status?: string }[] } }[] }[] };
+  const oficiais = numerosOficiais();
   for (const e of body.entry ?? []) for (const c of e.changes ?? []) {
-    if (c.value?.metadata?.phone_number_id !== process.env.WHATSAPP_PHONE_NUMBER_ID) continue;
+    if (!oficiais.includes(c.value?.metadata?.phone_number_id ?? "")) continue;
     for (const s of c.value?.statuses ?? []) {
       if (typeof s.id !== "string" || s.id.length > 512 || !["delivered", "read", "failed"].includes(s.status ?? "")) continue;
       const state = s.status === "failed" ? "FAILED" : "DELIVERED";

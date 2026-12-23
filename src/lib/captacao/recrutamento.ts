@@ -20,6 +20,7 @@ import { prisma } from "../db";
 import { normalizarWhatsApp, canonicoWhatsApp, limitar } from "../public-request";
 import { registrarEventoNegocio } from "../metricas/eventos";
 import { SITE_URL } from "../../oficios";
+import { numerosRecrutamento } from "../whatsapp-transicao";
 import {
   enviarConviteRecrutamento, enviarMensagemTextoRecrutamento,
 } from "../whatsapp";
@@ -337,11 +338,11 @@ export async function processarRespostaRecrutamento(de: string, texto: string): 
  * Não confunde com o número oficial (registrarEntregas cuida do oficial). Nunca lança.
  */
 export async function registrarStatusRecrutamento(payload: unknown): Promise<void> {
-  const recruit = numeroRecrutamento();
-  if (!recruit) return;
+  const recrutamento = numerosRecrutamento();
+  if (!recrutamento.length) return;
   const body = payload as { entry?: { changes?: { value?: { metadata?: { phone_number_id?: string }; statuses?: { id?: string; status?: string }[] } }[] }[] };
   for (const e of body.entry ?? []) for (const c of e.changes ?? []) {
-    if (c.value?.metadata?.phone_number_id !== recruit) continue;
+    if (!recrutamento.includes(c.value?.metadata?.phone_number_id ?? "")) continue;
     for (const s of c.value?.statuses ?? []) {
       if (typeof s.id !== "string" || s.status !== "failed") continue;
       const job = await prisma.outboundMessage.findUnique({ where: { messageId: s.id } }).catch(() => null);
