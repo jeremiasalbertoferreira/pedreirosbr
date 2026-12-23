@@ -6,6 +6,12 @@ function record(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** Um ID, ou mais de um durante a migração entre contas da Meta (ver whatsapp-transicao.ts). */
+export type IdsDoNumero = string | readonly string[];
+function ehDoNumero(id: unknown, ids: IdsDoNumero): boolean {
+  return typeof id === "string" && (typeof ids === "string" ? id === ids : ids.includes(id));
+}
+
 export interface EntradaMeta { from: string; timestamp?: number; }
 
 function timestampValido(value: unknown): number | undefined {
@@ -18,7 +24,7 @@ function timestampValido(value: unknown): number | undefined {
  * em item malformado — só ignora o que não serve. Sem guardar conteúdo. Os comandos continuam só em
  * texto (ver mensagensDoNumero).
  */
-export function entradasDoNumero(payload: unknown, phoneId: string): EntradaMeta[] {
+export function entradasDoNumero(payload: unknown, ids: IdsDoNumero): EntradaMeta[] {
   const body = record(payload);
   if (body.object !== "whatsapp_business_account" || !Array.isArray(body.entry)) return [];
   const entradas: EntradaMeta[] = [];
@@ -32,7 +38,7 @@ export function entradasDoNumero(payload: unknown, phoneId: string): EntradaMeta
       if (c.field !== "messages") continue;
       const value = c.value as Record<string, unknown> | undefined;
       const metadata = value?.metadata as Record<string, unknown> | undefined;
-      if (!metadata || metadata.phone_number_id !== phoneId) continue;
+      if (!metadata || !ehDoNumero(metadata.phone_number_id, ids)) continue;
       if (!Array.isArray(value?.messages)) continue;
       for (const item of value!.messages as unknown[]) {
         if (!item || typeof item !== "object") continue;
@@ -53,7 +59,7 @@ export interface MensagemRecrutamento { id: string; from: string; texto: string 
  * (button_reply/list_reply). Áudio/imagem e outros tipos entram com texto "" (ainda disparam a resposta
  * "qualquer outra mensagem"). Não lança: só ignora o que não serve. Exige remetente brasileiro completo.
  */
-export function mensagensRecrutamento(payload: unknown, recruitId: string): MensagemRecrutamento[] {
+export function mensagensRecrutamento(payload: unknown, ids: IdsDoNumero): MensagemRecrutamento[] {
   const body = record(payload);
   if (body.object !== "whatsapp_business_account" || !Array.isArray(body.entry)) return [];
   const out: MensagemRecrutamento[] = [];
@@ -67,7 +73,7 @@ export function mensagensRecrutamento(payload: unknown, recruitId: string): Mens
       if (c.field !== "messages") continue;
       const value = c.value as Record<string, unknown> | undefined;
       const metadata = value?.metadata as Record<string, unknown> | undefined;
-      if (!metadata || metadata.phone_number_id !== recruitId) continue;
+      if (!metadata || !ehDoNumero(metadata.phone_number_id, ids)) continue;
       if (!Array.isArray(value?.messages)) continue;
       for (const item of value!.messages as unknown[]) {
         if (!item || typeof item !== "object") continue;
@@ -95,7 +101,7 @@ export function mensagensRecrutamento(payload: unknown, recruitId: string): Mens
   return out;
 }
 
-export function mensagensDoNumero(payload: unknown, phoneId: string): MensagemMeta[] {
+export function mensagensDoNumero(payload: unknown, ids: IdsDoNumero): MensagemMeta[] {
   const body = record(payload);
   if (body.object !== "whatsapp_business_account" || !Array.isArray(body.entry)) throw new Error("payload_invalido");
   const messages: MensagemMeta[] = [];
@@ -107,7 +113,7 @@ export function mensagensDoNumero(payload: unknown, phoneId: string): MensagemMe
       if (c.field !== "messages") continue;
       const value = record(c.value);
       const metadata = record(value.metadata);
-      if (metadata.phone_number_id !== phoneId) continue;
+      if (!ehDoNumero(metadata.phone_number_id, ids)) continue;
       if (value.messages === undefined) continue; // status de entrega, não resposta
       if (!Array.isArray(value.messages)) throw new Error("payload_invalido");
       for (const item of value.messages) {

@@ -8,6 +8,7 @@
     "start": "next start",
     "lint": "eslint",
     "test:safety": "node --test tests/safety.test.cjs",
+    "test:transicao-meta": "node --test tests/transicao-meta.test.cjs",
     "test:seo": "node --test tests/seo.test.cjs",
     "test:quantidades": "node --test tests/quantidades.test.cjs",
     "test:monetizacao": "node --test tests/monetizacao.test.cjs",

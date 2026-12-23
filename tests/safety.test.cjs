@@ -50,6 +50,8 @@ beforeEach(async () => {
     WHATSAPP_VERIFY_TOKEN: 'test-verify', WHATSAPP_TOKEN: 'test-token', WHATSAPP_BILLING_TEMPLATES_ENABLED: 'true', ASAAS_ENV: 'sandbox',
     ASAAS_API_KEY: 'test-key', ASAAS_BILLING_ENABLED: 'true', ASAAS_WEBHOOK_TOKEN: 'test-webhook-token',
     ASAAS_OVERDUE_POLICY: 'pause_cancel_after_7_days', ASAAS_OVERDUE_AUTOCANCEL_ENABLED: 'false' });
+  for (const v of ['WHATSAPP_APP_SECRET_TRANSICAO', 'WHATSAPP_PHONE_NUMBER_ID_TRANSICAO', 'WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID',
+    'WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID_TRANSICAO']) delete process.env[v];
   // A oferta antiga de "vaga por cidade" só roda com esta flag; estes testes exercitam esse fluxo
   // legado (honrado). Os testes do modelo novo removem a flag explicitamente.
   process.env.OFERTA_VAGA_CIDADE_ENABLED = 'true';
@@ -428,6 +430,44 @@ test('outro telefone e status de entrega são ignorados; texto sem ID é rejeita
   const missing = payload(); delete missing.entry[0].changes[0].value.messages[0].id;
   assert.equal((await meta.POST(request(missing))).status, 400);
   assert.equal(calls.length, 0);
+});
+/** Assina com uma chave qualquer (o `request` padrão usa a chave principal de teste). */
+function requestCom(chave, data) {
+  return request(data, `sha256=${createHmac('sha256', chave).update(JSON.stringify(data)).digest('hex')}`);
+}
+test('migração Meta: sem as variáveis de transição, a chave do app novo é recusada (comportamento de hoje)', async () => {
+  assert.equal((await meta.POST(requestCom('novo-app-secret', payload('novo-1')))).status, 403);
+  assert.equal(await prisma.webhookReceipt.count(), 0);
+});
+test('migração Meta: chave e ID de transição são aceitos na entrada, junto com os principais', async () => {
+  Object.assign(process.env, { WHATSAPP_APP_SECRET_TRANSICAO: 'novo-app-secret', WHATSAPP_PHONE_NUMBER_ID_TRANSICAO: 'novo-phone' });
+  assert.equal((await meta.POST(requestCom('test-app-secret', payload('antiga', 'oi', 'test-phone')))).status, 200);
+  assert.equal((await meta.POST(requestCom('novo-app-secret', payload('nova', 'oi', 'novo-phone')))).status, 200);
+  assert.equal((await meta.POST(requestCom('chave-estranha', payload('estranha', 'oi', 'novo-phone')))).status, 403);
+  const recibos = await prisma.webhookReceipt.findMany({ where: { provider: 'whatsapp' } });
+  assert.deepEqual(recibos.map(r => r.eventId).sort(), ['antiga', 'nova']);
+  // Resposta sai SEMPRE pelo ID principal, nunca pelo de transição.
+  assert.ok(calls.every(c => !c.path.includes('novo-phone')));
+});
+test('migração Meta: a mesma mensagem entregue pelos dois apps é processada uma vez só', async () => {
+  Object.assign(process.env, { WHATSAPP_APP_SECRET_TRANSICAO: 'novo-app-secret', WHATSAPP_PHONE_NUMBER_ID_TRANSICAO: 'novo-phone' });
+  assert.equal((await meta.POST(requestCom('test-app-secret', payload('dupla', 'oi', 'test-phone')))).status, 200);
+  const antes = calls.length;
+  assert.equal((await meta.POST(requestCom('novo-app-secret', payload('dupla', 'oi', 'novo-phone')))).status, 200);
+  assert.equal(calls.length, antes);
+  assert.equal(await prisma.webhookReceipt.count({ where: { eventId: 'dupla' } }), 1);
+});
+test('migração Meta: confirmação de entrega vinda do ID de transição é registrada', async () => {
+  process.env.WHATSAPP_PHONE_NUMBER_ID_TRANSICAO = 'novo-phone';
+  const recibo = delivery('entrega-nova'); recibo.entry[0].changes[0].value.metadata.phone_number_id = 'novo-phone';
+  assert.equal((await meta.POST(request(recibo))).status, 200);
+  assert.equal((await prisma.messageDelivery.findUnique({ where: { messageId: 'entrega-nova' } })).state, 'DELIVERED');
+});
+test('migração Meta: ID de transição do recrutamento fica no fluxo isolado, nunca no oficial', async () => {
+  Object.assign(process.env, { WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID: 'recrut-phone', WHATSAPP_RECRUTAMENTO_PHONE_NUMBER_ID_TRANSICAO: 'recrut-novo' });
+  assert.equal((await meta.POST(request(payload('recrut-1', 'CANCELAR ASSINATURA', 'recrut-novo')))).status, 200);
+  assert.equal(await prisma.webhookReceipt.count({ where: { provider: 'whatsapp', eventId: 'recrut-1' } }), 0);
+  assert.equal(await prisma.webhookReceipt.count({ where: { provider: 'whatsapp-recrut', eventId: 'recrut-1' } }), 1);
 });
 test('concorrência no mesmo ID não executa dois handlers', async () => {
   let runs = 0;

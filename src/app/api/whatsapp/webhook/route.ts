@@ -22,7 +22,7 @@ import { getCidade } from "../../../../lib/data/cidades";
 import { assinaturaMetaValida, lerCorpoLimitado, segredoIgual } from "../../../../lib/webhook-security";
 import { processarUmaVez } from "../../../../lib/webhook-receipt";
 import { mensagensDoNumero, entradasDoNumero, mensagensRecrutamento, type MensagemMeta, type EntradaMeta, type MensagemRecrutamento } from "../../../../lib/whatsapp-payload";
-import { numeroRecrutamento } from "../../../../lib/captacao/config";
+import { numerosOficiais, numerosRecrutamento, segredosDoApp } from "../../../../lib/whatsapp-transicao";
 import { processarRespostaRecrutamento, registrarStatusRecrutamento } from "../../../../lib/captacao/recrutamento";
 import { confirmarWhatsApp } from "../../../../lib/verification";
 import { processarOutbox, registrarEntregas } from "../../../../lib/outbox";
@@ -75,30 +75,32 @@ export async function GET(req: NextRequest) {
 
 /** POST — autenticar bytes originais antes de interpretar ou alterar qualquer estado. */
 export async function POST(req: NextRequest) {
-  const secret = process.env.WHATSAPP_APP_SECRET;
-  const phoneId = process.env.WHATSAPP_PHONE_NUMBER_ID;
-  if (!secret || !phoneId) return NextResponse.json({ ok: false }, { status: 503 });
+  // Normalmente uma chave e um ID; durante a migração entre apps da Meta, também os de transição.
+  const segredos = segredosDoApp();
+  const oficiais = numerosOficiais();
+  if (!segredos.length || !oficiais.length) return NextResponse.json({ ok: false }, { status: 503 });
   let raw: Buffer;
   try {
     raw = await lerCorpoLimitado(req);
   } catch {
     return NextResponse.json({ ok: false }, { status: 413 });
   }
-  if (!assinaturaMetaValida(raw, req.headers.get("x-hub-signature-256"), secret)) {
+  const assinatura = req.headers.get("x-hub-signature-256");
+  if (!segredos.some((segredo) => assinaturaMetaValida(raw, assinatura, segredo))) {
     return NextResponse.json({ ok: false }, { status: 403 });
   }
-  // Número de recrutamento (fase 17): número SEPARADO na mesma WABA. Ausente/igual ao oficial → undefined
+  // Número de recrutamento (fase 17): número SEPARADO na mesma WABA. Ausente/igual ao oficial → vazio
   // (fluxo de recrutamento desligado). A assinatura (WHATSAPP_APP_SECRET) já validou os bytes para ambos.
-  const recruitId = numeroRecrutamento();
+  const recrutamento = numerosRecrutamento();
   let mensagens: MensagemMeta[];
   let entradas: EntradaMeta[];
   let mensagensRecrut: MensagemRecrutamento[] = [];
   try {
     const parsed = JSON.parse(raw.toString("utf8"));
-    mensagens = mensagensDoNumero(parsed, phoneId);
-    entradas = entradasDoNumero(parsed, phoneId);
+    mensagens = mensagensDoNumero(parsed, oficiais);
+    entradas = entradasDoNumero(parsed, oficiais);
     // Mensagens do número de recrutamento: fluxo ISOLADO (não passa pelos comandos do oficial).
-    if (recruitId) mensagensRecrut = mensagensRecrutamento(parsed, recruitId);
+    if (recrutamento.length) mensagensRecrut = mensagensRecrutamento(parsed, recrutamento);
   } catch {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
