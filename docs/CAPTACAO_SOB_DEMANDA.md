@@ -268,6 +268,56 @@ roteamento de sempre; profissional não verificado nunca recebe o telefone do cl
 > O HMAC do opt-out/dedup usa `RETENCAO_PSEUDONIMO_SEGREDO` (o mesmo da retenção LGPD). Sem ele, cai num sal
 > aleatório estável guardado no `SystemState` (`recrutamento:pseudonimo-salt`) — documentado e seguro.
 
+## Ajustes do recrutamento (fase 22)
+
+Três melhorias no fluxo de captação/recrutamento, **sem novas variáveis de ambiente** (os limiares são
+constantes internas, com padrão seguro) e **sem alterar os modelos da Meta nem seus parâmetros**:
+
+1. **Aviso ao operador não induz contato em dobro.** O `CAPTACAO_OP` drena **só no worker, DEPOIS** de
+   enfileirar/enviar os convites de `RECRUTAMENTO` (o webhook e a 1ª passada não o enviam) e, no envio,
+   **reavalia no banco** o estado real de cada candidato usando os **ids EXATOS gravados no job**
+   (`candidatoIds`) — nunca mistura candidatos de outro pedido nem reexpõe o telefone do cliente, e reaplica
+   as exclusões da captação original (quem **saiu/recusou/cadastrou** ou teve o conteúdo limpo fica de fora).
+   Se a reconstrução **falhar** com recrutamento ativo, o aviso é **adiado** (não envia estado possivelmente
+   desatualizado); se **ninguém válido** restar, o aviso é **cancelado**. No `{{3}}` e no texto livre de
+   fallback, cada candidato aparece como:
+   - **convite automático enviado** (status `convidado`/`interessado` ou job `SENT`/`DELIVERED`) — sem
+     `wa.me`/código, para o operador **não reabordar**; se **todos** estão nesse estado, o `{{3}}` começa com
+     `[Convite automático já enviado]` e o texto livre deixa de pedir `CONTATADO`/`RECUSOU`;
+   - **convite automático em fila** (job `PENDING`/`SENDING` **e recrutamento ativo**) — idem, sem abordagem;
+   - **sem automático** (recrutamento desligado — inclusive job pendente que não vai sair —, falha de envio →
+     `REVIEW`, ou não elegível) — mantém `wa.me/55…` e `código …`. Com **nenhum** automático, o aviso é
+     **idêntico** ao manual de sempre. O texto do cabeçalho distingue "enviados", "na fila" e "enviados/na fila".
+
+2. **Rastreio durável de entrega/leitura/falha.** `registrarStatusRecrutamento` trata `delivered`, `read` e
+   `failed` do **número de recrutamento** (isolado do oficial) e grava em `MessageDelivery` **preservando a
+   leitura** (guarda `READ`, com precedência `READ > DELIVERED > FAILED`, sem rebaixar) — assim a leitura é
+   mantida até no callback precoce. Reconcilia o `OutboundMessage` (`RECRUTAMENTO`/`RECRUTAMENTO_LINK`:
+   entregue/lido → `DELIVERED`, falha → `REVIEW`) **sem rebaixar** um já entregue (um `failed` tardio não
+   derruba `DELIVERED`). O **link de cadastro** vira um registro durável `RECRUTAMENTO_LINK` **reservado ANTES
+   do envio** (chave DETERMINÍSTICA por mensagem recebida `recrut:link:<hash>:<idemToken>`, sem PII; recipient
+   = id do candidato) — reprocessar o mesmo webhook **não reenvia**: `SENDING`→`SENT`+`messageId` no sucesso,
+   `SENDING`→`REVIEW` na recusa/ambiguidade/exceção (**erro nunca engolido**; eventos
+   `recrutamento_link_enviado`/`recrutamento_link_falhou`). A auditoria por candidato (`convite*`/`link*`
+   `MessageId`/`Status`/`EnviadoEm`/`EntregueEm`/`LidoEm`) só é escrita quando o `messageId` do callback
+   **bate** com o gravado no candidato (um callback de link antigo não toca o link atual, e um candidato já
+   limpo pela retenção não é repovoado). Tudo **limpo junto do conteúdo do Google** aos 30 dias.
+
+3. **Filtro de resposta automática do WhatsApp Business.** Em `src/lib/captacao/resposta-auto.ts`,
+   `ehRespostaAutomaticaWhatsapp(texto, { segundosDesdeConvite, rajada })`: **frase automática óbvia**
+   (saudação/ausência/menu) vence primeiro — menus que citam "interesse"/"cadastro" e "já vamos te atender"
+   **não** escapam; o **interesse genuíno** explícito (`sim`, `quero`, `tenho interesse`, `pode mandar`,
+   `como funciona`, …) é preservado mesmo rápido/curto; rajada / saudação longa até ~20 s após o convite, e
+   uma resposta **ambígua quase imediata** (≤ 8 s, pega a 1ª mensagem de uma rajada) são tratadas como
+   automáticas. Resposta automática **não** marca `interessado`, **não** envia link e **não** consome a cota —
+   só registra `recrutamento_resposta_automatica` (sem PII). A suppressão é **recuperável**: uma resposta real
+   posterior volta a funcionar.
+
+> Migração `fase22_recrutamento_rastreio`: **estritamente aditiva** (colunas nullable em `CandidatoCaptacao`
+> e `RecrutamentoContato.ultimaRespostaEm`, sem default destrutivo). `ultimaRespostaEm` (marcador de rajada,
+> útil por ~2 s) é zerado pela limpeza após 30 dias; as chaves `recrut:link:*` saem pela retenção do prefixo
+> `recrut:`. Sem variáveis de ambiente novas (limiares são constantes internas com padrão seguro).
+
 ## Testes
 
 `npm run test:captacao` cobre: parsing/ranking do Places; normalização de telefone (DDD válido, celular
@@ -286,3 +336,10 @@ uma tentativa por candidato (placeId e telefone, entre pedidos); opt-out SAIR (t
 sobrevive à limpeza; pedido resolvido → descarta; roteamento do webhook por `metadata.phone_number_id` com
 isolamento do oficial; resposta SIM com link + ref; anti-laço; cadastro com ref vinculando o candidato; e
 pedido em espera ≤ 40 km oferecido ao novo profissional verificado (nunca ao não verificado).
+
+**Fase 22** acrescenta: aviso ao operador refletindo o estado real (todos no automático / misto / adiado /
+recrutamento desligado), sem induzir contato em dobro; persistência de entrega/leitura/falha do convite e do
+link (incluindo callback fora de ordem e falha de envio do link registrada como `REVIEW` + evento, nunca
+engolida); filtro de respostas automáticas do WhatsApp Business (saudação/ausência/menu e rajada ignoradas;
+`sim`/`quero`/`como funciona`/`pode mandar` preservados; resposta genuína após saudação automática funciona);
+e pedido com `origem: "calculadora"` disparando a captação normalmente.

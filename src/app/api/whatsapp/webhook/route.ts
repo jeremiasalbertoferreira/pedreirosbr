@@ -125,7 +125,7 @@ export async function POST(req: NextRequest) {
     }
     // Fluxo de recrutamento (número separado): ISOLADO — nunca executa os comandos do número oficial.
     for (const m of mensagensRecrut) {
-      await processarUmaVez("whatsapp-recrut", m.id, () => processarRespostaRecrutamento(m.from, m.texto));
+      await processarUmaVez("whatsapp-recrut", m.id, () => processarRespostaRecrutamento(m.from, m.texto, new Date(), m.id));
     }
     await processarOutbox();
   } catch {

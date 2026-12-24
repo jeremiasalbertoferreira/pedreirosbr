@@ -15,7 +15,7 @@
  * Tudo fail-safe: nunca lança para o worker/webhook. Rede sempre pelos envios de whatsapp.ts (mocados em teste).
  */
 import { Prisma } from "@prisma/client";
-import { createHmac, randomBytes } from "node:crypto";
+import { createHmac, createHash, randomBytes } from "node:crypto";
 import { prisma } from "../db";
 import { normalizarWhatsApp, canonicoWhatsApp, limitar } from "../public-request";
 import { registrarEventoNegocio } from "../metricas/eventos";
@@ -28,6 +28,10 @@ import {
   recrutamentoAtivo, recrutamentoHabilitado, numeroRecrutamento,
   recrutamentoMaxDia, recrutamentoHorario, recrutamentoMotivoDesligado,
 } from "./config";
+import { ehRespostaAutomaticaWhatsapp } from "./resposta-auto";
+
+/** Janela (ms) para considerar duas mensagens seguidas uma "rajada" típica de autoresponder (fase 22). */
+const RAJADA_MS = 2_000;
 import { nomeServico, pedidoAbertoParaRecrutamento, candidatoTerminalExiste, novoConviteToken, CAPTACAO_RETENCAO_DIAS } from "./index";
 
 // --------------------------------------------------------------------------
@@ -198,7 +202,12 @@ export async function enviarRecrutamento(candidatoId: string, agora: Date = new 
     const servico = nomeServico(cand.servico);
     const cidadeUf = `${cand.cidade}/${cand.uf}`;
     const envio = await enviarConviteRecrutamento(cand.telefone, servico, cidadeUf);
-    if (envio.ok && envio.messageId) { await ev("recrutamento_enviado", undefined, cand); return { tipo: "enviado", messageId: envio.messageId }; }
+    if (envio.ok && envio.messageId) {
+      // Fase 22: auditoria durável do convite (id da Meta + enviado em). Base do aviso ao operador e do rastreio.
+      await prisma.candidatoCaptacao.updateMany({ where: { id: cand.id }, data: { conviteMessageId: envio.messageId, conviteStatus: "SENT", conviteEnviadoEm: agora } }).catch(() => {});
+      await ev("recrutamento_enviado", undefined, cand);
+      return { tipo: "enviado", messageId: envio.messageId };
+    }
     await ev("recrutamento_falhou", envio.motivo, cand);
     return { tipo: "falhou" };
   } catch {
@@ -288,7 +297,7 @@ function textoConviteLink(link: string): string {
  * cada 24 h (desconhecido no máx. 1), por UMA única chave por telefone (não dá para furar com chaves
  * separadas). Lança só em falha recuperável de persistência (o webhook devolve 503 e a Meta retenta).
  */
-export async function processarRespostaRecrutamento(de: string, texto: string): Promise<void> {
+export async function processarRespostaRecrutamento(de: string, texto: string, agora: Date = new Date(), msgId?: string): Promise<void> {
   const nacional = canonicoWhatsApp(de.slice(2));
   const norm = (texto || "").normalize("NFD").replace(/\p{M}/gu, "").trim().toLowerCase();
   const telefoneHash = await hashTelefone(nacional);
@@ -313,6 +322,27 @@ export async function processarRespostaRecrutamento(de: string, texto: string): 
     ? await prisma.recrutamentoContato.findFirst({ where: { placeId: cand.placeId, optOut: true } }).catch(() => null)
     : null;
   if (reg?.optOut || optOutPorPlace) return; // suprime qualquer resposta automática
+
+  // Fase 22: filtra respostas AUTOMÁTICAS de WhatsApp Business (saudação/ausência/menu, rajada ou saudação
+  // longa logo após o convite) para NÃO marcar interessado nem disparar o link indevidamente. O opt-out já
+  // teve prioridade acima; o interesse genuíno (sim/quero/como funciona…) é preservado dentro do classificador.
+  const segundosDesdeConvite = reg?.contatadoEm
+    ? (agora.getTime() - reg.contatadoEm.getTime()) / 1000
+    : (cand?.conviteEnviadoEm ? (agora.getTime() - cand.conviteEnviadoEm.getTime()) / 1000 : null);
+  const rajada = !!reg?.ultimaRespostaEm && (agora.getTime() - reg.ultimaRespostaEm.getTime()) <= RAJADA_MS;
+  // Marca a chegada desta mensagem para detectar rajada na PRÓXIMA (best-effort; só com registro durável).
+  if (reg) await prisma.recrutamentoContato.update({ where: { telefoneHash }, data: { ultimaRespostaEm: agora } }).catch(() => {});
+
+  if (ehRespostaAutomaticaWhatsapp(texto, { segundosDesdeConvite, rajada })) {
+    // Não marca interessado, não envia link, NÃO consome a cota de resposta. Só registra o evento (sem PII).
+    await registrarEventoNegocio({ tipo: "recrutamento_resposta_automatica", territorySlug: cand?.territorySlug ?? null }).catch(() => {});
+    return;
+  }
+
+  // Idempotência do envio do link (fase 22): chave determinística a partir da mensagem recebida (hash, sem
+  // PII). Reprocessar o MESMO webhook não reenvia o link. Sem msgId (chamadas diretas), cai em aleatório.
+  const idemToken = msgId ? createHash("sha256").update(msgId).digest("hex").slice(0, 24) : randomBytes(12).toString("hex");
+
   if (cand && cand.telefone) {
     // Garante um conviteToken (uso único) para o link, mesmo se o candidato respondeu antes do convite sair.
     let token = cand.conviteToken;
@@ -324,18 +354,66 @@ export async function processarRespostaRecrutamento(de: string, texto: string): 
     }
     await prisma.candidatoCaptacao.updateMany({ where: { telefone: nacional, status: { in: ["sugerido", "contatado", "convidado"] } }, data: { status: "interessado" } }).catch(() => {});
     if (!(await limitar(`recrut-reply:${telefoneHash}`, 3, 1440))) return;
-    await enviarMensagemTextoRecrutamento(de, textoConviteLink(linkCadastro({ ref: token ?? undefined, cidade: cand.territorySlug }))).catch(() => {});
+    await enviarLinkRecrutamento(de, textoConviteLink(linkCadastro({ ref: token ?? undefined, cidade: cand.territorySlug })), telefoneHash,
+      { id: cand.id, territorySlug: cand.territorySlug, leadId: cand.leadId }, agora, idemToken);
   } else {
     // Remetente desconhecido (não é candidato): link sem pré-preenchimento. Mesma chave do anti-laço, mas
     // no máximo 1/24 h (teto menor na mesma janela, para não furar o teto geral com chave separada).
     if (!(await limitar(`recrut-reply:${telefoneHash}`, 1, 1440))) return;
-    await enviarMensagemTextoRecrutamento(de, textoConviteLink(linkCadastro({}))).catch(() => {});
+    await enviarLinkRecrutamento(de, textoConviteLink(linkCadastro({})), telefoneHash, null, agora, idemToken);
   }
 }
 
 /**
- * Callbacks de status (statuses) do NÚMERO DE RECRUTAMENTO: uma falha marca o job em REVIEW (sem retentar).
- * Não confunde com o número oficial (registrarEntregas cuida do oficial). Nunca lança.
+ * Envia o link de cadastro pelo número de recrutamento e PERSISTE o resultado de forma DURÁVEL (fase 22).
+ *
+ * A tentativa é RESERVADA no banco ANTES de chamar a Meta: OutboundMessage kind RECRUTAMENTO_LINK, chave
+ * DETERMINÍSTICA por mensagem recebida (`recrut:link:<telefoneHash>:<idemToken>`, sem PII do cliente; recipient
+ * = id do candidato, nunca o telefone). Se a chave já existe (reprocessamento), NÃO reenvia (idempotente).
+ * Depois do envio: sucesso → `SENT`+messageId (reconciliando callback precoce) + `recrutamento_link_enviado`;
+ * recusa definitiva, resultado ambíguo (timeout/5xx) OU exceção → `REVIEW` (nunca reenvia sozinho) + log SEM
+ * PII + `recrutamento_link_falhou`. O erro NUNCA é engolido e SEMPRE há um registro durável (SENDING→SENT/REVIEW).
+ */
+async function enviarLinkRecrutamento(
+  de: string, texto: string, telefoneHash: string,
+  cand: { id: string; territorySlug: string; leadId: string | null } | null, agora: Date, idemToken: string,
+): Promise<void> {
+  const key = `recrut:link:${telefoneHash}:${idemToken}`;
+  const recipient = cand?.id ?? telefoneHash;
+  const payload = cand ? { candidatoId: cand.id, leadId: cand.leadId } : {};
+  const slug = cand?.territorySlug ?? null;
+  const leadId = cand?.leadId ?? null;
+  // Reserva ANTES de enviar: garante registro durável e idempotência (reprocessar o mesmo webhook não reenvia).
+  const reservado = await prisma.outboundMessage.createMany({ skipDuplicates: true, data: [{ key, recipient, kind: "RECRUTAMENTO_LINK", payload, state: "SENDING" }] }).catch(() => ({ count: 0 }));
+  if (!reservado.count) return; // já havia tentativa para esta mensagem
+  const revisar = async (motivo?: string) => {
+    await prisma.outboundMessage.update({ where: { key }, data: { state: "REVIEW" } }).catch(() => {});
+    if (cand) await prisma.candidatoCaptacao.updateMany({ where: { id: cand.id }, data: { linkStatus: "FAILED" } }).catch(() => {});
+    console.error(`[recrutamento] envio do link de cadastro não confirmado (motivo=${motivo ?? "desconhecido"}); registrado para revisão`);
+    await registrarEventoNegocio({ tipo: "recrutamento_link_falhou", territorySlug: slug, leadId, ...(motivo ? { dados: { motivo } } : {}) }).catch(() => {});
+  };
+  try {
+    const envio = await enviarMensagemTextoRecrutamento(de, texto);
+    if (envio.ok && envio.messageId) {
+      await prisma.outboundMessage.update({ where: { key }, data: { state: "SENT", messageId: envio.messageId } }).catch(() => {});
+      if (cand) await prisma.candidatoCaptacao.updateMany({ where: { id: cand.id }, data: { linkMessageId: envio.messageId, linkStatus: "SENT", linkEnviadoEm: agora } }).catch(() => {});
+      await reconciliarRecrutamentoEntrega(envio.messageId).catch(() => {});
+      await registrarEventoNegocio({ tipo: "recrutamento_link_enviado", territorySlug: slug, leadId }).catch(() => {});
+      return;
+    }
+    // Recusa definitiva OU resultado ambíguo (timeout/5xx): vai a REVIEW, nunca reenvia automaticamente.
+    await revisar(envio.motivo);
+  } catch {
+    await revisar("excecao");
+  }
+}
+
+/**
+ * Callbacks de status (statuses) do NÚMERO DE RECRUTAMENTO (fase 22): trata `delivered`, `read` e `failed`,
+ * SEMPRE isolado do número oficial (registrarEntregas cuida do oficial). Persiste em MessageDelivery para
+ * suportar callback que chega ANTES de o messageId ser gravado no OutboundMessage, e reconcilia o job
+ * correspondente (RECRUTAMENTO ou RECRUTAMENTO_LINK): delivered/read → DELIVERED, failed → REVIEW. Preserva a
+ * distinção entregue × lido nos campos de auditoria do candidato. Nunca lança.
  */
 export async function registrarStatusRecrutamento(payload: unknown): Promise<void> {
   const recrutamento = numerosRecrutamento();
@@ -344,11 +422,89 @@ export async function registrarStatusRecrutamento(payload: unknown): Promise<voi
   for (const e of body.entry ?? []) for (const c of e.changes ?? []) {
     if (!recrutamento.includes(c.value?.metadata?.phone_number_id ?? "")) continue;
     for (const s of c.value?.statuses ?? []) {
-      if (typeof s.id !== "string" || s.status !== "failed") continue;
-      const job = await prisma.outboundMessage.findUnique({ where: { messageId: s.id } }).catch(() => null);
-      if (job && job.kind === "RECRUTAMENTO") {
-        await prisma.outboundMessage.updateMany({ where: { key: job.key, state: { not: "REVIEW" } }, data: { state: "REVIEW" } }).catch(() => {});
-      }
+      if (typeof s.id !== "string" || !s.id || s.id.length > 512) continue;
+      if (!EH_STATUS.has(s.status ?? "")) continue;
+      const status = s.status as EntregaStatus;
+      // MessageDelivery guarda delivered/read/failed (preserva leitura mesmo no callback precoce), sem rebaixar.
+      await registrarMessageDeliveryRecrut(s.id, status);
+      await aplicarEntregaRecrutamento(s.id, status);
     }
   }
+}
+
+type EntregaStatus = "delivered" | "read" | "failed";
+const EH_STATUS = new Set(["delivered", "read", "failed"]);
+/** Posto de cada estado: READ > DELIVERED > FAILED. Um callback nunca rebaixa um estado melhor já registrado. */
+const ESTADO_RANK: Record<string, number> = { FAILED: 1, DELIVERED: 2, READ: 3 };
+function estadoDeStatus(status: EntregaStatus): "DELIVERED" | "READ" | "FAILED" {
+  return status === "failed" ? "FAILED" : status === "read" ? "READ" : "DELIVERED";
+}
+
+/** Persiste o recibo em MessageDelivery preservando a leitura e sem rebaixar um estado melhor (fase 22). */
+async function registrarMessageDeliveryRecrut(messageId: string, status: EntregaStatus): Promise<void> {
+  const novo = estadoDeStatus(status);
+  try {
+    const existente = await prisma.messageDelivery.findUnique({ where: { messageId } });
+    if (!existente) { await prisma.messageDelivery.create({ data: { messageId, state: novo } }).catch(() => {}); return; }
+    if ((ESTADO_RANK[novo] ?? 0) > (ESTADO_RANK[existente.state] ?? 0)) {
+      await prisma.messageDelivery.update({ where: { messageId }, data: { state: novo } }).catch(() => {});
+    }
+  } catch { /* fail-safe: callback nunca derruba o fluxo */ }
+}
+
+/**
+ * Reconcilia um envio de recrutamento recém-gravado (SENT + messageId) com um callback que já tenha chegado
+ * (MessageDelivery). Chamado pelo outbox após gravar o convite e pelo envio do link. Preserva entregue × lido
+ * (MessageDelivery guarda READ). Sem MessageDelivery, no-op.
+ */
+export async function reconciliarRecrutamentoEntrega(messageId: string): Promise<void> {
+  const receipt = await prisma.messageDelivery.findUnique({ where: { messageId } }).catch(() => null);
+  if (!receipt) return;
+  const status: EntregaStatus = receipt.state === "FAILED" ? "failed" : receipt.state === "READ" ? "read" : "delivered";
+  await aplicarEntregaRecrutamento(messageId, status);
+}
+
+/**
+ * Aplica a entrega/leitura/falha de uma mensagem de recrutamento ao OutboundMessage (RECRUTAMENTO ou
+ * RECRUTAMENTO_LINK) e à auditoria do candidato. Não lança; no-op se o job ainda não existe (o callback já
+ * ficou em MessageDelivery e será reconciliado quando o messageId for gravado). Não rebaixa um estado entregue.
+ */
+async function aplicarEntregaRecrutamento(messageId: string, status: EntregaStatus): Promise<void> {
+  const job = await prisma.outboundMessage.findUnique({ where: { messageId } }).catch(() => null);
+  if (!job || (job.kind !== "RECRUTAMENTO" && job.kind !== "RECRUTAMENTO_LINK")) return;
+  const destino = status === "failed" ? "REVIEW" : "DELIVERED";
+  // Nunca rebaixa um já entregue (failed tardio não derruba DELIVERED) nem um REVIEW já posto.
+  await prisma.outboundMessage.updateMany({ where: { key: job.key, state: { notIn: ["DELIVERED", "REVIEW"] } }, data: { state: destino } }).catch(() => {});
+  const payload = job.payload as { candidatoId?: string };
+  const candId = typeof payload.candidatoId === "string" ? payload.candidatoId : null;
+  if (candId) await aplicarAuditoriaCandidato(candId, job.kind === "RECRUTAMENTO", messageId, status);
+}
+
+/**
+ * Atualiza a auditoria do convite (isConvite) ou do link no candidato, SEM rebaixar READ e SÓ quando o
+ * messageId corresponde ao gravado no candidato (`conviteMessageId`/`linkMessageId`). Isso evita que um
+ * callback de link ANTIGO toque o link atual e que um callback tardio repovoe a auditoria de um candidato já
+ * limpo pela retenção (cujo messageId foi zerado).
+ */
+async function aplicarAuditoriaCandidato(candId: string, isConvite: boolean, messageId: string, status: EntregaStatus): Promise<void> {
+  const now = new Date();
+  const base = isConvite ? { id: candId, conviteMessageId: messageId } : { id: candId, linkMessageId: messageId };
+  if (status === "failed") {
+    await prisma.candidatoCaptacao.updateMany({
+      where: isConvite ? { ...base, conviteStatus: { notIn: ["DELIVERED", "READ"] } } : { ...base, linkStatus: { notIn: ["DELIVERED", "READ"] } },
+      data: isConvite ? { conviteStatus: "FAILED" } : { linkStatus: "FAILED" },
+    }).catch(() => {});
+    return;
+  }
+  if (status === "read") {
+    await prisma.candidatoCaptacao.updateMany({ where: base, data: isConvite
+      ? { conviteStatus: "READ", conviteLidoEm: now, conviteEntregueEm: now }
+      : { linkStatus: "READ", linkLidoEm: now, linkEntregueEm: now } }).catch(() => {});
+    return;
+  }
+  // delivered: não rebaixa um READ já registrado.
+  await prisma.candidatoCaptacao.updateMany({
+    where: isConvite ? { ...base, NOT: { conviteStatus: "READ" } } : { ...base, NOT: { linkStatus: "READ" } },
+    data: isConvite ? { conviteStatus: "DELIVERED", conviteEntregueEm: now } : { linkStatus: "DELIVERED", linkEntregueEm: now },
+  }).catch(() => {});
 }

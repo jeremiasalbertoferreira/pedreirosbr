@@ -75,9 +75,31 @@ function linhaNota(c: CandidatoBruto): string {
   return c.avaliacoes > 0 ? `nota ${nota} (${c.avaliacoes} avaliações)` : `nota ${nota}`;
 }
 
+/**
+ * Estado do convite AUTOMÁTICO (recrutamento, fase 22) para o aviso ao operador:
+ *  - "enviado": o convite automático já saiu (ou o candidato já respondeu) → operador NÃO reaborda.
+ *  - "em_fila": o convite automático está enfileirado/adiado (horário/teto) → será enviado, sem reabordar.
+ *  - "nenhum": não houve convite automático (recrutamento desligado/falha/não elegível) → abordagem manual.
+ */
+export type EstadoConvite = "enviado" | "em_fila" | "nenhum";
+
 /** Candidato já persistido (tem código do operador) + o telefone para o link. */
 export interface CandidatoMensagem extends CandidatoBruto {
   codigo: string;
+  /** id da linha CandidatoCaptacao (fase 22): base dos candidatoIds do CAPTACAO_OP (reconstrução no envio). */
+  id?: string;
+  /** Fase 22: estado do convite automático. Ausente = "nenhum" (comportamento manual de sempre). */
+  conviteEstado?: EstadoConvite;
+}
+
+/** Estado do convite de um candidato, com padrão seguro "nenhum". */
+function estadoDe(c: CandidatoMensagem): EstadoConvite {
+  return c.conviteEstado ?? "nenhum";
+}
+
+/** Marcador curto do estado automático para o parâmetro/listagem. */
+function marcadorAuto(e: EstadoConvite): string {
+  return e === "em_fila" ? "convite automático em fila" : "convite automático enviado";
 }
 
 const LIMITE_MENSAGEM = 3_900;
@@ -98,17 +120,25 @@ export function sanitizarParametroMeta(s: string): string {
  * cliente, sem quebra de linha. O wa.me vai sem o ?text= (a mensagem pronta fica no painel/texto livre).
  */
 export function listaCandidatosOperador(candidatos: CandidatoMensagem[], max = 700): string {
-  const partes = candidatos.slice(0, CAPTACAO_MAX_CANDIDATOS).map((c, i) =>
-    `${i + 1}) ${c.nome}, ${linhaNota(c)}, wa.me/55${c.telefone}, código ${c.codigo}`,
-  );
+  const slice = candidatos.slice(0, CAPTACAO_MAX_CANDIDATOS);
+  // Fase 22: quem já recebeu/entrou em fila de convite automático NÃO leva wa.me/código (não induz contato
+  // em dobro); só quem fica para abordagem manual ("nenhum") mantém o link e o código.
+  const partes = slice.map((c, i) => {
+    const e = estadoDe(c);
+    if (e !== "nenhum") return `${i + 1}) ${c.nome}, ${linhaNota(c)} (${marcadorAuto(e)})`;
+    return `${i + 1}) ${c.nome}, ${linhaNota(c)}, wa.me/55${c.telefone}, código ${c.codigo}`;
+  });
+  // Se TODOS já receberam convite automático, deixa claro logo no início do parâmetro {{3}}.
+  const todosEnviados = slice.length > 0 && slice.every((c) => estadoDe(c) === "enviado");
+  const prefixo = todosEnviados ? "[Convite automático já enviado] " : "";
   let out = "";
   for (const p of partes) {
     const prox = out ? `${out}; ${p}` : p;
-    if (sanitizarParametroMeta(prox).length > max) break;
+    if (sanitizarParametroMeta(prefixo + prox).length > max) break;
     out = prox;
   }
   // Se nem o primeiro couber (nome muito longo), devolve o primeiro saneado e cortado com segurança.
-  return sanitizarParametroMeta(out || (partes[0] ?? "")).slice(0, max);
+  return sanitizarParametroMeta(prefixo + (out || (partes[0] ?? ""))).slice(0, max);
 }
 
 /**
@@ -117,6 +147,20 @@ export function listaCandidatosOperador(candidatos: CandidatoMensagem[], max = 7
  * Se passar de ~3.900 caracteres, corta candidatos do fim; o cabeçalho NUNCA é cortado.
  */
 export function mensagemOperador(d: DadosConvite, candidatos: CandidatoMensagem[], modelo?: ModeloCobranca): string {
+  const slice = candidatos.slice(0, CAPTACAO_MAX_CANDIDATOS);
+  const manuais = slice.filter((c) => estadoDe(c) === "nenhum");
+  const automaticos = slice.filter((c) => estadoDe(c) !== "nenhum");
+
+  // (A) NENHUM convite automático (recrutamento desligado/falha/não elegível): comportamento manual de sempre.
+  if (automaticos.length === 0) return mensagemOperadorManual(d, slice, modelo);
+  // (B) TODOS já no automático: nada de "VOCÊ decide chamar"/"Nada foi enviado"/CONTATADO — só informa.
+  if (manuais.length === 0) return mensagemOperadorTodosAuto(d, automaticos);
+  // (C) MISTO: rotula quem já foi no automático (sem reabordar) e quem fica para abordagem manual.
+  return mensagemOperadorMisto(d, automaticos, manuais, modelo);
+}
+
+/** (A) Texto manual clássico (fase 15): o operador decide chamar; nada foi enviado a ninguém. */
+function mensagemOperadorManual(d: DadosConvite, candidatos: CandidatoMensagem[], modelo?: ModeloCobranca): string {
   const convite = textoConvite(d, modelo);
   const cabecalho = [
     "PedreirosBR — operador: pedido sem profissional na cidade.",
@@ -124,7 +168,7 @@ export function mensagemOperador(d: DadosConvite, candidatos: CandidatoMensagem[
     `Encontrei candidatos locais (Google). VOCÊ decide chamar — toque no link para abrir a conversa com a mensagem pronta. Nada foi enviado a ninguém.`,
   ].join("\n");
   const rodape = "Depois de falar, marque aqui: CONTATADO <código> ou RECUSOU <código>.";
-  const blocos = candidatos.slice(0, CAPTACAO_MAX_CANDIDATOS).map((c, i) =>
+  const blocos = candidatos.map((c, i) =>
     `${i + 1}. ${c.nome} — ${linhaNota(c)} [${c.codigo}]\n${linkWaMe(c.telefone, convite)}`,
   );
   // Monta cortando candidatos do fim enquanto estourar o limite; cabeçalho e rodapé sempre ficam.
@@ -132,5 +176,51 @@ export function mensagemOperador(d: DadosConvite, candidatos: CandidatoMensagem[
   const montar = (n: number) => [cabecalho, "", ...blocos.slice(0, n), "", rodape].join("\n").trim();
   while (usados > 0 && montar(usados).length > LIMITE_MENSAGEM) usados--;
   if (usados === 0) return [cabecalho, "", rodape].join("\n").trim();
+  return montar(usados);
+}
+
+/** Frase honesta do estado do conjunto automático: enviados, em fila, ou os dois. */
+function fraseEstadoAutomatico(automaticos: CandidatoMensagem[]): string {
+  const temEnviado = automaticos.some((c) => estadoDe(c) === "enviado");
+  const temFila = automaticos.some((c) => estadoDe(c) === "em_fila");
+  if (temEnviado && temFila) return "Os convites automáticos já foram enviados (alguns ainda na fila) pelo número de recrutamento.";
+  if (temFila) return "Os convites automáticos estão na fila e serão enviados pelo número de recrutamento.";
+  return "Os convites automáticos já foram enviados pelo número de recrutamento.";
+}
+
+/** (B) Todos os candidatos já estão no recrutamento automático (enviados e/ou em fila). */
+function mensagemOperadorTodosAuto(d: DadosConvite, automaticos: CandidatoMensagem[]): string {
+  const cabecalho = [
+    "PedreirosBR — operador: pedido sem profissional na cidade.",
+    `Pedido: ${d.servico} em ${d.cidade}/${d.uf}${trechoPorte(d)}.`,
+    `${fraseEstadoAutomatico(automaticos)} Você NÃO precisa abordar ninguém — é só aguardar o retorno dos candidatos.`,
+  ].join("\n");
+  const blocos = automaticos.map((c, i) => `${i + 1}. ${c.nome} — ${linhaNota(c)} (${marcadorAuto(estadoDe(c))})`);
+  // Corta candidatos do fim se estourar; o cabeçalho nunca é cortado.
+  let usados = blocos.length;
+  const montar = (n: number) => [cabecalho, "", ...blocos.slice(0, n)].join("\n").trim();
+  while (usados > 0 && montar(usados).length > LIMITE_MENSAGEM) usados--;
+  return montar(usados);
+}
+
+/** (C) Parte no automático, parte para abordagem manual: separa claramente e só pede CONTATADO/RECUSOU dos manuais. */
+function mensagemOperadorMisto(d: DadosConvite, automaticos: CandidatoMensagem[], manuais: CandidatoMensagem[], modelo?: ModeloCobranca): string {
+  const convite = textoConvite(d, modelo);
+  const cabecalho = [
+    "PedreirosBR — operador: pedido sem profissional na cidade.",
+    `Pedido: ${d.servico} em ${d.cidade}/${d.uf}${trechoPorte(d)}.`,
+    "Parte dos candidatos já está no recrutamento automático pelo número de recrutamento (NÃO reaborde esses). Os demais ficam para você chamar.",
+  ].join("\n");
+  const linhasAuto = automaticos.map((c, i) => `${i + 1}. ${c.nome} — ${linhaNota(c)} (${marcadorAuto(estadoDe(c))})`);
+  const blocosManual = manuais.map((c, i) => `${i + 1}. ${c.nome} — ${linhaNota(c)} [${c.codigo}]\n${linkWaMe(c.telefone, convite)}`);
+  const rodape = "Depois de falar com os que você chamou, marque aqui: CONTATADO <código> ou RECUSOU <código>.";
+  // O cabeçalho, o bloco automático e o rodapé nunca são cortados; apenas candidatos MANUAIS do fim saem,
+  // nunca pela metade (preserva o link wa.me inteiro e as instruções de moderação).
+  let usados = blocosManual.length;
+  const montar = (n: number) => [
+    cabecalho, "", "Já no automático (não reabordar):", ...linhasAuto, "",
+    "Para você chamar:", ...blocosManual.slice(0, n), "", rodape,
+  ].join("\n").trim();
+  while (usados > 0 && montar(usados).length > LIMITE_MENSAGEM) usados--;
   return montar(usados);
 }
