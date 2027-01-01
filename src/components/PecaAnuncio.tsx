@@ -52,3 +52,35 @@ export function PecaAnuncio({ peca, innerRef }: { peca: PecaAnuncioDados; innerR
     </aside>
   );
 }
+
+/** Aviso da própria casa quando a posição está sem anunciante (ver /api/anuncios/servir). */
+export interface EspacoDisponivelDados {
+  titulo: string;
+  texto: string;
+  chamada: string;
+  urlClique: string;
+}
+
+/**
+ * Espaço de anúncio disponível — NÃO é publicidade de terceiro, então não leva o rótulo "Patrocinado" nem
+ * rel="sponsored": é um aviso do próprio site, com aparência discreta (borda tracejada), rótulo próprio e
+ * link interno para /anuncie na mesma aba. Componente puro, como PecaAnuncio.
+ */
+export function EspacoAnuncioDisponivel({ peca }: { peca: EspacoDisponivelDados }) {
+  return (
+    <aside
+      data-anuncio="espaco-disponivel"
+      aria-label="Espaço de anúncio disponível"
+      className="my-4 rounded-xl border-2 border-dashed border-line p-3"
+    >
+      <p className="font-semibold text-ink-soft" style={{ fontSize: "12px", lineHeight: "1rem" }}>
+        Espaço para anunciante · aviso do PedreirosBR
+      </p>
+      <a href={peca.urlClique} className="mt-2 block no-underline">
+        <span className="block font-semibold text-ink">{peca.titulo}</span>
+        <span className="block text-sm text-ink-soft">{peca.texto}</span>
+        <span className="mt-1 inline-block text-sm font-semibold text-accent underline">{peca.chamada}</span>
+      </a>
+    </aside>
+  );
+}

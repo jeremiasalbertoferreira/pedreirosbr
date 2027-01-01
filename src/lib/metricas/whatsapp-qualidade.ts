@@ -17,6 +17,7 @@ import type { Prisma, PrismaClient } from "@prisma/client";
 import { normalizarWhatsApp } from "../public-request";
 import { whatsappConfigurado, paraFormatoInternacional } from "../whatsapp";
 import { janelaAberta } from "../contato-whatsapp";
+import { alertarForaDoWhatsappUmaVez } from "../alerta-externo";
 
 type Db = PrismaClient | Prisma.TransactionClient;
 type Env = Record<string, string | undefined>;
@@ -112,6 +113,9 @@ async function grafo(path: string, token: string): Promise<unknown | null> {
 /** Aviso ao operador (canal existente, via outbox TEXT). Fora da janela a Meta recusa texto livre: o
  *  envio vai a REVIEW, mas o painel guarda o estado — o painel é o registro durável do alerta. */
 async function avisarOperador(db: Db, chave: string, texto: string) {
+  // Cópia por e-mail (se configurado), uma vez por chave: fora da janela de 24 h do operador o aviso pelo
+  // WhatsApp nem é enfileirado, e estes avisos falam justamente da saúde do WhatsApp. Texto sem dado pessoal.
+  await alertarForaDoWhatsappUmaVez(db, chave, "Mudança no WhatsApp", texto);
   const operador = normalizarWhatsApp(process.env.OWNER_ALERT_WHATSAPP);
   if (!operador) return;
   // Mensagem INICIADA pela empresa e NÃO transacional: fora da janela de 24 h a Meta recusa texto livre.

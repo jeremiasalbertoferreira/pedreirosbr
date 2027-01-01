@@ -7,16 +7,21 @@
  * que conta a impressão. Nunca recebe nem envia dado pessoal: manda só posição/cidade/serviço/porte.
  */
 import { useEffect, useRef, useState } from "react";
-import { PecaAnuncio, type PecaAnuncioDados } from "./PecaAnuncio";
+import { PecaAnuncio, EspacoAnuncioDisponivel, type PecaAnuncioDados, type EspacoDisponivelDados } from "./PecaAnuncio";
 
 interface Peca extends PecaAnuncioDados {
   tokenImpressao: string;
+}
+/** Aviso da casa para a posição sem anunciante: sem token, sem medição de impressão. */
+interface PecaDaCasa extends EspacoDisponivelDados {
+  casa: true;
 }
 
 export default function AnuncioNativo({ posicao, cidade, servico, porte }: {
   posicao: string; cidade?: string | null; servico?: string | null; porte?: string | null;
 }) {
   const [peca, setPeca] = useState<Peca | null>(null);
+  const [casa, setCasa] = useState<PecaDaCasa | null>(null);
   const ref = useRef<HTMLElement>(null);
   const impressaoEnviada = useRef(false);
 
@@ -29,7 +34,12 @@ export default function AnuncioNativo({ posicao, cidade, servico, porte }: {
     fetch(`/api/anuncios/servir?${q.toString()}`, { cache: "no-store", credentials: "omit" })
       .then((r) => (r.status === 200 ? r.json() : null))
       // Atualiza (ou zera, no 204) a peça: contexto que mudou e não tem mais anúncio não deixa a peça antiga.
-      .then((d) => { if (!cancelado) setPeca(d ? (d as Peca) : null); })
+      .then((d) => {
+        if (cancelado) return;
+        const daCasa = !!d && (d as { casa?: unknown }).casa === true;
+        setPeca(d && !daCasa ? (d as Peca) : null);
+        setCasa(daCasa ? (d as PecaDaCasa) : null);
+      })
       .catch(() => {});
     return () => { cancelado = true; };
   }, [posicao, cidade, servico, porte]);
@@ -59,6 +69,7 @@ export default function AnuncioNativo({ posicao, cidade, servico, porte }: {
     return () => { if (timer) clearTimeout(timer); obs.disconnect(); };
   }, [peca]);
 
+  if (casa) return <EspacoAnuncioDisponivel peca={casa} />;
   if (!peca) return null;
   return <PecaAnuncio peca={peca} innerRef={ref} />;
 }

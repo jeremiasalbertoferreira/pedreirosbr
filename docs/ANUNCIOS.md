@@ -45,7 +45,9 @@ Encerrar patrocínio não devolve o mês corrente.
 ## Variáveis de ambiente (`src/lib/anuncios/config.ts`)
 | Env | Padrão | Efeito |
 |---|---|---|
-| `ADS_HABILITADO` | `false` | Liga o servidor de anúncios e o autoatendimento em `/anuncie`. Desligado → 204 e `/anuncie` fica como a fase 18. |
+| `ADS_HABILITADO` | `false` | Liga o servidor de anúncios e o autoatendimento em `/anuncie`. Desligado → 204 e `/anuncie` fica como a fase 18. Aceita `demanda`: fica desligado até haver cidades suficientes com demanda real e então liga sozinho (seção "Ligar pela demanda"). |
+| `ADS_DEMANDA_CIDADES_MIN` | `10` | Só no modo `demanda`: cidades com demanda real (célula em DEMANDA, IGNICAO ou LIQUIDA) para a vitrine ligar. Faixa 1–5000. |
+| `ADS_ESPACO_VAZIO_HABILITADO` | `false` | Posição `cidade` sem anunciante mostra o aviso da casa "Sua loja aqui", só em cidade com demanda real. |
 | `ADS_COBRANCA_HABILITADA` | `false` | Libera a emissão de recargas Pix. Também exige o disjuntor desligado e `ASAAS_BILLING_ENABLED=true`. |
 | `ADS_SEGREDO` | (vazio) | Segredo HMAC dos tokens de clique/impressão e do hash de visitante. Vazio → deriva de `RETENCAO_PSEUDONIMO_SEGREDO` (rótulo "anuncios"). Sem nenhum dos dois → não serve. |
 | `ADS_CPC_MIN_CENTAVOS` | `50` | Lance mínimo do CPC (piso do preço do leilão). |
@@ -68,6 +70,39 @@ Encerrar patrocínio não devolve o mês corrente.
 3. Para cobrança de recarga: `ADS_COBRANCA_HABILITADA=true` **e** `ASAAS_BILLING_ENABLED=true` e o disjuntor
    desligado. O webhook do Asaas já trata o ramo `anuncio:` (vínculo exato; idempotente).
 4. Ajuste preços/limites por env se quiser sair do preço de fundador.
+
+## Ligar pela demanda (`ADS_HABILITADO=demanda`)
+
+Em vez de escolher o dia, deixe o site decidir. Com `ADS_HABILITADO=demanda`:
+
+- A vitrine nasce **desligada** (mesmo comportamento de `false`).
+- A cada execução do worker, o site conta as cidades cuja célula (docs/CELULAS.md) está em `DEMANDA`,
+  `IGNICAO` ou `LIQUIDA` — pelo menos um pedido autorizado em 30 dias ou o mínimo de cálculos locais.
+  `FECHADA` e `DORMENTE` não contam.
+- Quando a contagem chega a `ADS_DEMANDA_CIDADES_MIN`, a vitrine **liga**: `/anuncie` vira autoatendimento
+  e as peças aprovadas passam a ser servidas. A decisão é gravada em `SystemState` (`anuncios:ativacao`),
+  com a data e a contagem, e o dono recebe um e-mail (se o alerta por e-mail estiver configurado).
+- **Ligou, fica ligada.** Se a demanda cair depois, a vitrine não desliga sozinha: um anunciante que pagou
+  não pode ter a peça escondida porque a contagem oscilou.
+- **Para desligar:** `ADS_HABILITADO=false`. A variável sempre vence a decisão gravada. Voltar a `demanda`
+  depois religa na hora, porque a decisão continua gravada.
+- A recarga por Pix continua atrás de `ADS_COBRANCA_HABILITADA`, `ASAAS_BILLING_ENABLED` e do disjuntor. A
+  API v1 e o MCP continuam atrás de `ADS_API_HABILITADA`. Nada disso liga sozinho.
+- Depois de um restart, a vitrine fica fechada por até um minuto, até o worker recarregar a decisão.
+
+`/api/internal/operations` mostra em `anuncios` o modo, se está ligada, quantas cidades têm demanda agora e
+o mínimo configurado — dá para ver a distância até ligar.
+
+### Espaço vazio que se anuncia (`ADS_ESPACO_VAZIO_HABILITADO=true`)
+
+Sem anunciante, a posição `cidade` (página `/pedreiro-em/<cidade>`, abaixo da calculadora) ficava em branco,
+e nenhum lojista ficava sabendo que o espaço existe. Com a flag ligada, e **só em cidade com demanda real**,
+o espaço mostra um aviso do próprio site: "Sua loja aqui, em <cidade>", com link para `/anuncie`.
+
+- Não é publicidade de terceiro: leva o rótulo "Espaço para anunciante · aviso do PedreirosBR", borda
+  tracejada, sem "Patrocinado" e sem `rel="sponsored"`.
+- Não tem token: não conta impressão, não cobra clique, não entra em relatório.
+- Nunca aparece no lugar de uma peça paga, nem com a vitrine desligada, nem nas outras posições.
 
 ## Como moderar (operador)
 - No painel (`/admin/painel`, seção **Anúncios**): fila de criativos `EM_ANALISE` com prévia (texto/logo) e os
