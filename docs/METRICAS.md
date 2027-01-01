@@ -112,3 +112,8 @@ grava em `SystemState` e, **na mudança de estado**, avisa o operador e mostra n
 transacionais** (D+14, convites, avisos de marketing); ofertas de pedido, entrega de contato e cobrança
 continuam. **YELLOW** só gera alerta. A WABA é a própria do PedreirosBR (`WHATSAPP_WABA_ID`, padrão
 `1607116050902503`). Nos testes a rede é simulada; nunca chamamos a Meta de verdade.
+
+Os avisos deste monitor também saem **por e-mail** quando o alerta por e-mail está configurado, uma vez por
+mudança — pelo WhatsApp eles só são enfileirados com a janela de 24 h do operador aberta. Entre uma rotina
+diária e outra, a **sonda** (`src/lib/metricas/whatsapp-sonda.ts`) confere a cada 15 minutos se a Meta ainda
+aceita o token e o número. Ver "Vigilância própria" em `docs/OPERACAO.md`.

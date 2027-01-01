@@ -19,6 +19,9 @@ import { atualizarCelulasSeDevido } from "../../../../lib/celulas/worker";
 import { processarCaptacoesPendentes, limparCaptacaoAntiga, recuperarListaOperador } from "../../../../lib/captacao";
 import { enfileirarRecrutamentoPendente } from "../../../../lib/captacao/recrutamento";
 import { rodarWorkerAnuncios } from "../../../../lib/anuncios/worker";
+import { carregarAtivacaoAds, avaliarAtivacaoAds } from "../../../../lib/anuncios/ativacao";
+import { sondarWhatsappSeDevido } from "../../../../lib/metricas/whatsapp-sonda";
+import { alertarForaDoWhatsappUmaVez, limparAlertasExternosAntigos } from "../../../../lib/alerta-externo";
 
 /** Limite de segurança de pedidos distribuídos por execução do worker. */
 function maxDistribuicaoPorExecucao(): number {
@@ -35,6 +38,11 @@ export async function POST(req: NextRequest) {
     // Qualidade do WhatsApp (fase 7): recarrega o estado de suspensão de mensagens não transacionais
     // (RED/flag) antes de qualquer envio iniciado pela empresa (D+14, convites) nesta execução.
     await carregarQualidadeWhatsapp(prisma);
+    // Vitrine de anúncios no modo "demanda": recarrega a decisão guardada para o cache do processo.
+    await carregarAtivacaoAds(prisma);
+    // Sonda do WhatsApp: roda CEDO (antes das etapas que podem abortar a execução) e nunca lança. Confere se
+    // a Meta ainda aceita o token e o número; em falha avisa por e-mail, não pelo próprio WhatsApp.
+    await sondarWhatsappSeDevido(prisma);
     // Retenção da captação (fase 16): roda CEDO, antes das etapas que podem abortar a execução (distribuição,
     // outbox, Places) — assim a remoção do conteúdo do Google não fica refém de uma falha anterior. Apaga
     // cache > 30 dias, o conteúdo do Google de candidatos não cadastrados 30 dias após obtido (fica só
@@ -107,6 +115,8 @@ export async function POST(req: NextRequest) {
     // Fase 13 — máquina de estados das células cidade × ofício (1x/dia): recalcula estados de dados reais
     // e grava o histórico das transições. Nunca quebra o worker (engole erros internamente).
     await atualizarCelulasSeDevido(prisma);
+    // Vitrine no modo "demanda": liga sozinha (e fica ligada) quando há cidades suficientes com demanda real.
+    await avaliarAtivacaoAds(prisma);
     // Fase 20 — vitrine de anúncios: renovação de patrocínio, agregação diária, limpeza de eventos > 90 dias
     // e reconciliação de recargas antigas. Nunca chama o Asaas aqui; nunca quebra o worker.
     await rodarWorkerAnuncios();
@@ -116,9 +126,19 @@ export async function POST(req: NextRequest) {
     const diasMsg = 30 * 86400000;
     await prisma.outboundMessage.deleteMany({ where: { state: { in: ["SENT", "DELIVERED"] }, updatedAt: { lt: new Date(Date.now() - diasMsg) } } });
     await prisma.outboundMessage.deleteMany({ where: { state: { in: ["REVIEW", "FAILED"] }, updatedAt: { lt: new Date(Date.now() - 3 * diasMsg) } } });
+    // Reservas dos alertas por e-mail (só evitam repetição): 30 dias.
+    await limparAlertasExternosAntigos(prisma);
     // Sinal de vida: /api/health e o diagnóstico mostram quando o worker rodou pela última vez.
     const agora = new Date().toISOString();
     await prisma.systemState.upsert({ where: { key: "jobs:lastRunAt" }, create: { key: "jobs:lastRunAt", value: agora }, update: { value: agora } });
     return NextResponse.json({ ok: true, ...result });
-  } catch { return NextResponse.json({ ok: false }, { status: 503 }); }
+  } catch {
+    // O worker abortou: /api/health passa a mostrar "parado" em 10 min, mas ninguém é avisado. Um e-mail
+    // por dia (se configurado), sem detalhe do erro. Se o próprio banco caiu, este aviso também não sai.
+    await alertarForaDoWhatsappUmaVez(prisma, `worker:falha:${new Date().toISOString().slice(0, 10)}`,
+      "O worker falhou",
+      "Uma execução do worker (/api/internal/jobs) terminou com erro hoje. Entregas, convites e limpezas podem estar parados.\n\n" +
+      "Confira /api/health (campo worker) e os logs do container no Coolify. Este aviso sai no máximo uma vez por dia.").catch(() => {});
+    return NextResponse.json({ ok: false }, { status: 503 });
+  }
 }

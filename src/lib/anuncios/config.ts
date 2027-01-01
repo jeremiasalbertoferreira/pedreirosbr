@@ -3,7 +3,9 @@
  * SEGURO (desligado), validação e faixa. Valores e textos públicos de preço vêm SÓ deste módulo.
  *
  * Dois interruptores independentes, ambos desligados por padrão:
- *   - ADS_HABILITADO: sem isto nenhuma peça é servida; o cadastro/painel respondem "em breve".
+ *   - ADS_HABILITADO: sem isto nenhuma peça é servida; o cadastro/painel respondem "em breve". Aceita também
+ *     o valor "demanda": a vitrine fica desligada até existirem cidades suficientes com demanda real e então
+ *     liga sozinha (ver ativacao.ts). A decisão fica num cache do processo, como o disjuntor da cobrança.
  *   - ADS_COBRANCA_HABILITADA: sem isto nenhuma recarga é emitida (além do disjuntor e de
  *     cobrancaAutomaticaHabilitada(), que também bloqueiam a recarga).
  */
@@ -25,9 +27,41 @@ function inteiroEntre(valor: string | undefined, min: number, max: number, padra
   return Number.isInteger(n) && n >= min && n <= max ? n : padrao;
 }
 
-/** Servir anúncios está ligado? (padrão não). */
+export type ModoAds = "desligado" | "ligado" | "demanda";
+
+/** Modo da vitrine: ligado à mão, por demanda, ou desligado (padrão; valor desconhecido também desliga). */
+export function modoAds(env: Env = process.env): ModoAds {
+  const v = (env.ADS_HABILITADO ?? "").trim().toLowerCase();
+  if (LIGADO.has(v)) return "ligado";
+  return v === "demanda" ? "demanda" : "desligado";
+}
+
+// Última decisão conhecida do modo "demanda" (SystemState `anuncios:ativacao`). Começa desligada: depois de
+// um restart frio a vitrine fica fechada até o primeiro tick do worker recarregar (fail-closed).
+let ativacaoPorDemanda = false;
+
+/** Atualiza o cache do processo. Só ativacao.ts chama. */
+export function definirAtivacaoAdsPorDemanda(ligado: boolean): void {
+  ativacaoPorDemanda = ligado;
+}
+
+/** Servir anúncios está ligado? (padrão não). No modo "demanda", vale a decisão guardada pelo worker. */
 export function adsHabilitado(env: Env = process.env): boolean {
-  return flag(env.ADS_HABILITADO);
+  const modo = modoAds(env);
+  return modo === "ligado" || (modo === "demanda" && ativacaoPorDemanda);
+}
+
+/** Cidades com demanda real exigidas para a vitrine ligar sozinha no modo "demanda" (padrão 10; 1–5000). */
+export function adsDemandaCidadesMin(env: Env = process.env): number {
+  return inteiroEntre(env.ADS_DEMANDA_CIDADES_MIN, 1, 5000, 10);
+}
+
+/**
+ * Espaço vazio se anuncia? (padrão não). Ligado, a posição `cidade` sem anunciante mostra um aviso da
+ * própria casa ("Sua loja aqui") nas cidades com demanda real. Só vale com a vitrine ligada.
+ */
+export function adsEspacoVazioHabilitado(env: Env = process.env): boolean {
+  return flag(env.ADS_ESPACO_VAZIO_HABILITADO);
 }
 
 /** Emitir recarga de saldo está ligado? (padrão não). O disjuntor e cobrancaAutomaticaHabilitada também valem. */

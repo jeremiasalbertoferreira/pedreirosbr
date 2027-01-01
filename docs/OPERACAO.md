@@ -259,3 +259,70 @@ atrás de `ADS_COBRANCA_HABILITADA` + disjuntor. O painel do operador (`/admin/p
 o estado, a fila de criativos `EM_ANALISE` (aprovar/reprovar), as recargas em REVISAO, o saldo em custódia, a
 receita do mês e as top campanhas; suspender anunciante e devolver saldo também ficam ali. Detalhes, envs,
 como ligar, como moderar, como devolver saldo e SQL de leitura em **docs/ANUNCIOS.md**.
+
+## Vigilância própria: sonda do WhatsApp e alerta por e-mail (31/12/2026)
+
+Motivo: todo aviso ao operador saía pelo próprio WhatsApp. Se o WhatsApp parasse — token vencido, número
+movido para outra conta, permissão retirada —, o aviso da parada parava junto; `/api/health` só olhava
+banco e worker; e o monitor diário de qualidade mantinha o último estado em silêncio quando a Meta não
+respondia. Os cadastros dependem dessas mensagens automáticas, então a parada passava despercebida.
+
+**Sonda** (`src/lib/metricas/whatsapp-sonda.ts`, no worker):
+
+- A cada `WHATSAPP_SONDA_MINUTOS` (padrão 15), lê o número oficial na Graph API com o mesmo token do envio.
+  É só leitura: não envia mensagem e não muda nada na Meta.
+- Traduz a resposta num motivo: `ok`, `token_invalido`, `numero_inacessivel` (o sintoma de número movido
+  para outra conta ou app), `sem_permissao`, `numero_desconectado`, `numero_banido`, `limite_meta`,
+  `meta_indisponivel`, `erro_rede`.
+- Causa definitiva avisa na primeira falha. Causa passageira (rede, Meta fora, limite) só depois de
+  `WHATSAPP_SONDA_FALHAS_ALERTA` seguidas (padrão 2). Um e-mail por falha e um quando voltar.
+- Uma vez por dia pergunta à Meta quando o token vence (`debug_token`) e avisa com
+  `WHATSAPP_TOKEN_DIAS_AVISO` dias de antecedência (padrão 7) e de novo com 2 dias ou menos. Se a Meta
+  responder num formato diferente do esperado, não grava nem avisa nada. **Esta consulta não foi exercitada
+  contra a Meta de verdade** (os testes simulam a rede): confira `whatsapp.token` no diagnóstico depois do
+  primeiro dia. Se vier `null`, a Meta não aceitou a consulta com este tipo de token e o aviso de
+  vencimento não vai funcionar — a sonda continua avisando quando o token for recusado.
+
+**Onde ver:**
+
+- `/api/health` ganhou o campo `whatsapp`: `ok`, `falha`, `nao_verificado` (nunca sondou, ou a última
+  sondagem ficou velha) ou `nao_configurado`. O `ok` e o código 200 da resposta **não mudam**: falha do
+  WhatsApp não reinicia o container nem derruba o healthcheck do deploy.
+- `/api/internal/operations` (autenticado) ganhou o bloco `whatsapp`: a última sondagem com o motivo, a
+  validade do token, quando chegou a última mensagem (cobre 2 dias), quando a Meta aceitou o último envio,
+  quantas mensagens foram para revisão em 24 h e se o alerta por e-mail está configurado. Só estado, datas
+  e contagens.
+
+**Alerta por e-mail** (`src/lib/alerta-externo.ts`): desligado até `ALERTA_EMAIL_API_KEY`, `ALERTA_EMAIL_DE`
+e `ALERTA_EMAIL_PARA` estarem preenchidas. O envio usa o formato da API do Resend. Cada alerta tem uma chave
+e sai uma vez; envio que falha é tentado de novo na execução seguinte. Nenhum alerta leva telefone, nome,
+CPF ou conteúdo de mensagem. O que sai por e-mail:
+
+| Alerta | Quando |
+|---|---|
+| WhatsApp parou de responder / voltou | Sonda, como descrito acima. |
+| Token do WhatsApp vence em N dias | Consulta diária de validade. |
+| Mudança no WhatsApp | Os avisos do monitor diário: qualidade, status, limite, modelo pausado, rejeitado ou reclassificado. |
+| O worker falhou | Uma execução do worker terminou com erro. No máximo um por dia. |
+| A vitrine de anúncios ligou sozinha | Modo `ADS_HABILITADO=demanda`, no dia em que o limiar é atingido. |
+
+Para ligar: criar a chave no provedor, usar um remetente de domínio verificado, preencher as três variáveis
+no Coolify (runtime) e reiniciar. O diagnóstico mostra `alertaPorEmailConfigurado: true`. Para conferir que
+o e-mail chega de verdade, sem esperar uma falha:
+
+```sh
+curl -X POST https://pedreirosbr.com.br/api/internal/operations \
+  -H "authorization: Bearer $INTERNAL_JOB_TOKEN" -H 'content-type: application/json' \
+  -d '{"acao":"testar_alerta_email"}'
+```
+
+Para desligar: esvaziar qualquer uma das três.
+
+Limite conhecido: se o banco ou o container inteiro caírem, este aviso também não sai — ele roda dentro da
+aplicação. Um monitor de fora (um serviço de uptime apontado para `/api/health`) cobre esse caso.
+
+## Vitrine de anúncios ligada pela demanda (31/12/2026)
+
+`ADS_HABILITADO=demanda` deixa o site decidir quando abrir a vitrine, a partir das células cidade × ofício,
+e `ADS_ESPACO_VAZIO_HABILITADO=true` faz o espaço sem anunciante se anunciar nas cidades com demanda real.
+Regras, limiar e como desligar em [docs/ANUNCIOS.md](./ANUNCIOS.md), seção "Ligar pela demanda".

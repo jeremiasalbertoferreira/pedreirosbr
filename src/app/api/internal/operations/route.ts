@@ -1,5 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "../../../../lib/db";
+import { lerEstadoSonda, lerEstadoToken, situacaoPublicaWhatsapp } from "../../../../lib/metricas/whatsapp-sonda";
+import { alertaExternoConfigurado, enviarAlertaExterno } from "../../../../lib/alerta-externo";
+import { resumoAtivacaoAds } from "../../../../lib/anuncios/ativacao";
 import { segredoIgual } from "../../../../lib/webhook-security";
 import { contarPedidosAguardando, inicioDaJanelaDeEntrega } from "../../../../lib/pedidos";
 import { avaliarDemandaCidade, cidadesLiberadasPorVariavel, demandaJanelaDias, demandaMinimaPedidos } from "../../../../lib/demanda";
@@ -77,10 +80,24 @@ export async function GET(req: NextRequest) {
         naFila: await prisma.professional.count({ where: { territorySlug: cidade, verifiedAt: { not: null }, status: "capturado" } }) });
     }
     const ultima = await prisma.systemState.findUnique({ where: { key: "jobs:lastRunAt" } });
+    // WhatsApp: última sondagem da Meta, validade do token e sinais de tráfego real. Só estado, datas e
+    // contagens — nenhum número de telefone. `ultimaMensagemRecebida` cobre só 2 dias (o registro é apagado).
+    const [sonda, tokenWhatsapp, ultimaEntrada, ultimoEnvio, emRevisao24h] = await Promise.all([
+      lerEstadoSonda(prisma).catch(() => null), lerEstadoToken(prisma).catch(() => null),
+      prisma.contatoWhatsapp.aggregate({ _max: { ultimaEntradaEm: true } }),
+      prisma.outboundMessage.aggregate({ _max: { updatedAt: true }, where: { state: { in: ["SENT", "DELIVERED"] } } }),
+      prisma.outboundMessage.count({ where: { state: "REVIEW", updatedAt: { gte: new Date(Date.now() - 86400000) } } }),
+    ]);
+    const anuncios = await resumoAtivacaoAds(prisma);
     return NextResponse.json({ ok: true, attentionRequired: !!(outbox.length || billing.length || receipts.length || entregas.length || notasPendentes.length), entregas, notasPendentes,
       pedidosAguardando, pedidosSemFila: pedidosAguardando.filter(p => !p.assinante && !p.naFila && !p.convidados).length,
       demandaPorCidade, demandaMayHaveMore: todasCidadesDemanda.length > cidadesDemanda.length,
       worker: { ultimaExecucao: ultima?.value ?? null },
+      whatsapp: { situacao: situacaoPublicaWhatsapp(sonda), sonda, token: tokenWhatsapp,
+        ultimaMensagemRecebida: ultimaEntrada._max.ultimaEntradaEm?.toISOString() ?? null,
+        ultimoEnvioAceito: ultimoEnvio._max.updatedAt?.toISOString() ?? null, emRevisao24h,
+        alertaPorEmailConfigurado: alertaExternoConfigurado() },
+      anuncios,
       experimentos,
       limitPerSection: 50, mayHaveMore: [outbox, billing, receipts].some(rows => rows.length === 50), outbox, billing, receipts,
       // Disjuntor da cobrança (fase 6): estado atual e se o env de pausa dura está ligado.
@@ -102,6 +119,7 @@ export async function GET(req: NextRequest) {
 /**
  * Ações do operador:
  *  - "pausar_cobranca" | "retomar_cobranca" (fase 6): disjuntor da cobrança. Token do worker/operador.
+ *  - "testar_alerta_email": envia um e-mail de teste pelo canal de alerta fora do WhatsApp.
  *  - "ajuste_credito" (fase 12): ajuste manual de créditos. body: { professionalId, delta, motivo }.
  *  - "ligar_experimento" | "desligar_experimento" (fase 12): liga/desliga um experimento registrado.
  *      body: { chave, percentualHoldout? }. Padrão desligado; só o DONO liga.
@@ -125,6 +143,15 @@ export async function POST(req: NextRequest) {
   const donoAutorizado = ownerTok ? isOwner : isJob;
   let body: { acao?: unknown; operador?: unknown; professionalId?: unknown; delta?: unknown; motivo?: unknown; chave?: unknown; percentualHoldout?: unknown; cidades?: unknown };
   try { body = await req.json(); } catch { return NextResponse.json({ ok: false, error: "payload_invalido" }, { status: 400, headers }); }
+
+  // Teste do alerta por e-mail: manda UMA mensagem fixa (sem dado nenhum do sistema) para conferir que a
+  // chave, o remetente e o destinatário funcionam antes de precisar deles. Token do worker ou do dono.
+  if (body?.acao === "testar_alerta_email") {
+    if (!alertaExternoConfigurado()) return NextResponse.json({ ok: false, error: "alerta_email_nao_configurado" }, { status: 400, headers });
+    const enviado = await enviarAlertaExterno("Teste do alerta por e-mail",
+      "Este é um teste pedido pelo operador. Se você recebeu, o alerta fora do WhatsApp do PedreirosBR está funcionando.");
+    return NextResponse.json({ ok: enviado, ...(enviado ? {} : { error: "envio_recusado" }) }, { status: enviado ? 200 : 502, headers });
+  }
 
   // Disjuntor SEO (fase 13): define a lista de cidades em noindex forçado. body: { cidades: string[] }.
   // Lista vazia limpa o disjuntor. Só slugs de cidade válidos são guardados. Ação do dono.
