@@ -268,6 +268,143 @@ roteamento de sempre; profissional não verificado nunca recebe o telefone do cl
 > O HMAC do opt-out/dedup usa `RETENCAO_PSEUDONIMO_SEGREDO` (o mesmo da retenção LGPD). Sem ele, cai num sal
 > aleatório estável guardado no `SystemState` (`recrutamento:pseudonimo-salt`) — documentado e seguro.
 
+## Ajustes do recrutamento (fase 22)
+
+Três melhorias no fluxo de captação/recrutamento, **sem novas variáveis de ambiente** (os limiares são
+constantes internas, com padrão seguro) e **sem alterar os modelos da Meta nem seus parâmetros**:
+
+1. **Aviso ao operador não induz contato em dobro.** O `CAPTACAO_OP` drena **só no worker, DEPOIS** de
+   enfileirar/enviar os convites de `RECRUTAMENTO` (o webhook e a 1ª passada não o enviam) e, no envio,
+   **reavalia no banco** o estado real de cada candidato usando os **ids EXATOS gravados no job**
+   (`candidatoIds`) — nunca mistura candidatos de outro pedido nem reexpõe o telefone do cliente, e reaplica
+   as exclusões da captação original (quem **saiu/recusou/cadastrou** ou teve o conteúdo limpo fica de fora).
+   Se a reconstrução **falhar** com recrutamento ativo, o aviso é **adiado** (não envia estado possivelmente
+   desatualizado); se **ninguém válido** restar, o aviso é **cancelado**. No `{{3}}` e no texto livre de
+   fallback, cada candidato aparece como:
+   - **convite automático enviado** (status `convidado`/`interessado` ou job `SENT`/`DELIVERED`) — sem
+     `wa.me`/código, para o operador **não reabordar**; se **todos** estão nesse estado, o `{{3}}` começa com
+     `[Convite automático já enviado]` e o texto livre deixa de pedir `CONTATADO`/`RECUSOU`;
+   - **convite automático em fila** (job `PENDING`/`SENDING` **e recrutamento ativo**) — idem, sem abordagem;
+   - **sem automático** (recrutamento desligado — inclusive job pendente que não vai sair —, falha de envio →
+     `REVIEW`, ou não elegível) — mantém `wa.me/55…` e `código …`. Com **nenhum** automático, o aviso é
+     **idêntico** ao manual de sempre. O texto do cabeçalho distingue "enviados", "na fila" e "enviados/na fila".
+
+2. **Rastreio durável de entrega/leitura/falha.** `registrarStatusRecrutamento` trata `delivered`, `read` e
+   `failed` do **número de recrutamento** (isolado do oficial) e grava em `MessageDelivery` **preservando a
+   leitura** (guarda `READ`, com precedência `READ > DELIVERED > FAILED`, sem rebaixar) — assim a leitura é
+   mantida até no callback precoce. Reconcilia o `OutboundMessage` (`RECRUTAMENTO`/`RECRUTAMENTO_LINK`:
+   entregue/lido → `DELIVERED`, falha → `REVIEW`) **sem rebaixar** um já entregue (um `failed` tardio não
+   derruba `DELIVERED`). O **link de cadastro** vira um registro durável `RECRUTAMENTO_LINK` **reservado ANTES
+   do envio** (chave DETERMINÍSTICA por mensagem recebida `recrut:link:<hash>:<idemToken>`, sem PII; recipient
+   = id do candidato) — reprocessar o mesmo webhook **não reenvia**: `SENDING`→`SENT`+`messageId` no sucesso,
+   `SENDING`→`REVIEW` na recusa/ambiguidade/exceção (**erro nunca engolido**; eventos
+   `recrutamento_link_enviado`/`recrutamento_link_falhou`). A auditoria por candidato (`convite*`/`link*`
+   `MessageId`/`Status`/`EnviadoEm`/`EntregueEm`/`LidoEm`) só é escrita quando o `messageId` do callback
+   **bate** com o gravado no candidato (um callback de link antigo não toca o link atual, e um candidato já
+   limpo pela retenção não é repovoado). Tudo **limpo junto do conteúdo do Google** aos 30 dias.
+
+3. **Filtro de resposta automática do WhatsApp Business.** Em `src/lib/captacao/resposta-auto.ts`,
+   `ehRespostaAutomaticaWhatsapp(texto, { segundosDesdeConvite, rajada })`: **frase automática óbvia**
+   (saudação/ausência/menu) vence primeiro — menus que citam "interesse"/"cadastro" e "já vamos te atender"
+   **não** escapam; o **interesse genuíno** explícito (`sim`, `quero`, `tenho interesse`, `pode mandar`,
+   `como funciona`, …) é preservado mesmo rápido/curto; rajada / saudação longa até ~20 s após o convite, e
+   uma resposta **ambígua quase imediata** (≤ 8 s, pega a 1ª mensagem de uma rajada) são tratadas como
+   automáticas. Resposta automática **não** marca `interessado`, **não** envia link e **não** consome a cota —
+   só registra `recrutamento_resposta_automatica` (sem PII). A suppressão é **recuperável**: uma resposta real
+   posterior volta a funcionar.
+
+> Migração `fase22_recrutamento_rastreio`: **estritamente aditiva** (colunas nullable em `CandidatoCaptacao`
+> e `RecrutamentoContato.ultimaRespostaEm`, sem default destrutivo). `ultimaRespostaEm` (marcador de rajada,
+> útil por ~2 s) é zerado pela limpeza após 30 dias; as chaves `recrut:link:*` saem pela retenção do prefixo
+> `recrut:`. Sem variáveis de ambiente novas (limiares são constantes internas com padrão seguro).
+
+## Correções do aceite da fase 22 (31/12/2026)
+
+O diagnóstico de 18/12 listou cinco riscos e um teste de aceite para cada. `tests/aceite-fase22.test.cjs`
+implementa esses testes (42, todos passando). O que mudou, por risco:
+
+### Resposta do candidato: só manifestação positiva recebe o link
+
+Antes, qualquer mensagem que não fosse SAIR nem resposta automática recebia o link de cadastro e virava
+`interessado`. Pior: "não tenho interesse", "não quero" e "não estou interessado" casavam as expressões de
+interesse (`tenho interesse`, `quero`, `interessad`). Agora a resposta tem uma classificação única
+(`classificarResposta`, em `resposta-auto.ts`):
+
+| Classe | Exemplos | O que acontece |
+|---|---|---|
+| `saida` | botão SAIR, "pare de me mandar mensagem", "não quero receber" | Saída durável, status `saiu`, uma confirmação. |
+| `automatica` | saudação/ausência/menu de WhatsApp Business, rajada | Ignorada. |
+| `recusa` | "não tenho interesse", "não, obrigado", "agora não", "não" | Status `recusou`; sem link, sem mensagem, sem cota. |
+| `interesse` | "sim", "quero", "como funciona?", "pode mandar", "ok" | Único caso que recebe o link e vira `interessado`. |
+| `neutra` | "oi, bom dia", "quem é?", "não atendo esse serviço" | Sem link, status não muda; um esclarecimento por telefone a cada 24 h. |
+
+- O esclarecimento diz quem é o PedreirosBR e pede SIM ou SAIR. Não leva link. Tem chave própria
+  (`recrut-esclarece:`), então não consome a cota do link, e o teto de 1 por 24 h limita um eventual laço
+  com autoresponder que o filtro não reconheceu.
+- A recusa usa o mesmo status do `RECUSOU` do operador: é memória de deduplicação por telefone e place_id e
+  vale para todos os serviços. Por isso "não faço/atendo esse serviço" fica **fora** da lista de recusa — é
+  recusa daquele serviço, não do PedreirosBR — e cai em `neutra`.
+- Um "não" antes do sinal de interesse ("não vou querer", "não sei se quero") anula o sinal.
+- As listas de frases são conservadoras e vão errar em casos que ninguém previu. Os eventos
+  `recrutamento_recusou` e `recrutamento_resposta_neutra` (sem PII) servem para medir a proporção de cada
+  classe e rever as listas com dados reais.
+
+### Lista ao operador: quem pediu saída ou recusou não reaparece
+
+O convite automático já consultava a saída durável (`RecrutamentoContato.optOut`); a lista ao operador, não.
+Quem respondia SAIR num pedido de muro reaparecia, com link `wa.me` para abordagem manual, num pedido de
+reboco na mesma cidade. Agora as exclusões são reaplicadas de verdade (`excluirDaListaOperador`, em
+`index.ts`) no ranking da captação, na reconstrução no envio e na recuperação única:
+
+- saída durável, por telefone (HMAC) ou place_id;
+- outra linha terminal (`recusou`, `cadastrado`, `saiu`) com o mesmo telefone ou place_id;
+- telefone de profissional já cadastrado;
+- o telefone do próprio cliente do pedido (quando o cliente também é um negócio do Places).
+
+Se a consulta das exclusões falhar, a reconstrução lança e o outbox adia o aviso (recrutamento ligado), em
+vez de mandar uma lista que pode conter quem pediu para não ser abordado.
+
+### Falhas que não passam mais por sucesso
+
+- **Convite recusado pela Meta** (número sem WhatsApp, modelo, limite): o candidato volta a `sugerido`, sem
+  credencial de convite e com `conviteStatus=FAILED`. Antes ficava `convidado`; o aviso mandava o operador
+  abordar à mão e o `CONTATADO` dele era recusado. A reserva da tentativa continua: segue sendo uma
+  tentativa automática por candidato.
+- **Convite com resultado incerto** (rede/5xx: a Meta pode ter aceitado): continua `convidado`, mas o
+  `CONTATADO` do operador passa a ser aceito quando o convite falhou (`conviteStatus=FAILED` ou job em
+  `REVIEW`). Convite que saiu normalmente continua fora do alcance do `CONTATADO`.
+- **Banco falha ao reservar o envio do link**: o erro propaga, o webhook devolve 503 e a Meta reentrega a
+  mensagem. Antes o erro era engolido: o link não saía, nada ia a revisão e o candidato ficava `interessado`.
+  A cota do anti-laço passou para depois da reserva: tentativa que falha não consome cota, e a reentrega da
+  mesma mensagem não consome duas vezes.
+
+### Contato em dobro: quem foi apresentado à mão não recebe o convite automático
+
+- **Trava.** Antes de enviar o aviso ao operador, o outbox grava em `payload.manuais` os ids dos candidatos
+  que aquele aviso manda abordar à mão. O recrutamento consulta isso no enfileiramento e no envio
+  (`apresentadoComoManual`): candidato apresentado assim não recebe mais o convite automático. Cobre o caso do
+  diagnóstico — a fila do convite falha numa execução do worker, o aviso sai como manual e a fila volta na
+  execução seguinte — e também o dia em que o recrutamento for ligado: quem já estava em aviso manual não é
+  convidado de novo.
+- **A trava é solta quando o aviso comprovadamente não saiu**: recusa da Meta por limite (429/5xx com erro),
+  ou modelo e texto livre recusados de forma definitiva (4xx). Sem isso, um modelo rejeitado na Meta deixaria
+  todo candidato sem convite automático. Resultado ambíguo do aviso (rede) mantém a trava.
+- **Convite com resultado incerto** (rede/5xx: a Meta pode ter aceitado) ganha `conviteStatus=INCERTO` e
+  aparece no aviso no grupo automático, como "convite automático enviado, entrega não confirmada", sem `wa.me`
+  nem código. Antes ia para a abordagem manual. O painel continua mostrando o candidato, e o `CONTATADO` do
+  operador é aceito.
+- Consequência aceita: em caso de convite incerto que na verdade não chegou, aquele candidato não é abordado
+  por ninguém até o operador agir pelo painel. Perder um candidato é preferível a abordar duas vezes.
+
+### Recibos fora de ordem
+
+- `MessageDelivery` passou a ser gravado num único comando atômico (insere, ou só sobe de posto: READ >
+  DELIVERED > FAILED). Antes era ler-e-gravar: entrega e leitura simultâneas perdiam a leitura.
+- Os horários de entrega e de leitura do convite e do link são gravados **uma vez**: recibo repetido não muda
+  a leitura já confirmada, e a leitura não sobrescreve o horário da entrega.
+- `failed` seguido de `delivered`/`read` sobe a fila de `REVIEW` para `DELIVERED`, igual à auditoria do
+  candidato. `failed` tardio continua sem derrubar um convite já entregue.
+
 ## Testes
 
 `npm run test:captacao` cobre: parsing/ranking do Places; normalização de telefone (DDD válido, celular
@@ -286,3 +423,10 @@ uma tentativa por candidato (placeId e telefone, entre pedidos); opt-out SAIR (t
 sobrevive à limpeza; pedido resolvido → descarta; roteamento do webhook por `metadata.phone_number_id` com
 isolamento do oficial; resposta SIM com link + ref; anti-laço; cadastro com ref vinculando o candidato; e
 pedido em espera ≤ 40 km oferecido ao novo profissional verificado (nunca ao não verificado).
+
+**Fase 22** acrescenta: aviso ao operador refletindo o estado real (todos no automático / misto / adiado /
+recrutamento desligado), sem induzir contato em dobro; persistência de entrega/leitura/falha do convite e do
+link (incluindo callback fora de ordem e falha de envio do link registrada como `REVIEW` + evento, nunca
+engolida); filtro de respostas automáticas do WhatsApp Business (saudação/ausência/menu e rajada ignoradas;
+`sim`/`quero`/`como funciona`/`pode mandar` preservados; resposta genuína após saudação automática funciona);
+e pedido com `origem: "calculadora"` disparando a captação normalmente.

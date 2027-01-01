@@ -29,6 +29,7 @@
     "test:ux": "node --test tests/ux.test.cjs",
     "test:captacao": "node --test tests/captacao.test.cjs",
     "test:recrutamento": "node --test tests/recrutamento.test.cjs",
+    "test:aceite-fase22": "node --test tests/aceite-fase22.test.cjs",
     "test:extras": "node --test tests/extras.test.cjs",
     "test:anuncios": "node --test tests/anuncios.test.cjs",
     "test:anuncios-api": "node --test tests/anuncios-api.test.cjs",

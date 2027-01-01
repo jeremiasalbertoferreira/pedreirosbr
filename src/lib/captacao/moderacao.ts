@@ -53,9 +53,15 @@ export async function tratarComandoCaptacao(
     resposta = `${rotulo} está marcado como recusou — mantive a recusa (não vou sugerir de novo).`;
   } else {
     const novoStatus = comando.acao === "contatado" ? "contatado" : "recusou";
+    // Convite automático que NÃO deu certo (recusado, falhou na entrega ou resultado incerto) devolve o
+    // candidato ao operador: o aviso manda abordar à mão, então o CONTATADO precisa ser aceito. Um convite
+    // que saiu normalmente continua fora do alcance do CONTATADO (o fluxo automático cuida dele).
+    const conviteFalhou = alvo.status === "convidado" && (
+      alvo.conviteStatus === "FAILED" || alvo.conviteStatus === "INCERTO" ||
+      (await prisma.outboundMessage.findUnique({ where: { key: `recrut:cand:${alvo.id}` }, select: { state: true } }).catch(() => null))?.state === "REVIEW");
     // Escrita condicionada ao status atual (defesa contra corrida): CONTATADO só promove linha em aberto.
     const r = await prisma.candidatoCaptacao.updateMany({
-      where: { codigo: comando.codigo, ...(novoStatus === "contatado" ? { status: { in: ["sugerido", "contatado"] } } : {}) },
+      where: { codigo: comando.codigo, ...(novoStatus === "contatado" ? { status: { in: ["sugerido", "contatado", ...(conviteFalhou ? ["convidado"] : [])] } } : {}) },
       data: { status: novoStatus },
     });
     // Fase 16: candidato já limpo (conteúdo do Google removido após 30 dias) mostra rótulo neutro, sem quebrar.

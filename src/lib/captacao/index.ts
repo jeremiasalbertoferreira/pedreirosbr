@@ -18,10 +18,11 @@ import { normalizarWhatsApp } from "../public-request";
 import { podeRepassar } from "../repasse";
 import { registrarEventoNegocio } from "../metricas/eventos";
 import { COORDENADAS } from "../data/coordenadas";
-import { captacaoAtiva, captacaoCacheDias, captacaoModeloCobranca } from "./config";
+import { captacaoAtiva, captacaoCacheDias, captacaoModeloCobranca, recrutamentoAtivo } from "./config";
 export { captacaoAtiva } from "./config";
 import { buscarPlaces, rankear, filtrarPorLocalidade, type CandidatoBruto, type CoordCidade } from "./places";
-import { mensagemOperador, listaCandidatosOperador, sanitizarParametroMeta, type CandidatoMensagem, type DadosConvite } from "./convite";
+import { mensagemOperador, listaCandidatosOperador, sanitizarParametroMeta, type CandidatoMensagem, type DadosConvite, type EstadoConvite } from "./convite";
+import { saidaDuravel } from "./pseudonimo";
 
 /** Estados de entrega que significam "já há profissional cuidando do pedido": não capta. */
 const ENTREGA_ATIVA = ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] as const;
@@ -127,6 +128,7 @@ export interface PayloadOperador {
   lista: string;     // {{3}} — candidatos numa linha só, truncado por candidato inteiro (~700)
   painelUrl: string; // {{4}} — link do painel
   texto: string;     // fallback em texto livre (mensagem companheira), tentado 1x se o modelo falhar
+  candidatoIds: string[]; // fase 22: ids EXATOS da lista original (reconstrução/exclusões no envio)
 }
 
 /** Monta os parâmetros do modelo captacao_candidatos_operador + o texto livre de fallback. */
@@ -137,7 +139,36 @@ export function montarPayloadOperador(dados: DadosConvite & { servicoSlug?: stri
     lista: listaCandidatosOperador(candidatos),
     painelUrl: `${SITE_URL}/admin/painel`,
     texto: mensagemOperador(dados, candidatos, modelo).slice(0, 3900),
+    candidatoIds: candidatos.map((c) => c.id).filter((x): x is string => typeof x === "string"),
   };
+}
+
+/**
+ * Exclusões da lista ao operador, REAPLICADAS a partir do banco no momento de montar a lista — as mesmas do
+ * ranking da captação, mais a saída durável. Tira da lista quem:
+ *  - pediu SAÍDA no número de recrutamento (registro durável, por telefone ou place_id), mesmo que a linha
+ *    deste serviço ainda esteja em aberto;
+ *  - tem OUTRA linha terminal (recusou/cadastrado/saiu) com o mesmo telefone ou place_id;
+ *  - já é profissional cadastrado;
+ *  - é o próprio cliente do pedido (quando o cliente também é um negócio do Places).
+ * Lança se alguma consulta falhar: em dúvida, a lista não sai com quem pode ter pedido para não ser abordado.
+ */
+async function excluirDaListaOperador<T extends { placeId: string; telefone: string }>(rows: T[], telefoneCliente: string | null): Promise<T[]> {
+  if (!rows.length) return rows;
+  const telefones = [...new Set(rows.map((r) => r.telefone).filter(Boolean))];
+  const placeIds = [...new Set(rows.map((r) => r.placeId))];
+  const [saida, terminais, profs] = await Promise.all([
+    saidaDuravel(rows),
+    prisma.candidatoCaptacao.findMany({
+      where: { status: { in: ["recusou", "cadastrado", "saiu"] }, OR: [{ telefone: { in: telefones } }, { placeId: { in: placeIds } }] },
+      select: { telefone: true, placeId: true },
+    }),
+    prisma.professional.findMany({ where: { whatsapp: { in: telefones } }, select: { whatsapp: true } }),
+  ]);
+  const foraTel = new Set<string>([...saida.telefones, ...terminais.map((t) => t.telefone).filter(Boolean), ...profs.map((p) => p.whatsapp)]);
+  if (telefoneCliente) foraTel.add(telefoneCliente);
+  const foraPlace = new Set<string>([...saida.placeIds, ...terminais.map((t) => t.placeId)]);
+  return rows.filter((r) => !foraTel.has(r.telefone) && !foraPlace.has(r.placeId));
 }
 
 /**
@@ -150,13 +181,16 @@ async function montarPayloadOperadorDeDB(leadId: string): Promise<{ payload: Pay
   if (!lead) return null;
   const dados = dadosConviteDoLead(lead);
   if (!dados) return null;
-  const rows = await prisma.candidatoCaptacao.findMany({
+  const encontrados = await prisma.candidatoCaptacao.findMany({
     where: { territorySlug: dados.territorySlug, servico: dados.servicoSlug, status: { in: ["sugerido", "contatado"] }, telefone: { not: "" } },
     orderBy: { updatedAt: "desc" }, take: 20,
   });
+  // A busca é por território/serviço (as linhas são compartilhadas entre pedidos): sem reaplicar as exclusões,
+  // o aviso recuperado podia trazer o telefone do próprio cliente ou alguém que pediu saída.
+  const rows = await excluirDaListaOperador(encontrados, normalizarWhatsApp(lead.whatsapp));
   const persistidos: CandidatoMensagem[] = rows.map((c) => ({
     placeId: c.placeId, nome: c.nome, telefone: c.telefone, celular: c.telefone.length === 11,
-    nota: c.nota, avaliacoes: c.avaliacoes, endereco: c.endereco, mapsUri: c.mapsUri, codigo: c.codigo,
+    nota: c.nota, avaliacoes: c.avaliacoes, endereco: c.endereco, mapsUri: c.mapsUri, codigo: c.codigo, id: c.id,
   }));
   if (!persistidos.length) return null;
   const persistidosRank = rankear(persistidos as unknown as CandidatoBruto[]).map((c) =>
@@ -166,6 +200,129 @@ async function montarPayloadOperadorDeDB(leadId: string): Promise<{ payload: Pay
     return d < min ? d : min;
   }, new Date());
   return { payload: montarPayloadOperador(dados, persistidosRank), conteudoObtidoEm };
+}
+
+/**
+ * Estado do convite automático de um candidato (fase 22), a partir do seu status e do estado do job
+ * RECRUTAMENTO no outbox. Prioriza o sinal mais forte: já respondeu (interessado) ou convite saiu
+ * (SENT/DELIVERED, ou status convidado sem job vivo) → "enviado"; PENDING/SENDING → "em_fila"; REVIEW
+ * (falha no envio) ou sem convite → "nenhum" (abordagem manual). Pura e exportada para teste.
+ */
+export function classificarEstadoConvite(status: string | undefined, jobState: string | undefined, ativo = true, conviteStatus?: string | null): EstadoConvite {
+  if (status === "interessado") return "enviado";
+  // Convite tentado com resultado ambíguo (a Meta pode ter aceitado): NÃO vira abordagem manual.
+  if (conviteStatus === "INCERTO" && status === "convidado") return "incerto";
+  if (jobState === "SENT" || jobState === "DELIVERED") return "enviado"; // já saiu, independe da flag atual
+  // Job pendente só é "em fila" se o recrutamento SEGUE ativo; desligado, não vai sair → abordagem manual.
+  if (jobState === "PENDING" || jobState === "SENDING") return ativo ? "em_fila" : "nenhum";
+  if (jobState === "REVIEW") return "nenhum"; // falha no envio → manual
+  if (status === "convidado") return "enviado";
+  return "nenhum";
+}
+
+/** Mapa candidatoId → estado do convite automático, lendo status do candidato e job recrut:cand:<id>. */
+export async function estadosConviteCandidatos(candidatoIds: string[]): Promise<Map<string, EstadoConvite>> {
+  const mapa = new Map<string, EstadoConvite>();
+  if (!candidatoIds.length) return mapa;
+  const ativo = recrutamentoAtivo();
+  const [cands, jobs] = await Promise.all([
+    prisma.candidatoCaptacao.findMany({ where: { id: { in: candidatoIds } }, select: { id: true, status: true, conviteStatus: true } }),
+    prisma.outboundMessage.findMany({ where: { key: { in: candidatoIds.map((id) => `recrut:cand:${id}`) } }, select: { key: true, state: true } }),
+  ]);
+  const statusPorId = new Map(cands.map((c) => [c.id, c.status]));
+  const conviteStatusPorId = new Map(cands.map((c) => [c.id, c.conviteStatus]));
+  const jobPorId = new Map(jobs.map((j) => [j.key.slice("recrut:cand:".length), j.state]));
+  for (const id of candidatoIds) mapa.set(id, classificarEstadoConvite(statusPorId.get(id), jobPorId.get(id), ativo, conviteStatusPorId.get(id)));
+  return mapa;
+}
+
+export interface ListaOperadorAtualizada {
+  lista: string;
+  texto: string;
+  algumAutomatico: boolean;
+  /** ids dos candidatos que ESTE aviso apresenta para abordagem manual (estado "nenhum"). */
+  manuaisIds: string[];
+  /** true quando havia candidatos na lista original mas nenhum é mais válido (todos saíram/limparam). */
+  vazio: boolean;
+}
+
+/**
+ * Reconstrói a lista ao operador REFLETINDO o estado REAL do recrutamento no momento do envio (fase 22) e
+ * REAPLICANDO as exclusões da captação original: usa os `candidatoIds` EXATOS gravados no CAPTACAO_OP (nunca
+ * mistura candidatos de outros pedidos nem reintroduz o telefone do cliente), descarta quem saiu/recusou/
+ * cadastrou (opt-out) e quem já teve o conteúdo limpo (`telefone = ""`). Devolve `vazio=true` quando a lista
+ * válida ficou sem ninguém (o outbox então cancela o aviso) e `null` quando não dá para reconstruir (sem
+ * cidade). Sem `candidatoIds` (jobs legados), cai no filtro por território/serviço, excluindo o telefone do
+ * cliente. `algumAutomatico=false` quando ninguém teve convite automático (saída manual idêntica à de sempre).
+ */
+export async function montarListaOperadorAtualizada(leadId: string, candidatoIds?: string[]): Promise<ListaOperadorAtualizada | null> {
+  const lead = await prisma.lead.findUnique({ where: { id: leadId } });
+  if (!lead) return null;
+  const dados = dadosConviteDoLead(lead);
+  if (!dados) return null;
+  // Status elegíveis para a lista: nunca saiu/recusou/cadastrou (opt-out/terminal) nem conteúdo limpo.
+  const statusVivos = { in: ["sugerido", "contatado", "convidado", "interessado"] };
+  const ids = Array.isArray(candidatoIds) ? candidatoIds.filter((x): x is string => typeof x === "string") : [];
+  let rows;
+  let tinhaIds = false;
+  if (ids.length) {
+    tinhaIds = true;
+    rows = await prisma.candidatoCaptacao.findMany({ where: { id: { in: ids }, status: statusVivos, telefone: { not: "" } } });
+  } else {
+    // Legado (job sem candidatoIds): filtra por território/serviço e EXCLUI o telefone do cliente.
+    const clienteTel = normalizarWhatsApp(lead.whatsapp);
+    rows = await prisma.candidatoCaptacao.findMany({
+      where: { territorySlug: dados.territorySlug, servico: dados.servicoSlug, status: statusVivos,
+        AND: [{ telefone: { not: "" } }, ...(clienteTel ? [{ telefone: { not: clienteTel } }] : [])] },
+      orderBy: { updatedAt: "desc" }, take: 20,
+    });
+  }
+  // Reaplica de verdade as exclusões (saída durável, outra linha terminal, já profissional, o próprio cliente):
+  // o status da linha sozinho não basta — quem respondeu SAIR num pedido de outro serviço tem aqui uma linha
+  // ainda "sugerido". Falha na consulta propaga (o outbox adia o aviso em vez de arriscar).
+  const tinhaLinhas = rows.length > 0;
+  rows = await excluirDaListaOperador(rows, normalizarWhatsApp(lead.whatsapp));
+  // Havia lista original (ids) mas ninguém válido restou → cancelar o aviso.
+  if (!rows.length) return (tinhaIds || tinhaLinhas) ? { lista: "", texto: "", algumAutomatico: false, manuaisIds: [], vazio: true } : null;
+  const estados = await estadosConviteCandidatos(rows.map((c) => c.id));
+  const brutos = rows.map((c) => ({
+    placeId: c.placeId, nome: c.nome, telefone: c.telefone, celular: c.telefone.length === 11,
+    nota: c.nota, avaliacoes: c.avaliacoes, endereco: c.endereco, mapsUri: c.mapsUri,
+  })) as unknown as CandidatoBruto[];
+  const porPlace = new Map(rows.map((r) => [r.placeId, r]));
+  const candidatos: CandidatoMensagem[] = rankear(brutos).map((c) => {
+    const row = porPlace.get(c.placeId)!;
+    return {
+      placeId: row.placeId, nome: row.nome, telefone: row.telefone, celular: row.telefone.length === 11,
+      nota: row.nota, avaliacoes: row.avaliacoes, endereco: row.endereco, mapsUri: row.mapsUri,
+      codigo: row.codigo, id: row.id, conviteEstado: estados.get(row.id) ?? "nenhum",
+    };
+  });
+  const algumAutomatico = candidatos.some((c) => (c.conviteEstado ?? "nenhum") !== "nenhum");
+  return {
+    lista: listaCandidatosOperador(candidatos),
+    texto: mensagemOperador(dados, candidatos, captacaoModeloCobranca()).slice(0, 3900),
+    algumAutomatico,
+    manuaisIds: candidatos.filter((c) => (c.conviteEstado ?? "nenhum") === "nenhum").map((c) => c.id).filter((x): x is string => typeof x === "string"),
+    vazio: false,
+  };
+}
+
+/** Estados do aviso CAPTACAO_OP em que a lista foi (ou pode ter sido) vista pelo operador. PENDING não conta. */
+const AVISO_APRESENTADO = ["SENDING", "SENT", "DELIVERED", "REVIEW"] as const;
+
+/**
+ * Este candidato já foi apresentado ao operador para ABORDAGEM MANUAL em algum aviso enviado (ou possivelmente
+ * enviado)? O outbox grava os ids em `payload.manuais` ANTES de enviar o aviso. Quem foi apresentado assim
+ * NUNCA recebe o convite automático depois: é a trava de "uma abordagem por candidato" quando a fila do
+ * convite falha numa execução e volta na seguinte. LANÇA se a consulta falhar (quem chama não contata na dúvida).
+ */
+export async function apresentadoComoManual(candidatoId: string): Promise<boolean> {
+  const r = await prisma.outboundMessage.findFirst({
+    where: { kind: "CAPTACAO_OP", state: { in: [...AVISO_APRESENTADO] }, payload: { path: ["manuais"], array_contains: [candidatoId] } },
+    select: { key: true },
+  });
+  return !!r;
 }
 
 /**
@@ -260,12 +417,15 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
     const telefones = normalizados.map((c) => c.telefone);
     const placeIds = normalizados.map((c) => c.placeId);
     const telefoneCliente = normalizarWhatsApp(lead.whatsapp);
-    const [profs, terminais] = await Promise.all([
+    // `saiu` entra nos terminais, e a saída durável (RecrutamentoContato) também: quem respondeu SAIR não volta
+    // a ser sugerido ao operador num pedido de outro serviço ou de cidade vizinha.
+    const [profs, terminais, saida] = await Promise.all([
       prisma.professional.findMany({ where: { whatsapp: { in: telefones } }, select: { whatsapp: true } }),
-      prisma.candidatoCaptacao.findMany({ where: { status: { in: ["recusou", "cadastrado"] }, OR: [{ telefone: { in: telefones } }, { placeId: { in: placeIds } }] }, select: { telefone: true, placeId: true } }),
+      prisma.candidatoCaptacao.findMany({ where: { status: { in: ["recusou", "cadastrado", "saiu"] }, OR: [{ telefone: { in: telefones } }, { placeId: { in: placeIds } }] }, select: { telefone: true, placeId: true } }),
+      saidaDuravel(normalizados),
     ]);
-    const telefonesForaRanking = [...profs.map((p) => p.whatsapp), ...terminais.map((t) => t.telefone), ...(telefoneCliente ? [telefoneCliente] : [])];
-    const placeIdsForaRanking = terminais.map((t) => t.placeId);
+    const telefonesForaRanking = [...profs.map((p) => p.whatsapp), ...terminais.map((t) => t.telefone).filter(Boolean), ...saida.telefones, ...(telefoneCliente ? [telefoneCliente] : [])];
+    const placeIdsForaRanking = [...terminais.map((t) => t.placeId), ...saida.placeIds];
     const melhores = rankear(normalizados, { telefonesForaRanking, placeIdsForaRanking });
     if (!melhores.length) return { motivo: "sem_candidatos", candidatos: 0 };
 
@@ -286,8 +446,8 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
         skipDuplicates: true,
         data: [{ ...chave, ...conteudo, cidade: dados.cidade, uf: dados.uf, leadId, codigo: randomBytes(4).toString("hex") }],
       });
-      const row = await prisma.candidatoCaptacao.findUnique({ where: { placeId_territorySlug_servico: chave }, select: { codigo: true, status: true } });
-      if (row && (row.status === "sugerido" || row.status === "contatado")) persistidos.push({ ...c, codigo: row.codigo });
+      const row = await prisma.candidatoCaptacao.findUnique({ where: { placeId_territorySlug_servico: chave }, select: { id: true, codigo: true, status: true } });
+      if (row && (row.status === "sugerido" || row.status === "contatado")) persistidos.push({ ...c, codigo: row.codigo, id: row.id });
     }
     if (!persistidos.length) return { motivo: "sem_candidatos", candidatos: 0 };
 
@@ -402,7 +562,12 @@ export const CAPTACAO_RETENCAO_DIAS = 30;
  * mas sem NENHUM dado do Google: nada de nome, telefone, nota, avaliações, endereço ou mapsUri. O `leadId`
  * também é desvinculado: aponta para o pedido do CLIENTE e não é uma chave de retenção do candidato.
  */
-const CONTEUDO_GOOGLE_APAGADO = { nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null, leadId: null, conviteToken: null } as const;
+const CONTEUDO_GOOGLE_APAGADO = {
+  nome: "", telefone: "", nota: null, avaliacoes: 0, endereco: null, mapsUri: null, leadId: null, conviteToken: null,
+  // Fase 22: zera também a auditoria do convite/link (ids da Meta e status/datas) — nada sobrevive aos 30 dias.
+  conviteMessageId: null, conviteStatus: null, conviteEnviadoEm: null, conviteEntregueEm: null, conviteLidoEm: null,
+  linkMessageId: null, linkStatus: null, linkEnviadoEm: null, linkEntregueEm: null, linkLidoEm: null,
+} as const;
 
 /** Tamanho máximo de cada lote da limpeza (evita um UPDATE/DELETE único gigante na 1ª execução). */
 const LOTE_LIMPEZA = 500;
@@ -536,6 +701,12 @@ export async function limparCaptacaoAntiga(agora: Date = new Date()): Promise<vo
       ],
     });
   } catch { console.error("[captacao] limpeza das mensagens com conteúdo do Google falhou"); }
+
+  // (5) Fase 22: `ultimaRespostaEm` (marcador de rajada, útil por ~2 s) não precisa sobreviver no registro
+  // durável de dedup/opt-out — zera o que estiver além dos 30 dias. Não toca hash/placeId/optOut/contatadoEm.
+  try {
+    await prisma.recrutamentoContato.updateMany({ where: { ultimaRespostaEm: { lt: limite } }, data: { ultimaRespostaEm: null } });
+  } catch { console.error("[captacao] limpeza de ultimaRespostaEm falhou"); }
 
   if (cache || candidatos || mensagens) {
     console.log(`[captacao] retenção: ${cache} cache(s), ${candidatos} candidato(s) e ${mensagens} mensagem(ns) companheira(s) limpos`);
