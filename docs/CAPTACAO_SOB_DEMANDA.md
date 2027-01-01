@@ -318,6 +318,93 @@ constantes internas, com padrão seguro) e **sem alterar os modelos da Meta nem 
 > útil por ~2 s) é zerado pela limpeza após 30 dias; as chaves `recrut:link:*` saem pela retenção do prefixo
 > `recrut:`. Sem variáveis de ambiente novas (limiares são constantes internas com padrão seguro).
 
+## Correções do aceite da fase 22 (31/12/2026)
+
+O diagnóstico de 18/12 listou cinco riscos e um teste de aceite para cada. `tests/aceite-fase22.test.cjs`
+implementa esses testes (42, todos passando). O que mudou, por risco:
+
+### Resposta do candidato: só manifestação positiva recebe o link
+
+Antes, qualquer mensagem que não fosse SAIR nem resposta automática recebia o link de cadastro e virava
+`interessado`. Pior: "não tenho interesse", "não quero" e "não estou interessado" casavam as expressões de
+interesse (`tenho interesse`, `quero`, `interessad`). Agora a resposta tem uma classificação única
+(`classificarResposta`, em `resposta-auto.ts`):
+
+| Classe | Exemplos | O que acontece |
+|---|---|---|
+| `saida` | botão SAIR, "pare de me mandar mensagem", "não quero receber" | Saída durável, status `saiu`, uma confirmação. |
+| `automatica` | saudação/ausência/menu de WhatsApp Business, rajada | Ignorada. |
+| `recusa` | "não tenho interesse", "não, obrigado", "agora não", "não" | Status `recusou`; sem link, sem mensagem, sem cota. |
+| `interesse` | "sim", "quero", "como funciona?", "pode mandar", "ok" | Único caso que recebe o link e vira `interessado`. |
+| `neutra` | "oi, bom dia", "quem é?", "não atendo esse serviço" | Sem link, status não muda; um esclarecimento por telefone a cada 24 h. |
+
+- O esclarecimento diz quem é o PedreirosBR e pede SIM ou SAIR. Não leva link. Tem chave própria
+  (`recrut-esclarece:`), então não consome a cota do link, e o teto de 1 por 24 h limita um eventual laço
+  com autoresponder que o filtro não reconheceu.
+- A recusa usa o mesmo status do `RECUSOU` do operador: é memória de deduplicação por telefone e place_id e
+  vale para todos os serviços. Por isso "não faço/atendo esse serviço" fica **fora** da lista de recusa — é
+  recusa daquele serviço, não do PedreirosBR — e cai em `neutra`.
+- Um "não" antes do sinal de interesse ("não vou querer", "não sei se quero") anula o sinal.
+- As listas de frases são conservadoras e vão errar em casos que ninguém previu. Os eventos
+  `recrutamento_recusou` e `recrutamento_resposta_neutra` (sem PII) servem para medir a proporção de cada
+  classe e rever as listas com dados reais.
+
+### Lista ao operador: quem pediu saída ou recusou não reaparece
+
+O convite automático já consultava a saída durável (`RecrutamentoContato.optOut`); a lista ao operador, não.
+Quem respondia SAIR num pedido de muro reaparecia, com link `wa.me` para abordagem manual, num pedido de
+reboco na mesma cidade. Agora as exclusões são reaplicadas de verdade (`excluirDaListaOperador`, em
+`index.ts`) no ranking da captação, na reconstrução no envio e na recuperação única:
+
+- saída durável, por telefone (HMAC) ou place_id;
+- outra linha terminal (`recusou`, `cadastrado`, `saiu`) com o mesmo telefone ou place_id;
+- telefone de profissional já cadastrado;
+- o telefone do próprio cliente do pedido (quando o cliente também é um negócio do Places).
+
+Se a consulta das exclusões falhar, a reconstrução lança e o outbox adia o aviso (recrutamento ligado), em
+vez de mandar uma lista que pode conter quem pediu para não ser abordado.
+
+### Falhas que não passam mais por sucesso
+
+- **Convite recusado pela Meta** (número sem WhatsApp, modelo, limite): o candidato volta a `sugerido`, sem
+  credencial de convite e com `conviteStatus=FAILED`. Antes ficava `convidado`; o aviso mandava o operador
+  abordar à mão e o `CONTATADO` dele era recusado. A reserva da tentativa continua: segue sendo uma
+  tentativa automática por candidato.
+- **Convite com resultado incerto** (rede/5xx: a Meta pode ter aceitado): continua `convidado`, mas o
+  `CONTATADO` do operador passa a ser aceito quando o convite falhou (`conviteStatus=FAILED` ou job em
+  `REVIEW`). Convite que saiu normalmente continua fora do alcance do `CONTATADO`.
+- **Banco falha ao reservar o envio do link**: o erro propaga, o webhook devolve 503 e a Meta reentrega a
+  mensagem. Antes o erro era engolido: o link não saía, nada ia a revisão e o candidato ficava `interessado`.
+  A cota do anti-laço passou para depois da reserva: tentativa que falha não consome cota, e a reentrega da
+  mesma mensagem não consome duas vezes.
+
+### Contato em dobro: quem foi apresentado à mão não recebe o convite automático
+
+- **Trava.** Antes de enviar o aviso ao operador, o outbox grava em `payload.manuais` os ids dos candidatos
+  que aquele aviso manda abordar à mão. O recrutamento consulta isso no enfileiramento e no envio
+  (`apresentadoComoManual`): candidato apresentado assim não recebe mais o convite automático. Cobre o caso do
+  diagnóstico — a fila do convite falha numa execução do worker, o aviso sai como manual e a fila volta na
+  execução seguinte — e também o dia em que o recrutamento for ligado: quem já estava em aviso manual não é
+  convidado de novo.
+- **A trava é solta quando o aviso comprovadamente não saiu**: recusa da Meta por limite (429/5xx com erro),
+  ou modelo e texto livre recusados de forma definitiva (4xx). Sem isso, um modelo rejeitado na Meta deixaria
+  todo candidato sem convite automático. Resultado ambíguo do aviso (rede) mantém a trava.
+- **Convite com resultado incerto** (rede/5xx: a Meta pode ter aceitado) ganha `conviteStatus=INCERTO` e
+  aparece no aviso no grupo automático, como "convite automático enviado, entrega não confirmada", sem `wa.me`
+  nem código. Antes ia para a abordagem manual. O painel continua mostrando o candidato, e o `CONTATADO` do
+  operador é aceito.
+- Consequência aceita: em caso de convite incerto que na verdade não chegou, aquele candidato não é abordado
+  por ninguém até o operador agir pelo painel. Perder um candidato é preferível a abordar duas vezes.
+
+### Recibos fora de ordem
+
+- `MessageDelivery` passou a ser gravado num único comando atômico (insere, ou só sobe de posto: READ >
+  DELIVERED > FAILED). Antes era ler-e-gravar: entrega e leitura simultâneas perdiam a leitura.
+- Os horários de entrega e de leitura do convite e do link são gravados **uma vez**: recibo repetido não muda
+  a leitura já confirmada, e a leitura não sobrescreve o horário da entrega.
+- `failed` seguido de `delivered`/`read` sobe a fila de `REVIEW` para `DELIVERED`, igual à auditoria do
+  candidato. `failed` tardio continua sem derrubar um convite já entregue.
+
 ## Testes
 
 `npm run test:captacao` cobre: parsing/ranking do Places; normalização de telefone (DDD válido, celular

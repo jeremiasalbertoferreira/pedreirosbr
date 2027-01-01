@@ -144,6 +144,10 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
       // de outros pedidos nem reexpõe o telefone do cliente, e nunca induz contato em dobro.
       let lista = payload.lista;
       let texto = payload.texto ?? "";
+      // Quem este aviso apresenta para abordagem manual. Sem reconstrução (payload armazenado), a lista é toda
+      // manual: vale o conjunto original.
+      let manuais: string[] = Array.isArray((payload as Record<string, unknown>).candidatoIds)
+        ? ((payload as Record<string, unknown>).candidatoIds as string[]).filter((x) => typeof x === "string") : [];
       if (leadIdOp) {
         const candidatoIds = Array.isArray((payload as Record<string, unknown>).candidatoIds)
           ? ((payload as Record<string, unknown>).candidatoIds as string[]) : undefined;
@@ -168,7 +172,19 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
           }
           lista = atualizado.lista;
           texto = atualizado.texto;
+          manuais = atualizado.manuaisIds;
         }
+      }
+      // Trava do contato em dobro: grava ANTES de enviar quem o aviso manda abordar à mão. A partir daqui o
+      // convite automático desses candidatos não sai mais (apresentadoComoManual), mesmo que a fila do convite
+      // só volte a funcionar na próxima execução. Se a gravação falhar, o aviso NÃO sai sem a trava: fica para
+      // daqui a 5 minutos.
+      const payloadBase = job.payload as Record<string, unknown>;
+      const gravarManuais = (ids: string[]) => prisma.outboundMessage.update({ where: { key: job.key }, data: { payload: { ...payloadBase, manuais: ids } } });
+      try { await gravarManuais(manuais); } catch {
+        await prisma.outboundMessage.update({ where: { key: job.key }, data: { state: "PENDING", nextAttemptAt: new Date(Date.now() + 5 * 60000) } });
+        processed++;
+        continue;
       }
       const res = await enviarListaCaptacaoOperador(job.recipient, payload.servico, payload.cidadeUf, lista, payload.painelUrl);
       if (res.ok && res.messageId) {
@@ -180,6 +196,8 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
       // Retentável (429/5xx): segue a política do outbox (espera e tenta de novo); esgotado → REVIEW.
       if (!res.ok && res.retentavel) {
         const espera = ESPERAS_MIN[job.attempts];
+        // A Meta recusou (429/5xx com objeto de erro): o aviso NÃO saiu. Solta a trava — ninguém foi apresentado.
+        await gravarManuais([]).catch(() => {});
         await prisma.outboundMessage.update({ where: { key: job.key }, data: espera !== undefined
           ? { state: "PENDING", nextAttemptAt: new Date(Date.now() + espera * 60000) } : { state: "REVIEW" } });
         processed++;
@@ -195,6 +213,9 @@ export async function processarOutbox(opts: { incluirRecrutamento?: boolean } = 
         continue;
       }
       const livre = await enviarMensagemTexto(job.recipient, texto);
+      // Modelo E texto livre recusados de forma definitiva (4xx): o operador não viu a lista. Solta a trava,
+      // senão um modelo rejeitado na Meta deixaria todo candidato sem convite automático para sempre.
+      if (!livre.ok && /^http_4\d\d$/.test(livre.motivo ?? "")) await gravarManuais([]).catch(() => {});
       await prisma.outboundMessage.update({ where: { key: job.key }, data: {
         state: livre.ok && livre.messageId ? "SENT" : "REVIEW", messageId: livre.messageId,
       } });

@@ -79,9 +79,11 @@ function linhaNota(c: CandidatoBruto): string {
  * Estado do convite AUTOMÁTICO (recrutamento, fase 22) para o aviso ao operador:
  *  - "enviado": o convite automático já saiu (ou o candidato já respondeu) → operador NÃO reaborda.
  *  - "em_fila": o convite automático está enfileirado/adiado (horário/teto) → será enviado, sem reabordar.
+ *  - "incerto": o convite foi tentado e o resultado ficou ambíguo (rede/5xx — a Meta pode ter aceitado). Fica
+ *    no grupo automático, sem wa.me nem código: mandar abordar à mão aqui é o contato em dobro.
  *  - "nenhum": não houve convite automático (recrutamento desligado/falha/não elegível) → abordagem manual.
  */
-export type EstadoConvite = "enviado" | "em_fila" | "nenhum";
+export type EstadoConvite = "enviado" | "em_fila" | "incerto" | "nenhum";
 
 /** Candidato já persistido (tem código do operador) + o telefone para o link. */
 export interface CandidatoMensagem extends CandidatoBruto {
@@ -99,7 +101,8 @@ function estadoDe(c: CandidatoMensagem): EstadoConvite {
 
 /** Marcador curto do estado automático para o parâmetro/listagem. */
 function marcadorAuto(e: EstadoConvite): string {
-  return e === "em_fila" ? "convite automático em fila" : "convite automático enviado";
+  if (e === "em_fila") return "convite automático em fila";
+  return e === "incerto" ? "convite automático enviado, entrega não confirmada" : "convite automático enviado";
 }
 
 const LIMITE_MENSAGEM = 3_900;
@@ -184,8 +187,11 @@ function fraseEstadoAutomatico(automaticos: CandidatoMensagem[]): string {
   const temEnviado = automaticos.some((c) => estadoDe(c) === "enviado");
   const temFila = automaticos.some((c) => estadoDe(c) === "em_fila");
   if (temEnviado && temFila) return "Os convites automáticos já foram enviados (alguns ainda na fila) pelo número de recrutamento.";
-  if (temFila) return "Os convites automáticos estão na fila e serão enviados pelo número de recrutamento.";
-  return "Os convites automáticos já foram enviados pelo número de recrutamento.";
+  const incerto = automaticos.some((c) => estadoDe(c) === "incerto")
+    ? " Em pelo menos um deles o envio não foi confirmado: a mensagem pode ter chegado, então não aborde sem antes perguntar se ele recebeu."
+    : "";
+  if (temFila) return `Os convites automáticos estão na fila e serão enviados pelo número de recrutamento.${incerto}`;
+  return `Os convites automáticos já foram enviados pelo número de recrutamento.${incerto}`;
 }
 
 /** (B) Todos os candidatos já estão no recrutamento automático (enviados e/ou em fila). */

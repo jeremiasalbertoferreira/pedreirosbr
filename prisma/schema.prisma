@@ -653,7 +653,7 @@ model CandidatoCaptacao {
   // (messageId é o id opaco da Meta da mensagem enviada ao candidato). Base do aviso ao operador sem induzir
   // contato em dobro e do rastreio ponta a ponta. Limpos junto do conteúdo do Google (fase 16).
   conviteMessageId String?  // id da mensagem (Meta) do convite automático
-  conviteStatus    String?  // SENT | DELIVERED | READ | FAILED
+  conviteStatus    String?  // SENT | DELIVERED | READ | FAILED | INCERTO (envio com resultado ambíguo)
   conviteEnviadoEm DateTime?
   conviteEntregueEm DateTime?
   conviteLidoEm    DateTime?

@@ -53,11 +53,74 @@ const INTERESSE_RE: RegExp[] = [
 // atender" (autoresponder); `interesse`/`cadastro` soltos casavam menus automáticos. Interesse genuíno exige
 // expressão explícita (sim/quero/tenho interesse/pode mandar/como funciona/...).
 
-/** O texto expressa interesse humano claro? */
+/**
+ * Afirmativas CURTAS, só quando são a mensagem inteira ("ok", "pode ser", "manda"). Ancoradas para não casar
+ * dentro de frase de autoresponder.
+ */
+const AFIRMATIVA_CURTA_RE = /^(ok|okay|blz|beleza|claro|com certeza|pode|pode ser|pode sim|manda|mande|envia|envie|topo|positivo|bora)[\s!.]*$/;
+
+/**
+ * Pedido de SAÍDA em linguagem natural ("não me mande mais mensagem", "pare de enviar", "não quero receber").
+ * Vale como o SAIR do botão: a pessoa disse que não quer ser contatada. Conservador: só frases que pedem o
+ * fim do contato, nunca um "não" solto nem "não atendo esse serviço".
+ */
+const SAIDA_NATURAL_RE: RegExp[] = [
+  /\bnao (me )?(mande|manda|mandem|envie|envia|enviem)\b/,
+  /\b(pare|para|parem) de (me )?(mandar|enviar|ligar|chamar)\b/,
+  /\bnao quero (mais )?(receber|mensag|msg|contato)/,
+  /\bnao (me )?(chame|chama|procure|procura|perturbe|perturba|incomode|incomoda|ligue|liga)\b/,
+  /\b(tire|tira|remova|remove|exclua|exclui|retire|retira)\b.{0,25}\b(lista|cadastro|numero|contato)\b/,
+  /\bdescadastr/,
+  /\b(vou|irei) (te |lhe |voces )?(bloquear|denunciar)\b/,
+];
+
+/** O texto pede, em linguagem natural, para não ser mais contatado? */
+export function ehPedidoDeSaida(texto: string): boolean {
+  const norm = normalizarTextoResposta(texto);
+  if (!norm) return false;
+  return SAIDA_NATURAL_RE.some((re) => re.test(norm));
+}
+
+/**
+ * RECUSA explícita do convite ("não tenho interesse", "não, obrigado", "agora não"). Vem ANTES do interesse:
+ * sem isto, "não tenho interesse" casava `tenho interesse`, "não quero" casava `quero` e "não estou
+ * interessado" casava `interessad` — a recusa recebia o link de cadastro.
+ *
+ * DELIBERADAMENTE fora da lista: "não faço/atendo/trabalho com esse serviço". É recusa deste serviço, não
+ * do PedreirosBR; marcar `recusou` (memória por place_id, vale para todos os serviços) seria demais. Fica
+ * como resposta neutra: não recebe link, recebe um esclarecimento.
+ */
+const RECUSA_RE: RegExp[] = [
+  /^nao[\s!.,]*$/,
+  /\bnao,? (muito )?obrigad[oa]\b/,
+  /\bnao (tenho|temos|ha|tem) interesse\b/,
+  /\bsem interesse\b/,
+  /\bnao (estou|to|tou|esta|estamos|fico|fiquei) interessad/,
+  /\bnao (me )?interess[ao]\b/,
+  /\bnao (quero|queremos|queria|preciso|precisamos|aceito)\b/,
+  // "agora não posso/consigo" não é recusa do convite: é falta de tempo de quem pode ter interesse.
+  /\b(agora|hoje|no momento|por enquanto|por ora) nao\b(?! (posso|consigo|da|tenho tempo))/,
+  /\b(dispenso|negativo)\b/,
+  /\bnumero errado\b/,
+  /\b(foi|e) engano\b/,
+];
+
+/** O texto recusa o convite de forma explícita? */
+export function ehRecusa(texto: string): boolean {
+  const norm = normalizarTextoResposta(texto);
+  if (!norm) return false;
+  return RECUSA_RE.some((re) => re.test(norm));
+}
+
+/** Um "não" logo antes de um sinal de interesse ("não sei se quero", "não vou querer") anula o sinal. */
+const INTERESSE_NEGADO_RE = /\bnao\b[^.!?;]{0,30}\b(sim|quero|queria|querer|aceito|interesse|interessad\w*|pode (mandar|enviar|passar)|manda|envia|passa)\b/;
+
+/** O texto expressa interesse humano claro? Recusa, pedido de saída e interesse negado NUNCA são interesse. */
 export function ehInteresseGenuino(texto: string): boolean {
   const norm = normalizarTextoResposta(texto);
   if (!norm) return false;
-  return INTERESSE_RE.some((re) => re.test(norm));
+  if (ehRecusa(norm) || ehPedidoDeSaida(norm) || INTERESSE_NEGADO_RE.test(norm)) return false;
+  return AFIRMATIVA_CURTA_RE.test(norm) || INTERESSE_RE.some((re) => re.test(norm));
 }
 
 /**
@@ -145,4 +208,27 @@ export function ehRespostaAutomaticaWhatsapp(texto: string, contexto: ContextoRe
   const quaseImediata = typeof s === "number" && s >= 0 && s <= JANELA_RAJADA_IMEDIATA_SEGUNDOS;
   if (quaseImediata) return true;                          // (4) 1ª mensagem ambígua de uma rajada
   return false;                                            // (5)
+}
+
+/** O que a resposta do candidato significa. Só "interesse" autoriza o envio do link de cadastro. */
+export type ClasseResposta = "saida" | "automatica" | "recusa" | "interesse" | "neutra";
+
+/**
+ * Classificação ÚNICA da resposta recebida no número de recrutamento. Ordem (a mais protetora primeiro):
+ *  1. Pedido de saída em linguagem natural → "saida" (tratado como o SAIR do botão).
+ *  2. Resposta automática (frase óbvia, rajada ou quase imediata) → "automatica" (ignorada).
+ *  3. Recusa explícita → "recusa".
+ *  4. Manifestação positiva → "interesse" (única classe que recebe o link).
+ *  5. Qualquer outra coisa (saudação, pergunta, "não atendo esse serviço") → "neutra": sem link.
+ *
+ * A saída vem antes da automática porque nenhum autoresponder pede para não ser contatado; a recusa vem
+ * depois porque "no momento não podemos atender" é ausência automática, não recusa.
+ */
+export function classificarResposta(texto: string, contexto: ContextoResposta = {}): ClasseResposta {
+  if (ehPedidoDeSaida(texto)) return "saida";
+  if (ehRespostaAutomaticaObvia(texto)) return "automatica";
+  if (ehRecusa(texto)) return "recusa";
+  if (ehInteresseGenuino(texto)) return "interesse";
+  if (ehRespostaAutomaticaWhatsapp(texto, contexto)) return "automatica";
+  return "neutra";
 }

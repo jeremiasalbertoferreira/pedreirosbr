@@ -22,6 +22,7 @@ import { captacaoAtiva, captacaoCacheDias, captacaoModeloCobranca, recrutamentoA
 export { captacaoAtiva } from "./config";
 import { buscarPlaces, rankear, filtrarPorLocalidade, type CandidatoBruto, type CoordCidade } from "./places";
 import { mensagemOperador, listaCandidatosOperador, sanitizarParametroMeta, type CandidatoMensagem, type DadosConvite, type EstadoConvite } from "./convite";
+import { saidaDuravel } from "./pseudonimo";
 
 /** Estados de entrega que significam "já há profissional cuidando do pedido": não capta. */
 const ENTREGA_ATIVA = ["ENVIANDO", "OFERECIDO", "AGUARDANDO_PAGAMENTO", "ENTREGUE"] as const;
@@ -143,6 +144,34 @@ export function montarPayloadOperador(dados: DadosConvite & { servicoSlug?: stri
 }
 
 /**
+ * Exclusões da lista ao operador, REAPLICADAS a partir do banco no momento de montar a lista — as mesmas do
+ * ranking da captação, mais a saída durável. Tira da lista quem:
+ *  - pediu SAÍDA no número de recrutamento (registro durável, por telefone ou place_id), mesmo que a linha
+ *    deste serviço ainda esteja em aberto;
+ *  - tem OUTRA linha terminal (recusou/cadastrado/saiu) com o mesmo telefone ou place_id;
+ *  - já é profissional cadastrado;
+ *  - é o próprio cliente do pedido (quando o cliente também é um negócio do Places).
+ * Lança se alguma consulta falhar: em dúvida, a lista não sai com quem pode ter pedido para não ser abordado.
+ */
+async function excluirDaListaOperador<T extends { placeId: string; telefone: string }>(rows: T[], telefoneCliente: string | null): Promise<T[]> {
+  if (!rows.length) return rows;
+  const telefones = [...new Set(rows.map((r) => r.telefone).filter(Boolean))];
+  const placeIds = [...new Set(rows.map((r) => r.placeId))];
+  const [saida, terminais, profs] = await Promise.all([
+    saidaDuravel(rows),
+    prisma.candidatoCaptacao.findMany({
+      where: { status: { in: ["recusou", "cadastrado", "saiu"] }, OR: [{ telefone: { in: telefones } }, { placeId: { in: placeIds } }] },
+      select: { telefone: true, placeId: true },
+    }),
+    prisma.professional.findMany({ where: { whatsapp: { in: telefones } }, select: { whatsapp: true } }),
+  ]);
+  const foraTel = new Set<string>([...saida.telefones, ...terminais.map((t) => t.telefone).filter(Boolean), ...profs.map((p) => p.whatsapp)]);
+  if (telefoneCliente) foraTel.add(telefoneCliente);
+  const foraPlace = new Set<string>([...saida.placeIds, ...terminais.map((t) => t.placeId)]);
+  return rows.filter((r) => !foraTel.has(r.telefone) && !foraPlace.has(r.placeId));
+}
+
+/**
  * Reconstrói o payload da lista ao operador a partir do banco (candidatos ainda COM conteúdo). Devolve
  * também a data de obtenção (base dos 30 dias). null quando o pedido não dá cidade ou não há candidato com
  * conteúdo. Usado na recuperação única das companheiras em REVIEW (fase 17).
@@ -152,10 +181,13 @@ async function montarPayloadOperadorDeDB(leadId: string): Promise<{ payload: Pay
   if (!lead) return null;
   const dados = dadosConviteDoLead(lead);
   if (!dados) return null;
-  const rows = await prisma.candidatoCaptacao.findMany({
+  const encontrados = await prisma.candidatoCaptacao.findMany({
     where: { territorySlug: dados.territorySlug, servico: dados.servicoSlug, status: { in: ["sugerido", "contatado"] }, telefone: { not: "" } },
     orderBy: { updatedAt: "desc" }, take: 20,
   });
+  // A busca é por território/serviço (as linhas são compartilhadas entre pedidos): sem reaplicar as exclusões,
+  // o aviso recuperado podia trazer o telefone do próprio cliente ou alguém que pediu saída.
+  const rows = await excluirDaListaOperador(encontrados, normalizarWhatsApp(lead.whatsapp));
   const persistidos: CandidatoMensagem[] = rows.map((c) => ({
     placeId: c.placeId, nome: c.nome, telefone: c.telefone, celular: c.telefone.length === 11,
     nota: c.nota, avaliacoes: c.avaliacoes, endereco: c.endereco, mapsUri: c.mapsUri, codigo: c.codigo, id: c.id,
@@ -176,8 +208,10 @@ async function montarPayloadOperadorDeDB(leadId: string): Promise<{ payload: Pay
  * (SENT/DELIVERED, ou status convidado sem job vivo) → "enviado"; PENDING/SENDING → "em_fila"; REVIEW
  * (falha no envio) ou sem convite → "nenhum" (abordagem manual). Pura e exportada para teste.
  */
-export function classificarEstadoConvite(status: string | undefined, jobState: string | undefined, ativo = true): EstadoConvite {
+export function classificarEstadoConvite(status: string | undefined, jobState: string | undefined, ativo = true, conviteStatus?: string | null): EstadoConvite {
   if (status === "interessado") return "enviado";
+  // Convite tentado com resultado ambíguo (a Meta pode ter aceitado): NÃO vira abordagem manual.
+  if (conviteStatus === "INCERTO" && status === "convidado") return "incerto";
   if (jobState === "SENT" || jobState === "DELIVERED") return "enviado"; // já saiu, independe da flag atual
   // Job pendente só é "em fila" se o recrutamento SEGUE ativo; desligado, não vai sair → abordagem manual.
   if (jobState === "PENDING" || jobState === "SENDING") return ativo ? "em_fila" : "nenhum";
@@ -192,12 +226,13 @@ export async function estadosConviteCandidatos(candidatoIds: string[]): Promise<
   if (!candidatoIds.length) return mapa;
   const ativo = recrutamentoAtivo();
   const [cands, jobs] = await Promise.all([
-    prisma.candidatoCaptacao.findMany({ where: { id: { in: candidatoIds } }, select: { id: true, status: true } }),
+    prisma.candidatoCaptacao.findMany({ where: { id: { in: candidatoIds } }, select: { id: true, status: true, conviteStatus: true } }),
     prisma.outboundMessage.findMany({ where: { key: { in: candidatoIds.map((id) => `recrut:cand:${id}`) } }, select: { key: true, state: true } }),
   ]);
   const statusPorId = new Map(cands.map((c) => [c.id, c.status]));
+  const conviteStatusPorId = new Map(cands.map((c) => [c.id, c.conviteStatus]));
   const jobPorId = new Map(jobs.map((j) => [j.key.slice("recrut:cand:".length), j.state]));
-  for (const id of candidatoIds) mapa.set(id, classificarEstadoConvite(statusPorId.get(id), jobPorId.get(id), ativo));
+  for (const id of candidatoIds) mapa.set(id, classificarEstadoConvite(statusPorId.get(id), jobPorId.get(id), ativo, conviteStatusPorId.get(id)));
   return mapa;
 }
 
@@ -205,6 +240,8 @@ export interface ListaOperadorAtualizada {
   lista: string;
   texto: string;
   algumAutomatico: boolean;
+  /** ids dos candidatos que ESTE aviso apresenta para abordagem manual (estado "nenhum"). */
+  manuaisIds: string[];
   /** true quando havia candidatos na lista original mas nenhum é mais válido (todos saíram/limparam). */
   vazio: boolean;
 }
@@ -240,8 +277,13 @@ export async function montarListaOperadorAtualizada(leadId: string, candidatoIds
       orderBy: { updatedAt: "desc" }, take: 20,
     });
   }
+  // Reaplica de verdade as exclusões (saída durável, outra linha terminal, já profissional, o próprio cliente):
+  // o status da linha sozinho não basta — quem respondeu SAIR num pedido de outro serviço tem aqui uma linha
+  // ainda "sugerido". Falha na consulta propaga (o outbox adia o aviso em vez de arriscar).
+  const tinhaLinhas = rows.length > 0;
+  rows = await excluirDaListaOperador(rows, normalizarWhatsApp(lead.whatsapp));
   // Havia lista original (ids) mas ninguém válido restou → cancelar o aviso.
-  if (!rows.length) return tinhaIds ? { lista: "", texto: "", algumAutomatico: false, vazio: true } : null;
+  if (!rows.length) return (tinhaIds || tinhaLinhas) ? { lista: "", texto: "", algumAutomatico: false, manuaisIds: [], vazio: true } : null;
   const estados = await estadosConviteCandidatos(rows.map((c) => c.id));
   const brutos = rows.map((c) => ({
     placeId: c.placeId, nome: c.nome, telefone: c.telefone, celular: c.telefone.length === 11,
@@ -261,8 +303,26 @@ export async function montarListaOperadorAtualizada(leadId: string, candidatoIds
     lista: listaCandidatosOperador(candidatos),
     texto: mensagemOperador(dados, candidatos, captacaoModeloCobranca()).slice(0, 3900),
     algumAutomatico,
+    manuaisIds: candidatos.filter((c) => (c.conviteEstado ?? "nenhum") === "nenhum").map((c) => c.id).filter((x): x is string => typeof x === "string"),
     vazio: false,
   };
+}
+
+/** Estados do aviso CAPTACAO_OP em que a lista foi (ou pode ter sido) vista pelo operador. PENDING não conta. */
+const AVISO_APRESENTADO = ["SENDING", "SENT", "DELIVERED", "REVIEW"] as const;
+
+/**
+ * Este candidato já foi apresentado ao operador para ABORDAGEM MANUAL em algum aviso enviado (ou possivelmente
+ * enviado)? O outbox grava os ids em `payload.manuais` ANTES de enviar o aviso. Quem foi apresentado assim
+ * NUNCA recebe o convite automático depois: é a trava de "uma abordagem por candidato" quando a fila do
+ * convite falha numa execução e volta na seguinte. LANÇA se a consulta falhar (quem chama não contata na dúvida).
+ */
+export async function apresentadoComoManual(candidatoId: string): Promise<boolean> {
+  const r = await prisma.outboundMessage.findFirst({
+    where: { kind: "CAPTACAO_OP", state: { in: [...AVISO_APRESENTADO] }, payload: { path: ["manuais"], array_contains: [candidatoId] } },
+    select: { key: true },
+  });
+  return !!r;
 }
 
 /**
@@ -357,12 +417,15 @@ export async function processarCaptacao(leadId: string): Promise<ResultadoCaptac
     const telefones = normalizados.map((c) => c.telefone);
     const placeIds = normalizados.map((c) => c.placeId);
     const telefoneCliente = normalizarWhatsApp(lead.whatsapp);
-    const [profs, terminais] = await Promise.all([
+    // `saiu` entra nos terminais, e a saída durável (RecrutamentoContato) também: quem respondeu SAIR não volta
+    // a ser sugerido ao operador num pedido de outro serviço ou de cidade vizinha.
+    const [profs, terminais, saida] = await Promise.all([
       prisma.professional.findMany({ where: { whatsapp: { in: telefones } }, select: { whatsapp: true } }),
-      prisma.candidatoCaptacao.findMany({ where: { status: { in: ["recusou", "cadastrado"] }, OR: [{ telefone: { in: telefones } }, { placeId: { in: placeIds } }] }, select: { telefone: true, placeId: true } }),
+      prisma.candidatoCaptacao.findMany({ where: { status: { in: ["recusou", "cadastrado", "saiu"] }, OR: [{ telefone: { in: telefones } }, { placeId: { in: placeIds } }] }, select: { telefone: true, placeId: true } }),
+      saidaDuravel(normalizados),
     ]);
-    const telefonesForaRanking = [...profs.map((p) => p.whatsapp), ...terminais.map((t) => t.telefone), ...(telefoneCliente ? [telefoneCliente] : [])];
-    const placeIdsForaRanking = terminais.map((t) => t.placeId);
+    const telefonesForaRanking = [...profs.map((p) => p.whatsapp), ...terminais.map((t) => t.telefone).filter(Boolean), ...saida.telefones, ...(telefoneCliente ? [telefoneCliente] : [])];
+    const placeIdsForaRanking = [...terminais.map((t) => t.placeId), ...saida.placeIds];
     const melhores = rankear(normalizados, { telefonesForaRanking, placeIdsForaRanking });
     if (!melhores.length) return { motivo: "sem_candidatos", candidatos: 0 };
 
